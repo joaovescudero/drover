@@ -66,9 +66,8 @@ The same `compose.yaml` runs on Dokploy (Traefik does the HTTPS):
 1. **Create Service → Compose**, GitHub/Git provider pointing at this repo,
    branch `main`, **Compose Path** `./deploy/docker/compose.yaml`.
 2. **Environment**: `DROVER_ADMIN_TOKEN`, `DROVER_WORKER_MAC_TOKEN`
-   (generate each one with `openssl rand -hex 24` or `drover token`), `TZ`,
-   and `VERSION` if you want. Do not use files in `deploy/docker/workers/`:
-   Dokploy re-clones the repo on every deploy and deletes what is not in git.
+   (generate each one with `openssl rand -hex 24` or `drover token`) and `TZ`.
+   Do not use files in `deploy/docker/workers/`: Dokploy re-clones the repo on every deploy and deletes what is not in git.
 3. **Domains**: service `server`, port `7420`, HTTPS on (Let's Encrypt).
    Do not turn on the `tls` profile (Caddy) — Dokploy's Traefik already takes 80/443.
 4. **Projects**: they come from the private configs repo (`projects_source` in
@@ -80,6 +79,12 @@ The same `compose.yaml` runs on Dokploy (Traefik does the HTTPS):
    on its own (see [Projects from an external source](project-sources.md#projects-from-an-external-source)).
 5. Deploy. Data lives in the `drover-data` volume, which survives
    redeploys. Do not increase replicas (SQLite).
+6. **Deploy only releases**: in the service's autodeploy settings, trigger on
+   **tag** instead of push. Each release tag (`vX.Y.Z`, see
+   [CONTRIBUTING](../CONTRIBUTING.md#commit-messages-and-releases)) builds and
+   deploys that release; pushes to `main` do not. The image version comes from
+   `compose.yaml`, which release-please bumps in every release, so no `VERSION`
+   is needed in the Environment.
 
 On the workers: `server: https://<domain>` and `token:` equal to
 `DROVER_WORKER_<ID>_TOKEN`; dashboard/CLI with the admin token.
