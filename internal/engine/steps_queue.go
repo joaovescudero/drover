@@ -11,16 +11,10 @@ import (
 	"github.com/joaovescudero/drover/internal/tracker"
 )
 
-// QueueProposer is implemented by reporters that can open a queue on the
-// control plane (the worker's reporter).
 type QueueProposer interface {
 	ProposeQueue(ctx context.Context, snap protocol.QueueSnapshot) (string, error)
 }
 
-// stepQueuePropose turns the run's task into a queue: it reads the task's
-// sub-tasks and their "blocked by" relations from the tracker, refuses an
-// empty plan or a dependency cycle, and opens the queue on the control plane
-// in the proposed state (the operator approves it there).
 func (e *Engine) stepQueuePropose(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
 	rel, ok := tracker.AsRelations(e.Tracker)
 	if !ok {

@@ -1,16 +1,5 @@
 package server
 
-// External source of project configs (server.yaml `projects_source`): a git
-// repository or a .tar.gz/.zip served over HTTPS, with one directory per
-// project under `path`. The server syncs it every `interval` (and on
-// POST /api/projects/refresh) into <data_dir>/projects-source/ and loads it
-// next to projects_dir (the local copy wins on a repeated id). Workers never
-// talk to the source: they get the bundles as before.
-//
-// The credential is a server credential (like admin_token): it is resolved
-// from its ref on every sync and never written to a remote URL, the git
-// config, argv, logs, errors or the API.
-
 import (
 	"context"
 	"errors"
@@ -31,25 +20,23 @@ import (
 	"github.com/joaovescudero/drover/internal/secrets"
 )
 
-// ProjectsSourceConfig is server.yaml `projects_source`.
 type ProjectsSourceConfig struct {
-	Type     string              `yaml:"type"` // git | archive
+	Type     string              `yaml:"type"`
 	URL      string              `yaml:"url"`
-	Ref      string              `yaml:"ref"`  // git only: branch or tag (default main)
-	Path     string              `yaml:"path"` // subdirectory with one dir per project (default ".")
+	Ref      string              `yaml:"ref"`
+	Path     string              `yaml:"path"`
 	Interval config.Duration     `yaml:"interval"`
 	Timeout  config.Duration     `yaml:"timeout"`
 	Auth     *ProjectsSourceAuth `yaml:"auth"`
 }
 
-// ProjectsSourceAuth is the credential of the source.
 type ProjectsSourceAuth struct {
-	Token      string  `yaml:"token"`       // ref: osenv:X | file:/path
-	Username   string  `yaml:"username"`    // git https (default x-access-token); archive: Basic auth
-	SSHKey     string  `yaml:"ssh_key"`     // git ssh: private key file (0600)
-	KnownHosts string  `yaml:"known_hosts"` // git ssh: known_hosts file
-	Header     string  `yaml:"header"`      // archive: header name (default Authorization)
-	Scheme     *string `yaml:"scheme"`      // archive: value prefix (default Bearer; "" = raw token)
+	Token      string  `yaml:"token"`
+	Username   string  `yaml:"username"`
+	SSHKey     string  `yaml:"ssh_key"`
+	KnownHosts string  `yaml:"known_hosts"`
+	Header     string  `yaml:"header"`
+	Scheme     *string `yaml:"scheme"`
 }
 
 const (
@@ -57,16 +44,13 @@ const (
 	minSourceInterval     = 15 * time.Second
 	defaultSourceTimeout  = 60 * time.Second
 	defaultGitUser        = "x-access-token"
-	sourceApplyTimeout    = 2 * time.Minute // local git reset/clean under reloadMu
+	sourceApplyTimeout    = 2 * time.Minute
 )
 
-// sourceBootTimeout caps the first sync inside New, which delays the HTTP
-// listener (var so tests can lower it).
 var sourceBootTimeout = 10 * time.Second
 
 var scpLikeRe = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^/]`)
 
-// urlKind classifies the source URL: https, http, ssh or file.
 func (c *ProjectsSourceConfig) urlKind() (string, error) {
 	if c.Type == protocol.ProjectSourceGit && !strings.Contains(c.URL, "://") && scpLikeRe.MatchString(c.URL) {
 		return "ssh", nil
@@ -110,8 +94,6 @@ func isLoopbackHost(rawURL string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// validate checks the block and fills its defaults (idempotent). Errors never
-// include a credential (nor the URL, which might carry one by mistake).
 func (c *ProjectsSourceConfig) validate() error {
 	switch c.Type {
 	case protocol.ProjectSourceGit, protocol.ProjectSourceArchive:
@@ -220,10 +202,9 @@ func (c *ProjectsSourceConfig) validate() error {
 	return nil
 }
 
-// displayURL is the source URL without credentials, query or fragment.
 func displayURL(raw string) string {
 	if !strings.Contains(raw, "://") {
-		return raw // scp-like git@host:org/repo.git
+		return raw
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -233,36 +214,28 @@ func displayURL(raw string) string {
 	return u.String()
 }
 
-// ------------------------------------------------------------------ sources
-
-// projSource is one kind of external source. fetch does the network part
-// (outside reloadMu) and returns the step that swaps the files in place (run
-// under reloadMu); nil when nothing changed. root and version describe the
-// files in use and only change inside apply (or load, at startup).
 type projSource interface {
 	kind() string
-	load() // reads the state left on disk by a previous run
+	load()
 	fetch(ctx context.Context, token string) (apply func(context.Context) (bool, error), err error)
-	root() string    // directory with one dir per project ("" before the first good sync)
-	version() string // short sha / ETag of the files in use
+	root() string
+	version() string
 }
 
-// errAuthRefused is returned on HTTP 401/403 (never with the token).
 var errAuthRefused = errors.New("authentication refused by the source")
 
-// sourceManager holds the source, its status and the sync coalescing.
 type sourceManager struct {
 	cfg *ProjectsSourceConfig
 	src projSource
 
 	flight sync.Mutex
-	cur    *sourceCall // sync in progress (ticker and refresh join it)
+	cur    *sourceCall
 
 	mu       sync.Mutex
 	st       protocol.ProjectsSourceStatus
-	tokens   []string        // every token value resolved so far (masked in messages)
-	reported map[string]bool // error messages already reported (reset on success)
-	booted   bool            // New synced successfully: sourceLoop waits for the ticker
+	tokens   []string
+	reported map[string]bool
+	booted   bool
 }
 
 type sourceCall struct {
@@ -270,8 +243,6 @@ type sourceCall struct {
 	err  error
 }
 
-// newSourceManager validates the config, resolves the credential once (so a
-// bad ref fails the startup) and checks the ssh files.
 func newSourceManager(cfg *Config) (*sourceManager, error) {
 	c := cfg.ProjectsSource
 	if c == nil {
@@ -329,8 +300,6 @@ func checkKeyFile(path, field string, private bool) error {
 	return f.Close()
 }
 
-// token resolves the credential ref again (a file: ref can change without a
-// restart). Errors name the ref, never the value.
 func (m *sourceManager) token() (string, error) {
 	a := m.cfg.Auth
 	if a == nil || a.Token == "" {
@@ -353,9 +322,6 @@ func (m *sourceManager) token() (string, error) {
 
 var urlUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@`)
 
-// mask removes every credential from a message: the token values seen so
-// far, Authorization/Bearer values, URL userinfo and query strings of the
-// source URL.
 func (m *sourceManager) mask(s string) string {
 	if s == "" {
 		return s
@@ -378,7 +344,6 @@ func (m *sourceManager) mask(s string) string {
 	return secrets.RedactAuthorization(s)
 }
 
-// status returns a copy of the current status.
 func (m *sourceManager) status() protocol.ProjectsSourceStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -393,8 +358,6 @@ func (m *sourceManager) setLoaded(ids, conflicts []string) {
 	m.mu.Unlock()
 }
 
-// record stores the result of a sync. It returns the report to send when an
-// error persisted for grace (once per distinct message).
 func (m *sourceManager) record(err error, changed bool, version string, grace time.Duration) *errorReport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -425,13 +388,6 @@ func (m *sourceManager) record(err error, changed bool, version string, grace ti
 			m.st.Type, m.st.URL, now.Sub(m.st.ErrorSince).Round(time.Second), msg)}
 }
 
-// ------------------------------------------------------------------ server side
-
-// syncSource fetches the source and applies a new version. Concurrent calls
-// join the one in progress; with force (refresh button) a sync that was
-// already running may predate the push, so one more runs after it, and the
-// projects are reloaded even without a new version. Without a source it only
-// reloads projects_dir.
 func (s *Server) syncSource(ctx context.Context, force bool) error {
 	m := s.src
 	if m == nil {
@@ -443,7 +399,7 @@ func (s *Server) syncSource(ctx context.Context, force bool) error {
 		return nil
 	}
 	m.flight.Lock()
-	stale := m.cur // already running when this call arrived
+	stale := m.cur
 	for m.cur != nil {
 		c := m.cur
 		m.flight.Unlock()
@@ -455,7 +411,7 @@ func (s *Server) syncSource(ctx context.Context, force bool) error {
 		if !force {
 			return c.err
 		}
-		if c != stale { // started after this call: fresh enough
+		if c != stale {
 			for _, r := range s.reloadProjects() {
 				s.report(r)
 			}
@@ -512,14 +468,12 @@ func (s *Server) doSyncSource(ctx context.Context, force bool) error {
 	if rep := m.record(err, changed, m.src.version(), s.configGrace()); rep != nil {
 		s.report(*rep)
 	}
-	// Open dashboards reload the card only when it has something new to show.
 	if changed || m.status().LastError != prevErr {
 		s.notifyProjects()
 	}
 	return err
 }
 
-// sourceLoop syncs the source every interval until ctx is done.
 func (s *Server) sourceLoop(ctx context.Context) {
 	m := s.src
 	if !m.booted {
@@ -537,10 +491,6 @@ func (s *Server) sourceLoop(ctx context.Context) {
 	}
 }
 
-// bootSource loads the state left on disk and, when there is none (first
-// start), runs the first sync now so the source's projects are there from the
-// start. It waits at most sourceBootTimeout; on failure the server starts
-// with the local projects and sourceLoop tries again right away.
 func (s *Server) bootSource() {
 	m := s.src
 	if m == nil {
@@ -565,11 +515,10 @@ func (s *Server) bootSource() {
 	m.booted = true
 }
 
-// removeSourceLeftovers deletes the temp files of a sync cut by a crash/kill.
 func removeSourceLeftovers(base string) {
 	for _, pat := range []string{"git-tmp-*", "archive/extract-*", "archive/download-*"} {
 		dir, name := filepath.Split(filepath.Join(base, filepath.FromSlash(pat)))
-		ents, _ := os.ReadDir(dir) // no Glob: data_dir may hold pattern characters
+		ents, _ := os.ReadDir(dir)
 		for _, e := range ents {
 			if ok, _ := filepath.Match(name, e.Name()); ok {
 				os.RemoveAll(filepath.Join(dir, e.Name()))
@@ -585,20 +534,15 @@ func (s *Server) sourceStatus() protocol.ProjectsSourceStatus {
 	return s.src.status()
 }
 
-// notifyProjects tells the open dashboards to reload the projects.
 func (s *Server) notifyProjects() {
 	s.projGen.Add(1)
 	s.hub.Notify()
 }
 
-// hProjectsSource is GET /api/projects/source.
 func (s *Server) hProjectsSource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.sourceStatus())
 }
 
-// hProjectsRefresh is POST /api/projects/refresh: sync the source and reload
-// every project now. The answer is the source status (last_error says if the
-// sync failed; the last good version stays in use).
 func (s *Server) hProjectsRefresh(w http.ResponseWriter, r *http.Request) {
 	if err := s.syncSource(r.Context(), true); err != nil {
 		s.log.Info("projects refresh requested: sync failed", "err", err)

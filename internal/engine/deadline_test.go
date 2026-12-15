@@ -8,10 +8,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// The deadline stopped an agent that had ended its turn waiting on background
-// work: its kept result is a progress note, not JSON. The step fails as a
-// timeout instead of asking the agent to resend the JSON, which only got a
-// blocked answer that hid the timeout (initech #2186/#2187).
 func TestAgentKeptAtDeadlineWithoutJSONIsTimeout(t *testing.T) {
 	const flow = `
 steps:
@@ -38,7 +34,6 @@ steps:
 	}
 }
 
-// A kept result that is the agent's JSON answer still stands.
 func TestAgentKeptAtDeadlineWithJSONStands(t *testing.T) {
 	const flow = `
 steps:

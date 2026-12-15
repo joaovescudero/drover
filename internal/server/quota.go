@@ -7,11 +7,6 @@ import (
 	"github.com/joaovescudero/drover/internal/quota"
 )
 
-// Subscription quota (ai.quota): caps on the use of a provider login shared
-// by every project with the same ai.subscription.id. A blocked subscription
-// gets no new leases and its running runs hold their next agent step (the
-// worker gets the state in the heartbeat).
-
 func (s *Server) now() time.Time {
 	if s.clock != nil {
 		return s.clock()
@@ -19,8 +14,6 @@ func (s *Server) now() time.Time {
 	return time.Now()
 }
 
-// subscriptionCaps combines the ai.quota of the members of a subscription:
-// per field, the smallest cap > 0.
 func (s *Server) subscriptionCaps(members []string) quota.Caps {
 	var c quota.Caps
 	for _, p := range members {
@@ -31,10 +24,6 @@ func (s *Server) subscriptionCaps(members []string) quota.Caps {
 	return c
 }
 
-// subscriptionQuota evaluates the quota of a subscription: the effective
-// caps, the newest reading among its projects and, with a budget, what
-// they spent in the last 24h. withSpent keeps the costs in the state (for
-// the worker, which re-evaluates the budget on its own clock).
 func (s *Server) subscriptionQuota(sub string, now time.Time, withSpent bool) quota.State {
 	members := s.subscriptionMembers(sub)
 	in := quota.Input{Subscription: sub, Caps: s.subscriptionCaps(members), Usage: s.subscriptionUsage(members), Now: now}
@@ -52,9 +41,6 @@ func (s *Server) subscriptionQuota(sub string, now time.Time, withSpent bool) qu
 	return st
 }
 
-// quotaStates is the quota state of each given project's subscription
-// (one evaluation per subscription). onlyCapped skips subscriptions
-// without caps.
 func (s *Server) quotaStates(projects []string, now time.Time, onlyCapped, withSpent bool) map[string]*quota.State {
 	subs := map[string]*quota.State{}
 	out := map[string]*quota.State{}
@@ -68,7 +54,7 @@ func (s *Server) quotaStates(projects []string, now time.Time, onlyCapped, withS
 		if !seen {
 			if !onlyCapped || !s.subscriptionCaps(s.subscriptionMembers(sub)).Zero() {
 				if onlyCapped && !withSpent {
-					st = s.cachedQuota(sub, now) // the lease long-poll asks every second
+					st = s.cachedQuota(sub, now)
 				} else {
 					q := s.subscriptionQuota(sub, now, withSpent)
 					st = &q
@@ -83,16 +69,13 @@ func (s *Server) quotaStates(projects []string, now time.Time, onlyCapped, withS
 	return out
 }
 
-// quotaCacheTTL is how long the lease path reuses a subscription's state.
 const quotaCacheTTL = time.Second
 
 type quotaCacheEntry struct {
-	at time.Time // now of the evaluation
+	at time.Time
 	st *quota.State
 }
 
-// cachedQuota is subscriptionQuota (without costs) reused for about a
-// second: hLease re-evaluates on every long-poll iteration of every worker.
 func (s *Server) cachedQuota(sub string, now time.Time) *quota.State {
 	s.qcMu.Lock()
 	e, ok := s.qc[sub]
@@ -110,8 +93,6 @@ func (s *Server) cachedQuota(sub string, now time.Time) *quota.State {
 	return &q
 }
 
-// heartbeatQuota is the quota state, once per subscription, of the
-// projects with a capped subscription, plus which subscription each uses.
 func (s *Server) heartbeatQuota(projects []string, now time.Time, resp *protocol.HeartbeatResponse) {
 	for p, st := range s.quotaStates(projects, now, true, true) {
 		if resp.Quota == nil {

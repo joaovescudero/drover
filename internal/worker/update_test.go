@@ -26,19 +26,17 @@ func hexSHA(b []byte) string {
 }
 
 type updHarness struct {
-	ctx   context.Context // Run's loops context (stopLoops cancels it)
+	ctx   context.Context
 	w     *Worker
 	u     *updater
 	exe   string
 	clock time.Time
 	mu    sync.Mutex
 	execs []string
-	body  []byte // what the fake server serves
+	body  []byte
 	hits  int
 }
 
-// newUpdHarness builds a worker whose executable is a temp file holding
-// "old" and a fake control plane serving h.body as the binary.
 func newUpdHarness(t *testing.T) *updHarness {
 	t.Helper()
 	h := &updHarness{body: []byte("new binary"), clock: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
@@ -142,7 +140,6 @@ func TestUpdateAppliesWhenIdle(t *testing.T) {
 	if left := tempFiles(t, filepath.Dir(h.exe)); len(left) != 0 {
 		t.Fatalf("temp files left: %v", left)
 	}
-	// the restarted process sees its own sha as the target and clears the record
 	u2 := newUpdater(h.w)
 	if u2.selfSHA != target {
 		t.Fatalf("after restart: sha=%s", u2.selfSHA)
@@ -173,12 +170,10 @@ func TestUpdateSHAMismatchBacksOff(t *testing.T) {
 	if left := tempFiles(t, filepath.Dir(h.exe)); len(left) != 0 {
 		t.Fatalf("temp files left: %v", left)
 	}
-	// within the backoff nothing is downloaded
 	offer(false)
 	if h.hits != 1 {
 		t.Fatalf("downloaded during backoff: %d", h.hits)
 	}
-	// after 1 min: second try, then 5 min, then 15 min... and stop at 3
 	for i, wait := range []time.Duration{time.Minute, 5 * time.Minute} {
 		h.clock = h.clock.Add(wait)
 		offer(false)
@@ -195,7 +190,6 @@ func TestUpdateSHAMismatchBacksOff(t *testing.T) {
 	if h.hits != 3 {
 		t.Fatalf("retried after giving up: %d", h.hits)
 	}
-	// persisted: a restart keeps the count for this target
 	u2 := newUpdater(h.w)
 	u2.now = h.u.now
 	h.w.upd = u2
@@ -204,12 +198,10 @@ func TestUpdateSHAMismatchBacksOff(t *testing.T) {
 	if h.hits != 3 || u2.status().State != protocol.UpdateFailed {
 		t.Fatalf("restart retried: hits=%d %+v", h.hits, u2.status())
 	}
-	// "update now" tries again
 	offer(true)
 	if h.hits != 4 {
 		t.Fatalf("force did not retry: %d", h.hits)
 	}
-	// a new target starts over
 	h.mu.Lock()
 	h.body = []byte("v3")
 	h.mu.Unlock()
@@ -265,20 +257,16 @@ func TestUpdateAutoUpdateOff(t *testing.T) {
 	if c := h.w.baseConfig(); c.AutoUpdate {
 		t.Fatal("base config reports auto_update on")
 	}
-	// the server setting overrides worker.yaml
 	on := true
 	h.w.applySettings(&protocol.WorkerSettings{AutoUpdate: &on, Version: "1"})
 	if !h.w.effectiveConfig().AutoUpdate {
 		t.Fatal("effective config ignores the setting")
 	}
 	h.w.applySettings(nil)
-	// a forced update applies anyway
 	h.u.offer(context.Background(), &protocol.WorkerUpdate{SHA256: hexSHA(h.body), Force: true})
 	waitCond(t, "exec", func() bool { return h.execCount() == 1 })
 }
 
-// fakeRun registers a run whose reporter says whether it waits on a
-// person; like a real one it ends when the loops context is cancelled.
 func fakeRun(h *updHarness, id, waitingFor string) {
 	w := h.w
 	rep := &reporter{}
@@ -298,7 +286,7 @@ func fakeRun(h *updHarness, id, waitingFor string) {
 
 func TestUpdateWaitsForSafePoint(t *testing.T) {
 	h := newUpdHarness(t)
-	fakeRun(h, "waiting", "approval") // parked on a gate: does not block
+	fakeRun(h, "waiting", "approval")
 	fakeRun(h, "busy", "")
 	h.u.offer(context.Background(), &protocol.WorkerUpdate{SHA256: hexSHA(h.body)})
 	waitCond(t, "draining", func() bool {
@@ -308,7 +296,6 @@ func TestUpdateWaitsForSafePoint(t *testing.T) {
 	if !h.w.draining() {
 		t.Fatal("not draining")
 	}
-	// draining blocks new work
 	h.w.triggerIngest(context.Background())
 	h.w.triggerClose(context.Background())
 	h.w.syncAutopilot(context.Background(), []string{"p"})
@@ -317,7 +304,6 @@ func TestUpdateWaitsForSafePoint(t *testing.T) {
 		t.Fatalf("new work started while draining: ingest=%v close=%v cycles=%v intake=%v",
 			h.w.ingestBusy.Load(), h.w.closeBusy.Load(), h.w.cycles, h.w.intake)
 	}
-	// an agent slot in use (usage probe) also blocks
 	h.w.slots.tryAcquire()
 	h.w.mu.Lock()
 	delete(h.w.reps, "busy")
@@ -337,7 +323,6 @@ func TestUpdateForceSkipsSafePoint(t *testing.T) {
 	fakeRun(h, "busy", "")
 	h.u.offer(ctx, &protocol.WorkerUpdate{SHA256: hexSHA(h.body)})
 	waitCond(t, "draining", func() bool { st := h.u.status(); return st != nil && st.State == protocol.UpdateDraining })
-	// the next heartbeat brings "update now"
 	h.u.offer(ctx, &protocol.WorkerUpdate{SHA256: hexSHA(h.body), Force: true})
 	if st := h.u.status(); !st.Force {
 		t.Fatalf("force not reported: %+v", st)
@@ -359,7 +344,7 @@ func TestUpdateCancelledWhenServerStopsAsking(t *testing.T) {
 	fakeRun(h, "busy", "")
 	h.u.offer(context.Background(), &protocol.WorkerUpdate{SHA256: hexSHA(h.body)})
 	waitCond(t, "draining", func() bool { return h.w.draining() })
-	h.u.offer(context.Background(), nil) // e.g. auto_update turned off
+	h.u.offer(context.Background(), nil)
 	h.waitIdle(t)
 	if h.w.draining() || h.u.status() != nil || h.execCount() != 0 {
 		t.Fatalf("draining=%v status=%+v", h.w.draining(), h.u.status())
@@ -388,9 +373,6 @@ func TestUpdateExecFailureExits(t *testing.T) {
 	}
 }
 
-// realTempDir is t.TempDir with symlinks resolved: the updater resolves its
-// executable's path, and on macOS the temp dir (/var/...) is a symlink to
-// /private/var/....
 func realTempDir(t *testing.T) string {
 	t.Helper()
 	d, err := filepath.EvalSymlinks(t.TempDir())

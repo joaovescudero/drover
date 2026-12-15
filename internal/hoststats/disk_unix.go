@@ -4,7 +4,6 @@ package hoststats
 
 import "syscall"
 
-// disk returns used and total bytes of the filesystem holding path.
 func disk(path string) (used, total uint64) {
 	var fs syscall.Statfs_t
 	if err := syscall.Statfs(path, &fs); err != nil {

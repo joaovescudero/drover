@@ -22,15 +22,13 @@ const (
 	ghStatusPrefix = "status:"
 )
 
-// GitHubIssues is a GitHub Issues tracker using a PAT and polling.
 type GitHubIssues struct {
 	cfg        config.TrackerConfig
 	api        *apiClient
 	graphqlURL string
-	token      string // for gh (GH_TOKEN); never logged
+	token      string
 }
 
-// NewGitHubIssues builds a GitHub Issues tracker for cfg.Owner/cfg.Repo.
 func NewGitHubIssues(cfg config.TrackerConfig, sec *secrets.Resolver) (*GitHubIssues, error) {
 	if cfg.Owner == "" || cfg.Repo == "" {
 		return nil, errors.New("github_issues: tracker.owner and tracker.repo are required")
@@ -63,8 +61,6 @@ func NewGitHubIssues(cfg config.TrackerConfig, sec *secrets.Resolver) (*GitHubIs
 	}, nil
 }
 
-// graphqlEndpoint derives the GraphQL URL from the REST base
-// (api.github.com -> /graphql, GHES https://host/api/v3 -> /api/graphql).
 func graphqlEndpoint(base string) string {
 	if strings.HasSuffix(base, "/api/v3") {
 		return strings.TrimSuffix(base, "/v3") + "/graphql"
@@ -132,7 +128,6 @@ func (g *GitHubIssues) issuePath(key string) (string, int, error) {
 	return fmt.Sprintf("%s/issues/%d", g.repoPath(), n), n, nil
 }
 
-// ListReady searches open issues matching cfg.Query (pull requests excluded).
 func (g *GitHubIssues) ListReady(ctx context.Context) ([]model.Task, error) {
 	q := fmt.Sprintf("repo:%s/%s is:issue is:open", g.cfg.Owner, g.cfg.Repo)
 	if s := strings.TrimSpace(g.cfg.Query); s != "" {
@@ -163,7 +158,6 @@ func (g *GitHubIssues) ListReady(ctx context.Context) ([]model.Task, error) {
 	return tasks, nil
 }
 
-// Get fetches an issue and appends its latest comments to the description.
 func (g *GitHubIssues) Get(ctx context.Context, key string) (model.Task, error) {
 	path, _, err := g.issuePath(key)
 	if err != nil {
@@ -190,9 +184,6 @@ type ghComment struct {
 	CreatedAt string `json:"created_at"`
 }
 
-// lastComments returns the latest ghMaxComments comments, oldest first.
-// The issue comments API only sorts ascending, so use the issue's comment
-// count to fetch the last page(s) directly.
 func (g *GitHubIssues) lastComments(ctx context.Context, issuePath string, count int) ([]string, error) {
 	if count <= 0 {
 		return nil, nil
@@ -221,20 +212,12 @@ func (g *GitHubIssues) lastComments(ctx context.Context, issuePath string, count
 	return out, nil
 }
 
-// ghAction is one parsed Transition action.
 type ghAction struct {
-	kind  string // label | unlabel | close | reopen | assign | project
+	kind  string
 	arg   string
 	projN int
 }
 
-// parseGHActions parses a comma-separated action list:
-//
-//	label:x            add label x
-//	-label:x           remove label x (missing label ignored)
-//	close / reopen     change issue state
-//	assign:@me|login   add assignee
-//	project:N:Option   set Projects v2 "Status" field of project N
 func parseGHActions(spec string) ([]ghAction, error) {
 	var out []ghAction
 	for _, raw := range strings.Split(spec, ",") {
@@ -285,8 +268,6 @@ func parseGHActions(spec string) ([]ghAction, error) {
 	return out, nil
 }
 
-// Transition applies a comma-separated list of actions (see parseGHActions).
-// All actions are validated before any is executed.
 func (g *GitHubIssues) Transition(ctx context.Context, key, to string) error {
 	path, num, err := g.issuePath(key)
 	if err != nil {
@@ -331,7 +312,6 @@ func (g *GitHubIssues) Transition(ctx context.Context, key, to string) error {
 	return nil
 }
 
-// Comment posts a comment on the issue.
 func (g *GitHubIssues) Comment(ctx context.Context, key, body string) error {
 	path, _, err := g.issuePath(key)
 	if err != nil {
@@ -342,9 +322,6 @@ func (g *GitHubIssues) Comment(ctx context.Context, key, body string) error {
 	}
 	return nil
 }
-
-// ---------------------------------------------------------------------------
-// Projects v2 (GraphQL)
 
 type gqlError struct {
 	Message string `json:"message"`
@@ -393,8 +370,6 @@ const ghSetStatusMutation = `mutation($project:ID!,$item:ID!,$field:ID!,$option:
   }
 }`
 
-// setProjectStatus sets the "Status" single-select field of the issue's item
-// in Projects v2 project number projN to the option named optName.
 func (g *GitHubIssues) setProjectStatus(ctx context.Context, issueNum, projN int, optName string) error {
 	var data struct {
 		Repository *struct {

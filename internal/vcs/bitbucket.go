@@ -19,11 +19,6 @@ import (
 
 const defaultBitbucketAPI = "https://api.bitbucket.org/2.0"
 
-// Bitbucket implements Provider for Bitbucket Cloud (REST 2.0).
-//
-// Auth: an Atlassian API token with basic auth (username = Atlassian account
-// email). When no username is configured the token is sent as a Bearer token,
-// which is how workspace/repository access tokens authenticate.
 type Bitbucket struct {
 	workspace, slug string
 	baseBranch      string
@@ -35,8 +30,6 @@ type Bitbucket struct {
 
 var _ Provider = (*Bitbucket)(nil)
 
-// NewBitbucket builds a Bitbucket Cloud provider. cfg.Owner is the workspace,
-// cfg.Repo the repository slug; cfg.APIURL defaults to https://api.bitbucket.org/2.0.
 func NewBitbucket(cfg config.RepoConfig, sec *secrets.Resolver) (*Bitbucket, error) {
 	if cfg.Owner == "" || cfg.Repo == "" {
 		return nil, fmt.Errorf("bitbucket repo %s: owner (workspace) and repo are required", cfg.Name)
@@ -63,7 +56,7 @@ func NewBitbucket(cfg config.RepoConfig, sec *secrets.Resolver) (*Bitbucket, err
 		if username != "" {
 			gitUser = "x-bitbucket-api-token-auth"
 		} else {
-			gitUser = "x-token-auth" // workspace/repository access token
+			gitUser = "x-token-auth"
 		}
 	}
 	base := strings.TrimRight(cfg.APIURL, "/")
@@ -106,7 +99,6 @@ func (b *Bitbucket) repoPath(format string, a ...any) string {
 	return fmt.Sprintf("/repositories/%s/%s", url.PathEscape(b.workspace), url.PathEscape(b.slug)) + fmt.Sprintf(format, a...)
 }
 
-// getPages follows Bitbucket's "next" links.
 func bbPages[T any](ctx context.Context, c *apiClient, first string, maxPages int, each func([]T)) error {
 	next := first
 	for page := 0; next != "" && page < maxPages; page++ {
@@ -122,8 +114,6 @@ func bbPages[T any](ctx context.Context, c *apiClient, first string, maxPages in
 	}
 	return nil
 }
-
-// --- pull requests ---
 
 type bbUser struct {
 	DisplayName string `json:"display_name"`
@@ -272,8 +262,6 @@ func (b *Bitbucket) prID(pr *model.PullRequest) (int, error) {
 	return n, nil
 }
 
-// --- checks ---
-
 type bbStatus struct {
 	Key         string `json:"key"`
 	Name        string `json:"name"`
@@ -311,7 +299,7 @@ func (b *Bitbucket) Checks(ctx context.Context, pr *model.PullRequest) (model.Ch
 			case "STOPPED":
 				c.Status, c.Conclusion = "completed", "cancelled"
 				c.Summary = truncate(s.Description, maxSummary)
-			default: // FAILED and anything unknown
+			default:
 				c.Status, c.Conclusion = "completed", "failure"
 				c.Summary = truncate(s.Description, maxSummary)
 			}
@@ -324,9 +312,6 @@ func (b *Bitbucket) Checks(ctx context.Context, pr *model.PullRequest) (model.Ch
 	return model.CheckStatus{State: aggregateChecks(checks), Checks: checks}, nil
 }
 
-// --- reviews & comments ---
-
-// Reviews derives reviews from PR participants (Bitbucket has no review objects).
 func (b *Bitbucket) Reviews(ctx context.Context, pr *model.PullRequest) ([]model.Review, error) {
 	id, err := b.prID(pr)
 	if err != nil {
@@ -417,7 +402,7 @@ func (b *Bitbucket) Comments(ctx context.Context, pr *model.PullRequest) ([]mode
 		}
 		r := root(c)
 		threadID := r.ID
-		if c.Parent != nil && r == c { // parent not in listing: fall back to direct parent
+		if c.Parent != nil && r == c {
 			threadID = c.Parent.ID
 		}
 		m := model.Comment{
@@ -453,7 +438,6 @@ func (b *Bitbucket) Comment(ctx context.Context, pr *model.PullRequest, body str
 	return err
 }
 
-// Reply posts a threaded reply; resolving is best-effort (on the thread root).
 func (b *Bitbucket) Reply(ctx context.Context, pr *model.PullRequest, c model.Comment, body string, resolve bool) error {
 	id, err := b.prID(pr)
 	if err != nil {
@@ -500,8 +484,6 @@ func (b *Bitbucket) Merge(ctx context.Context, pr *model.PullRequest, method str
 	return err
 }
 
-// SetPRBase changes the PR's destination branch (PUT; Bitbucket wants the
-// title along with it).
 func (b *Bitbucket) SetPRBase(ctx context.Context, pr *model.PullRequest, base string) error {
 	id, err := b.prID(pr)
 	if err != nil {
@@ -512,7 +494,6 @@ func (b *Bitbucket) SetPRBase(ctx context.Context, pr *model.PullRequest, base s
 	return err
 }
 
-// ClosePR declines the PR.
 func (b *Bitbucket) ClosePR(ctx context.Context, pr *model.PullRequest) error {
 	id, err := b.prID(pr)
 	if err != nil {

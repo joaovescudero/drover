@@ -8,9 +8,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// leaseTo moves a queued run to running under workerID the way Lease does,
-// without going through Lease's worker/project selection (these tests are
-// about status transitions, not about which worker gets a run).
 func leaseTo(t *testing.T, s *Store, id, workerID string) {
 	t.Helper()
 	now := time.Now()
@@ -24,8 +21,6 @@ func leaseTo(t *testing.T, s *Store, id, workerID string) {
 	}
 }
 
-// TestSetStatusCAS: admin transitions only apply from the expected statuses;
-// a run that moved on (leased) is left untouched.
 func TestSetStatusCAS(t *testing.T) {
 	s := openTest(t)
 	idle := []string{protocol.StatusPending, protocol.StatusQueued}
@@ -56,8 +51,6 @@ func TestSetStatusCAS(t *testing.T) {
 	}
 }
 
-// TestRetryAtomic: RetryRun only requeues terminal runs and only then clears the
-// cancel flag.
 func TestRetryAtomic(t *testing.T) {
 	s := openTest(t)
 	r, err := s.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)

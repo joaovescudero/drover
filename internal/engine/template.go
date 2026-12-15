@@ -51,7 +51,7 @@ var funcs = template.FuncMap{
 		return pad + strings.ReplaceAll(s, "\n", "\n"+pad)
 	},
 	"num": toFloat,
-	"len0": func(v any) int { // len that tolerates nil
+	"len0": func(v any) int {
 		switch x := v.(type) {
 		case []any:
 			return len(x)
@@ -64,7 +64,6 @@ var funcs = template.FuncMap{
 	},
 }
 
-// joinAny joins a list from step outputs; a missing output (nil) is "".
 func joinAny(sep string, v any) string {
 	switch l := v.(type) {
 	case nil:
@@ -101,8 +100,6 @@ func toFloat(v any) float64 {
 	return 0
 }
 
-// render executes a Go text/template against data. Missing keys render as
-// empty instead of "<no value>".
 func render(name, text string, data any) (string, error) {
 	if !strings.Contains(text, "{{") {
 		return text, nil
@@ -118,8 +115,6 @@ func render(name, text string, data any) (string, error) {
 	return strings.ReplaceAll(b.String(), "<no value>", ""), nil
 }
 
-// normalize round-trips a value through JSON and turns integral floats into
-// ints, so templates can compare `gt .Steps.x.count 0` after persistence.
 func normalize(v any) any {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -153,10 +148,6 @@ func fixNums(v any) any {
 	return v
 }
 
-// extractJSON returns the agent's JSON object. It prefers the last
-// ```json block, then any complete object in the text. Parsing uses a JSON
-// decoder from the opening brace instead of looking for the closing fence,
-// because string values (specs, code suggestions) often contain ``` fences.
 func extractJSON(s string) (map[string]any, error) {
 	var starts []int
 	for i := strings.LastIndex(s, "```json"); i >= 0; i = strings.LastIndex(s[:i], "```json") {

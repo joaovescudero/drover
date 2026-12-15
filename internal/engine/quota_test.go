@@ -12,8 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// quotaAgent fails the first `fail` calls with a QuotaError resetting in
-// `reset`, then behaves like the wrapped fake agent.
 type quotaAgent struct {
 	fakeAgent
 	fail  int
@@ -49,9 +47,6 @@ func quotaEngine(t *testing.T, fail int, reset time.Duration) (*Engine, *memRepo
 	return e, rep, ag
 }
 
-// TestQuotaWaitsAndRetries is a regression test: the agent hits the 5-hour limit;
-// the step waits for the reset (waiting_for=quota) and runs again without
-// consuming retries (the step has none).
 func TestQuotaWaitsAndRetries(t *testing.T) {
 	shortQuota(t)
 	e, rep, ag := quotaEngine(t, 2, 20*time.Millisecond)
@@ -97,7 +92,7 @@ func TestQuotaWaitCancelled(t *testing.T) {
 	e, rep, ag := quotaEngine(t, 1, 30*time.Minute)
 	rep.hook = func(u protocol.RunUpdate) {
 		if u.WaitingFor == "quota" {
-			rep.control.Cancelled = true // called under rep.mu
+			rep.control.Cancelled = true
 		}
 	}
 	done := make(chan struct{})
@@ -121,12 +116,9 @@ steps:
   - {id: refine, type: agent, with: {prompt: "refine {{.Task.Key}}"}}
 `
 
-// TestQuotaGateHoldsAgentStep: with the subscription over an ai.quota cap,
-// non-agent steps run and the agent step waits (waiting_for=quota) without
-// the 8h limit nor the hit count, then continues on its own.
 func TestQuotaGateHoldsAgentStep(t *testing.T) {
 	shortQuota(t)
-	quotaMaxWait, quotaMaxHits = time.Millisecond, 0 // must not apply to the gate
+	quotaMaxWait, quotaMaxHits = time.Millisecond, 0
 	ag := &quotaAgent{fakeAgent: fakeAgent{act: func(dir, p string) string { return "ok" }}}
 	e, rep, _ := setup(t, gateFlow, nil, &fakeVCS{origin: newOrigin(t)}, nil)
 	e.Agent = ag
@@ -180,7 +172,6 @@ func TestQuotaGateCancelled(t *testing.T) {
 	}
 }
 
-// timeoutAgent always runs past the step's timeout, like the claude runner.
 type timeoutAgent struct{ runs int }
 
 func (a *timeoutAgent) Run(ctx context.Context, r agent.Request, on func(agent.Event)) (*agent.Result, error) {
@@ -188,8 +179,6 @@ func (a *timeoutAgent) Run(ctx context.Context, r agent.Request, on func(agent.E
 	return &agent.Result{Output: "partial", SessionID: "s1", Duration: "1s"}, fmt.Errorf("%w after 1s", agent.ErrTimeout)
 }
 
-// TestAgentTimeoutIsStepFailure is a regression test: an agent that times out
-// fails the work (no internal error report) and is not re-run by retries.
 func TestAgentTimeoutIsStepFailure(t *testing.T) {
 	flow := `
 steps:

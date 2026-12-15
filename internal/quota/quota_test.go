@@ -64,12 +64,10 @@ func TestEvaluateExpiredWindow(t *testing.T) {
 	if !st.Blocked || st.Window != SevenDay || st.FiveHour.Pct != 0 || st.FiveHour.Blocked {
 		t.Fatalf("state = %+v", st)
 	}
-	// after the 7d reset too, nothing blocks
 	st = Evaluate(Input{Caps: Caps{Max5hPct: 90, Max7dPct: 70}, Usage: u, Now: now.Add(2 * time.Hour)})
 	if st.Blocked {
 		t.Fatalf("state = %+v", st)
 	}
-	// without a reset time a reading is trusted for StaleAfter
 	u = &model.Usage{At: now.Add(-6 * time.Hour), SevenDayPct: 80, SevenDayHasPct: true}
 	if st := Evaluate(Input{Caps: Caps{Max7dPct: 70}, Usage: u, Now: now}); st.Blocked {
 		t.Fatalf("stale reading blocks: %+v", st)
@@ -84,11 +82,9 @@ func TestEvaluateRejectedAndWarning(t *testing.T) {
 	if !st.Blocked || !st.Rejected || st.Window != FiveHour || !st.Until.Equal(reset) {
 		t.Fatalf("state = %+v", st)
 	}
-	// without any cap runs behave as before: the gate stays open
 	if st := Evaluate(Input{Usage: u, Now: now}); st.Blocked {
 		t.Fatalf("state = %+v", st)
 	}
-	// allowed_warning does not block runs
 	u = &model.Usage{At: now, FiveHourPct: 85, FiveHourHasPct: true, FiveHourStatus: "allowed_warning", FiveHourResetsAt: reset}
 	if st := Evaluate(Input{Caps: Caps{Max5hPct: 90}, Usage: u, Now: now}); st.Blocked {
 		t.Fatalf("state = %+v", st)
@@ -97,12 +93,10 @@ func TestEvaluateRejectedAndWarning(t *testing.T) {
 
 func TestEvaluateLegacyUsage(t *testing.T) {
 	now := time.Now()
-	// old reading: only Pct, of the 7d window
 	u := &model.Usage{At: now, Pct: 75, HasPct: true, Window: "seven_day_opus", ResetsAt: now.Add(time.Hour)}
 	if st := Evaluate(Input{Caps: Caps{Max7dPct: 70}, Usage: u, Now: now}); !st.Blocked || st.Window != SevenDay {
 		t.Fatalf("state = %+v", st)
 	}
-	// the Pct of the 5h window says nothing about the 7d one
 	u = &model.Usage{At: now, Pct: 75, HasPct: true, Window: "five_hour", ResetsAt: now.Add(time.Hour)}
 	if st := Evaluate(Input{Caps: Caps{Max7dPct: 70}, Usage: u, Now: now}); st.Blocked || st.SevenDay.Known {
 		t.Fatalf("state = %+v", st)
@@ -120,7 +114,6 @@ func TestEvaluateBudget(t *testing.T) {
 	if st := Evaluate(Input{Caps: Caps{BudgetUSDPerDay: 30}, Spent: spent, Now: now}); st.Blocked {
 		t.Fatalf("state = %+v", st)
 	}
-	// a login reporting % does not use the budget fallback
 	u := &model.Usage{At: now, FiveHourPct: 10, FiveHourHasPct: true, FiveHourResetsAt: now.Add(time.Hour)}
 	if st := Evaluate(Input{Caps: Caps{BudgetUSDPerDay: 20}, Usage: u, Spent: spent, Now: now}); st.Blocked || st.Budget.Active {
 		t.Fatalf("state = %+v", st)

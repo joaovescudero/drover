@@ -38,12 +38,10 @@ func TestNormalizeErrorFingerprint(t *testing.T) {
 			t.Errorf("expected different fingerprints: %q / %q", p[0], p[1])
 		}
 	}
-	// kind and step type/op are part of the fingerprint
 	n := normalizeError("boom", "")
 	if fingerprint("run", "agent", n) == fingerprint("run", "shell", n) || fingerprint("run", "x", n) == fingerprint("process", "x", n) {
 		t.Error("kind/op must change the fingerprint")
 	}
-	// plain words made of hex letters are kept
 	if got := normalizeError("deadbeef facade accede", ""); got != "deadbeef facade accede" {
 		t.Errorf("normalized words = %q", got)
 	}

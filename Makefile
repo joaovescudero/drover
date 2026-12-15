@@ -2,7 +2,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/joaovescudero/drover/internal/worker.Version=$(VERSION)
 BIN := bin/drover
 
-.PHONY: build test vet validate release docker clean
+.PHONY: build test vet lint-comments comments-baseline validate release docker clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/drover
@@ -12,6 +12,12 @@ test:
 
 vet:
 	go vet ./...
+
+lint-comments:
+	go run ./tools/comments check
+
+comments-baseline:
+	go run ./tools/comments baseline
 
 validate: build
 	$(BIN) validate examples/projects

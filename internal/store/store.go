@@ -1,4 +1,3 @@
-// Package store persists runs, events, approvals and workers in SQLite.
 package store
 
 import (
@@ -20,21 +19,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// ErrNotFound is returned when a row does not exist.
 var ErrNotFound = errors.New("not found")
 
-// ErrConflict is returned when a conditional status transition finds the run
-// in a status other than the expected ones (it changed concurrently).
 var ErrConflict = errors.New("conflict")
 
 type Store struct {
-	db *sql.DB
-	// OnChange, when set, is called after every commit that wrote rows to
-	// changes or events (the server wakes the stream hub with it). Set it
-	// before the store is used concurrently.
-	OnChange func()
-	// WorkerOnline is the window a heartbeat keeps a worker online; a
-	// heartbeat after a longer silence records a worker change.
+	db           *sql.DB
+	OnChange     func()
 	WorkerOnline time.Duration
 }
 
@@ -155,11 +146,10 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1) // sqlite: serialize writers, avoids SQLITE_BUSY
+	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	// additive migrations (ignore "duplicate column")
 	for _, m := range []string{
 		`ALTER TABLE decisions ADD COLUMN answers TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE decisions ADD COLUMN changes INTEGER NOT NULL DEFAULT 0`,
@@ -176,14 +166,9 @@ func Open(path string) (*Store, error) {
 	}
 	for _, c := range []struct{ table, col, def string }{
 		{"ingests", "repo", "TEXT NOT NULL DEFAULT ''"},
-		// 1 when the user typed no title (inbox): the worker generates one.
 		{"ingests", "title_auto", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "source", "TEXT NOT NULL DEFAULT ''"},
-		// task the worker created, kept so a run_failed ingest can retry
-		// CreateRun without the tracker; never exposed in protocol.Ingest.
 		{"ingests", "task_json", "TEXT NOT NULL DEFAULT ''"},
-		// Closing a failed run (operator): closed_at marks it handled; the
-		// close_* columns track the external part (tracker/PR) done by a worker.
 		{"runs", "closed_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "close_status", "TEXT NOT NULL DEFAULT ''"},
 		{"runs", "close_comment", "TEXT NOT NULL DEFAULT ''"},
@@ -191,12 +176,8 @@ func Open(path string) (*Store, error) {
 		{"runs", "close_error", "TEXT NOT NULL DEFAULT ''"},
 		{"runs", "close_lease_until", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "close_worker", "TEXT NOT NULL DEFAULT ''"},
-		{"runs", "close_done", "TEXT NOT NULL DEFAULT ''"}, // comma-separated protocol.CloseStep*
-		// GOOS the task's os: label requires (model.RequiredOS); '' = any worker.
+		{"runs", "close_done", "TEXT NOT NULL DEFAULT ''"},
 		{"runs", "requires_os", "TEXT NOT NULL DEFAULT ''"},
-		// Worker self-update: the binary each worker runs, its update report
-		// (protocol.UpdateStatus JSON) and an operator "update now" not yet
-		// taken by a heartbeat.
 		{"workers", "os", "TEXT NOT NULL DEFAULT ''"},
 		{"workers", "arch", "TEXT NOT NULL DEFAULT ''"},
 		{"workers", "binary_sha", "TEXT NOT NULL DEFAULT ''"},
@@ -228,7 +209,6 @@ func Open(path string) (*Store, error) {
 	return &Store{db: db, WorkerOnline: defaultWorkerOnline}, nil
 }
 
-// addColumn adds a column unless `pragma table_info` already lists it.
 func addColumn(db *sql.DB, table, col, def string) error {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
@@ -291,7 +271,6 @@ func scanRun(sc interface{ Scan(...any) error }) (*protocol.Run, error) {
 	return &r, nil
 }
 
-// CreateRun inserts a run. Returns (nil, nil) if an active run for the task exists.
 func (s *Store) CreateRun(project, taskKey, title, url, repo, status string, taskJSON []byte) (*protocol.Run, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -308,13 +287,6 @@ func (s *Store) CreateRun(project, taskKey, title, url, repo, status string, tas
 	return s.GetRun(id)
 }
 
-// insertRun inserts a run row and returns its id. It returns ("", nil) when
-// an active run for the task already exists (runs_active_task UNIQUE).
-//
-// requires_os comes from the task's `os:` labels (model.RequiredOS). An
-// invalid or conflicting label creates the run already failed (failure_kind
-// task) with the parse error as its message and an error event, instead of
-// leaving it queued where no worker would ever take it.
 func insertRun(db execer, project, taskKey, title, url, repo, status string, taskJSON []byte) (string, error) {
 	now := time.Now().UnixMilli()
 	id := newID()
@@ -351,11 +323,6 @@ func insertRun(db execer, project, taskKey, title, url, repo, status string, tas
 	return id, nil
 }
 
-// CreateRunIfUnseen marks a task as seen and creates its run in one
-// transaction, so a failed run insert leaves no seen_tasks row and the next
-// intake poll retries the task. first is false when the task was already
-// seen. When an active run for the task already exists the task is still
-// marked seen and (nil, true, nil) is returned.
 func (s *Store) CreateRunIfUnseen(project, taskKey, title, url, repo, status string, taskJSON []byte) (run *protocol.Run, first bool, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -380,12 +347,10 @@ func (s *Store) CreateRunIfUnseen(project, taskKey, title, url, repo, status str
 	if id == "" {
 		return nil, true, nil
 	}
-	// after Commit: with MaxOpenConns(1) using s.db inside the tx would deadlock
 	run, err = s.GetRun(id)
 	return run, true, err
 }
 
-// MarkSeen records a task as discovered; returns true the first time.
 func (s *Store) MarkSeen(project, taskKey string) (bool, error) {
 	res, err := s.db.Exec(`INSERT OR IGNORE INTO seen_tasks (project, task_key, first_seen) VALUES (?,?,?)`,
 		project, taskKey, time.Now().UnixMilli())
@@ -406,12 +371,10 @@ func (s *Store) GetRun(id string) (*protocol.Run, error) {
 	return scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE id=?`, id))
 }
 
-// ListRuns lists runs, newest first. Empty filters match everything.
 func (s *Store) ListRuns(project, status string, limit int) ([]*protocol.Run, error) {
 	return s.ListRunsBy(project, status, "", limit)
 }
 
-// ListRunsBy is ListRuns with a source filter ("autopilot"; "manual" = not autopilot).
 func (s *Store) ListRunsBy(project, status, source string, limit int) ([]*protocol.Run, error) {
 	q := `SELECT ` + runCols + ` FROM runs WHERE 1=1`
 	var args []any
@@ -446,15 +409,12 @@ func (s *Store) ListRunsBy(project, status, source string, limit int) ([]*protoc
 		if err != nil {
 			return nil, err
 		}
-		r.State = nil // keep list payload small
+		r.State = nil
 		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
-// ListOpenFailedRuns returns every failed run that was not closed by the
-// operator (the dashboard's "Falhas" tab), with no limit, oldest update
-// first. Source filters like ListRunsBy.
 func (s *Store) ListOpenFailedRuns(project, source string) ([]*protocol.Run, error) {
 	q := `SELECT ` + runCols + ` FROM runs WHERE status=? AND closed_at=0`
 	args := []any{protocol.StatusFailed}
@@ -496,32 +456,13 @@ func placeholders(vals []string, args *[]any) string {
 	return strings.Join(ph, ",")
 }
 
-// Yield makes a lease step aside for a less loaded worker: a queued run that
-// is not pinned to the caller is skipped while it has been queued for less
-// than Grace, when Projects lists, for its project, a peer OS able to run it
-// (any OS for a run without requires_os, else that OS). Once Grace passes
-// anyone may take it, so a peer that does not lease (draining, bundle missing,
-// stale heartbeat) only delays the run.
 type Yield struct {
-	// Projects maps a project to the OSes (lowercase GOOS, "" when not
-	// reported) of the less loaded workers serving it.
-	Projects map[string]map[string]bool
-	Grace    time.Duration
-	// Executing holds the runs the leasing worker reported as still executing
-	// in its last heartbeat. Such a run, requeued because a renewal failed, is
-	// not leased back: the worker would keep its current execution and the
-	// fresh lease would wipe the gate it waits on (waiting_for). The worker's
-	// next heartbeat reclaims it intact (ReclaimActive).
-	Executing map[string]bool
-	// Unassigned maps a project to the online workers that no longer serve
-	// it (hosts or the worker's projects changed). A queued run sticky to one
-	// of them is free for any worker: only its own worker could lease it, and
-	// that worker never asks for the project again (initech #2184/#2186 waited
-	// 2h queued on mac after mac left the project's hosts).
+	Projects   map[string]map[string]bool
+	Grace      time.Duration
+	Executing  map[string]bool
 	Unassigned map[string][]string
 }
 
-// yields reports whether a peer listed in y could take r.
 func (y Yield) yields(r *protocol.Run) bool {
 	peers := y.Projects[r.Project]
 	if len(peers) == 0 {
@@ -530,18 +471,10 @@ func (y Yield) yields(r *protocol.Run) bool {
 	return r.RequiresOS == "" || peers[r.RequiresOS]
 }
 
-// Lease atomically assigns the oldest eligible queued run of the given
-// projects to a worker. A run with a sticky worker (it has a workspace there)
-// is only given to that worker unless it went offline more than `stickyFor`.
-// A run requiring an OS (requires_os) is only given to a worker of that OS;
-// a worker that does not report one (workerOS "") only gets runs without
-// requirement. The filter is in the query, before the candidate LIMIT, so
-// runs waiting for another OS never starve the others.
 func (s *Store) Lease(workerID, workerOS string, projects []string, leaseFor, stickyFor time.Duration, maxPerProject map[string]int) (*protocol.Run, error) {
 	return s.LeaseYielding(workerID, workerOS, projects, leaseFor, stickyFor, maxPerProject, Yield{})
 }
 
-// LeaseYielding is Lease that skips the runs y leaves to other workers.
 func (s *Store) LeaseYielding(workerID, workerOS string, projects []string, leaseFor, stickyFor time.Duration, maxPerProject map[string]int, y Yield) (*protocol.Run, error) {
 	if len(projects) == 0 {
 		return nil, nil
@@ -594,8 +527,6 @@ func (s *Store) LeaseYielding(workerID, workerOS string, projects []string, leas
 		}
 		if max := maxPerProject[r.Project]; max > 0 {
 			var n int
-			// Runs parked on CI / review / approval do not count: they hold no agent.
-			// Runs waiting for a free agent slot on their host (slot) still do.
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM runs WHERE project=? AND status='running' AND waiting_for IN ('','slot')`, r.Project).Scan(&n); err != nil {
 				return nil, err
 			}
@@ -604,9 +535,6 @@ func (s *Store) LeaseYielding(workerID, workerOS string, projects []string, leas
 			}
 		}
 		lease := now.Add(leaseFor).UnixMilli()
-		// A leased run executes from the start (or start_step), so any gate it
-		// was parked on before a requeue no longer applies: the engine reports
-		// it again when it reaches one.
 		if _, err := tx.Exec(`UPDATE runs SET status='running', waiting_for='', worker_id=?, lease_until=?, updated_at=? WHERE id=? AND status='queued'`,
 			workerID, lease, now.UnixMilli(), r.ID); err != nil {
 			return nil, err
@@ -622,7 +550,6 @@ func (s *Store) LeaseYielding(workerID, workerOS string, projects []string, leas
 	return nil, nil
 }
 
-// RenewLeases extends leases for runs a worker reports as active.
 func (s *Store) RenewLeases(workerID string, runIDs []string, leaseFor time.Duration) error {
 	if len(runIDs) == 0 {
 		return nil
@@ -632,16 +559,8 @@ func (s *Store) RenewLeases(workerID string, runIDs []string, leaseFor time.Dura
 	return err
 }
 
-// ErrNotLeased is returned when a run is not running leased by the worker.
 var ErrNotLeased = errors.New("run not running on this worker")
 
-// RequeueForOS gives a run back to the queue because its task requires
-// another OS than the leasing worker's (found when the worker refreshed the
-// task). It records requires_os and clears the worker affinity and the
-// lease, so only a worker of that OS takes it next. With requeue false it
-// only records requires_os (the worker has that OS and keeps running it).
-// Returns ErrNotFound for an unknown run and ErrNotLeased when the run is
-// not running on workerID.
 func (s *Store) RequeueForOS(id, workerID, goos string, requeue bool) error {
 	now := time.Now().UnixMilli()
 	q := `UPDATE runs SET requires_os=? WHERE id=? AND worker_id=? AND status='running'`
@@ -682,15 +601,6 @@ func (s *Store) RequeueForOS(id, workerID, goos string, requeue bool) error {
 	return s.commit(tx)
 }
 
-// ReclaimActive gives back to workerID the runs it reports as still
-// executing but that were requeued meanwhile (lease expired while the host
-// slept or lost the server for a while). Without this the same worker would
-// lease them again and execute them twice.
-//
-// The waiting state (waiting_for and the gate prompt in message) kept by
-// RequeueExpired survives the reclaim: the engine reports a gate only once, so
-// the row must still say the run waits for approval/input/checks/review.
-// A fresh Lease resets it instead.
 func (s *Store) ReclaimActive(workerID string, runIDs []string, leaseFor time.Duration) error {
 	if len(runIDs) == 0 {
 		return nil
@@ -713,8 +623,6 @@ func (s *Store) ReclaimActive(workerID string, runIDs []string, leaseFor time.Du
 	return s.commit(tx)
 }
 
-// LostActive returns the runs a worker reports as executing that it no
-// longer owns (finished, or leased by another worker): it must stop them.
 func (s *Store) LostActive(workerID string, runIDs []string) ([]string, error) {
 	if len(runIDs) == 0 {
 		return nil, nil
@@ -736,11 +644,6 @@ func (s *Store) LostActive(workerID string, runIDs []string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// RequeueExpired returns runs whose worker stopped renewing back to the queue.
-// The worker affinity is kept so the same host resumes its workspace. A run
-// parked on a gate keeps waiting_for and its prompt (message) so ReclaimActive
-// can hand it back to the same worker intact; Lease clears waiting_for when
-// the run is started fresh instead.
 func (s *Store) RequeueExpired() (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -759,9 +662,6 @@ func (s *Store) RequeueExpired() (int64, error) {
 	return int64(len(ids)), s.commit(tx)
 }
 
-// UpdateRun applies a worker update. Only the leasing worker may update: it
-// returns an error wrapping ErrNotFound when the run is not leased by
-// workerID (or no longer running). Any other error is a store failure.
 func (s *Store) UpdateRun(id, workerID string, u protocol.RunUpdate) error {
 	if !protocol.WorkerReportable(u.Status) {
 		return fmt.Errorf("invalid run status %q", u.Status)
@@ -800,15 +700,9 @@ func (s *Store) UpdateRun(id, workerID string, u protocol.RunUpdate) error {
 const setStatusSQL = `UPDATE runs SET status=?, start_step=CASE WHEN ?='' THEN start_step ELSE ? END, message=?, waiting_for='',
 		failure_kind='', error_step='', error_step_type='', ` + clearCloseSQL + `, updated_at=? WHERE id=?`
 
-// AnyStatus matches every run status: a from-set for unconditional
-// transitions (mainly tests forcing a run into a given status).
 var AnyStatus = []string{protocol.StatusPending, protocol.StatusQueued, protocol.StatusRunning,
 	protocol.StatusSucceeded, protocol.StatusFailed, protocol.StatusCancelled}
 
-// SetStatus is used by admins (start, cancel). It is a compare-and-set:
-// the run only moves to status when its current status is one of from.
-// Returns ErrNotFound when the run does not exist and ErrConflict when it is
-// in another status; the row is left unchanged in both cases.
 func (s *Store) SetStatus(id string, from []string, status, startStep, message string) error {
 	if len(from) == 0 {
 		return ErrConflict
@@ -843,17 +737,6 @@ func (s *Store) SetStatus(id string, from []string, status, startStep, message s
 	return ErrConflict
 }
 
-// RetryRun requeues a finished run from startStep. In one transaction it
-// clears the cancel flag and every stored approval/ask decision (the retried
-// attempt resets visit counters, so old `<step>#<visit>` keys would match and
-// be applied without asking again) and applies the SetStatus update, only
-// if the run is terminal. Nothing is changed if the update fails (ErrNotFound,
-// ErrConflict when the run is not terminal, so a failed retry never drops a
-// live cancel, ErrCloseInProgress while a
-// worker holds the run's close job with a live lease, or a constraint such as
-// another active run for the same task). The close check lives in the
-// update's WHERE, so a claim racing the retry is caught too. Returns how many
-// decisions were deleted.
 func (s *Store) RetryRun(id, startStep string) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -897,13 +780,8 @@ func (s *Store) RetryRun(id, startStep string) (int, error) {
 	return int(cleared), nil
 }
 
-// ErrRepoLocked is returned by SetRepo when the run's status no longer allows
-// changing its repo (only pending/queued runs can be re-routed).
 var ErrRepoLocked = errors.New("run status does not allow changing repo")
 
-// SetRepo re-routes a pending or queued run to repo. The status check is part
-// of the update, so a run leased (or finished) concurrently is left alone.
-// Returns ErrNotFound or ErrRepoLocked when nothing changed.
 func (s *Store) SetRepo(id, repo string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -934,8 +812,6 @@ func (s *Store) SetRepo(id, repo string) error {
 	}
 	return ErrRepoLocked
 }
-
-// ---- events
 
 func (s *Store) AddEvents(runID string, evs []protocol.Event) error {
 	tx, err := s.db.Begin()
@@ -982,10 +858,6 @@ func (s *Store) Events(runID string, afterID int64, limit int) ([]protocol.Event
 	return out, rows.Err()
 }
 
-// ---- control
-
-// Decide records the decision for (run_id, key) unless one already exists;
-// an existing decision is never overwritten. It reports whether it was stored.
 func (s *Store) Decide(d protocol.Decision) (bool, error) {
 	ans, _ := json.Marshal(d.Answers)
 	n, err := s.execChange(ChangeRun, d.RunID, `INSERT INTO decisions (run_id, key, approved, comment, answers, changes, at) VALUES (?,?,?,?,?,?,?)
@@ -1047,8 +919,6 @@ func (s *Store) CancelledActive(runIDs []string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// ---- workers
-
 func (s *Store) Heartbeat(id string, hb protocol.HeartbeatRequest) error {
 	p, _ := json.Marshal(hb.Projects)
 	a, _ := json.Marshal(hb.ActiveRuns)
@@ -1073,8 +943,6 @@ func (s *Store) Heartbeat(id string, hb protocol.HeartbeatRequest) error {
 		return err
 	}
 	defer tx.Rollback()
-	// A worker change (stream) only when something the workers list shows
-	// moved: CPU/RAM stats alone, sent every beat, do not count.
 	var prev workerRow
 	var ls int64
 	err = tx.QueryRow(`SELECT hostname, projects, active_runs, capacity, version, last_seen, config, os, arch, binary_sha, update_status
@@ -1102,8 +970,6 @@ func (s *Store) Heartbeat(id string, hb protocol.HeartbeatRequest) error {
 	return s.commit(tx)
 }
 
-// workerRow holds the workers columns a heartbeat can change that the
-// workers list shows (everything but last_seen and stats).
 type workerRow struct {
 	hostname, projects, activeRuns string
 	capacity                       int
@@ -1111,15 +977,11 @@ type workerRow struct {
 	binarySHA, update              string
 }
 
-// ForceUpdate marks an operator "update now" for a worker, taken by its next
-// heartbeat. It returns false when the worker never checked in.
 func (s *Store) ForceUpdate(id string) (bool, error) {
 	n, err := s.execChange(ChangeWorker, id, `UPDATE workers SET update_force=1 WHERE id=?`, id)
 	return n > 0, err
 }
 
-// TakeForceUpdate clears a pending "update now" and reports whether there
-// was one (so it is handed to the worker once).
 func (s *Store) TakeForceUpdate(id string) (bool, error) {
 	n, err := s.execChange(ChangeWorker, id, `UPDATE workers SET update_force=0 WHERE id=? AND update_force=1`, id)
 	return n > 0, err
@@ -1130,8 +992,6 @@ type workerConfigs struct {
 	Base   *protocol.WorkerConfig `json:"base"`
 }
 
-// Workers lists known workers with their latest stats/config and the
-// server-side settings (Applied compares the two versions).
 func (s *Store) Workers(onlineWithin time.Duration) ([]protocol.Worker, error) {
 	settings, err := s.allWorkerSettings()
 	if err != nil {
@@ -1202,7 +1062,6 @@ func (s *Store) allWorkerSettings() (map[string]protocol.WorkerSettings, error) 
 	return out, rows.Err()
 }
 
-// WorkerSettings returns a worker's server-side overrides (zero value: none).
 func (s *Store) WorkerSettings(id string) (protocol.WorkerSettings, error) {
 	var ws protocol.WorkerSettings
 	var data string
@@ -1216,8 +1075,6 @@ func (s *Store) WorkerSettings(id string) (protocol.WorkerSettings, error) {
 	return ws, json.Unmarshal([]byte(data), &ws)
 }
 
-// SetWorkerSettings stores overrides, stamping a new Version and UpdatedAt.
-// Settings with nothing set delete the row (back to worker.yaml).
 func (s *Store) SetWorkerSettings(id string, ws protocol.WorkerSettings) (protocol.WorkerSettings, error) {
 	ws.Version, ws.UpdatedAt = "", time.Time{}
 	if ws.Capacity == nil && ws.AgentSlots == nil && ws.KeepAwake == nil && ws.AutoUpdate == nil && ws.Projects == nil && len(ws.Skills) == 0 && len(ws.MCPServers) == 0 {
@@ -1233,7 +1090,6 @@ func (s *Store) SetWorkerSettings(id string, ws protocol.WorkerSettings) (protoc
 	return ws, err
 }
 
-// AllProjectSettings returns every project's server-side overrides.
 func (s *Store) AllProjectSettings() (map[string]protocol.ProjectSettings, error) {
 	rows, err := s.db.Query(`SELECT id, data FROM project_settings`)
 	if err != nil {
@@ -1255,7 +1111,6 @@ func (s *Store) AllProjectSettings() (map[string]protocol.ProjectSettings, error
 	return out, rows.Err()
 }
 
-// ProjectSettings returns a project's server-side overrides (zero value: none).
 func (s *Store) ProjectSettings(id string) (protocol.ProjectSettings, error) {
 	var ps protocol.ProjectSettings
 	var data string
@@ -1269,8 +1124,6 @@ func (s *Store) ProjectSettings(id string) (protocol.ProjectSettings, error) {
 	return ps, json.Unmarshal([]byte(data), &ps)
 }
 
-// SetProjectSettings stores overrides, stamping a new Version and UpdatedAt.
-// Settings with nothing set delete the row (back to project.yaml).
 func (s *Store) SetProjectSettings(id string, ps protocol.ProjectSettings) (protocol.ProjectSettings, error) {
 	ps.Normalize()
 	ps.Version, ps.UpdatedAt = "", time.Time{}
@@ -1287,8 +1140,6 @@ func (s *Store) SetProjectSettings(id string, ps protocol.ProjectSettings) (prot
 	return ps, err
 }
 
-// StatusCounts returns run counts by status for a project. Failed runs the
-// operator closed count as "closed", not "failed".
 func (s *Store) StatusCounts(project string) (map[string]int, error) {
 	rows, err := s.db.Query(`SELECT CASE WHEN status='failed' AND closed_at>0 THEN 'closed' ELSE status END AS st, COUNT(*)
 		FROM runs WHERE project=? GROUP BY st`, project)
@@ -1305,8 +1156,6 @@ func (s *Store) StatusCounts(project string) (map[string]int, error) {
 	}
 	return out, rows.Err()
 }
-
-// ---- ingest
 
 const ingestCols = `id, project, title, briefing, labels, status, worker_id, task_key, task_url, run_id, error, created_at, updated_at, source, repo, title_auto`
 
@@ -1327,15 +1176,10 @@ func scanIngest(sc interface{ Scan(...any) error }) (*protocol.Ingest, error) {
 	return &in, nil
 }
 
-// CreateIngest drops a briefing in a project's inbox. source is
-// protocol.SourceInbox (default when empty), protocol.SourceErrorReport or
-// protocol.SourceAutopilot.
 func (s *Store) CreateIngest(project, title, briefing string, labels []string, source string) (*protocol.Ingest, error) {
 	return s.CreateIngestFrom(project, title, briefing, labels, source, "")
 }
 
-// CreateInboxIngest is CreateIngest for an inbox briefing; titleAuto marks a
-// title the user did not type (a fallback the worker replaces).
 func (s *Store) CreateInboxIngest(project, title, briefing string, labels []string, titleAuto bool) (*protocol.Ingest, error) {
 	id, err := insertIngest(s.db, project, title, briefing, labels, protocol.SourceInbox, "")
 	if err != nil {
@@ -1349,7 +1193,6 @@ func (s *Store) CreateInboxIngest(project, title, briefing string, labels []stri
 	return s.GetIngest(id)
 }
 
-// CreateIngestFrom is CreateIngest with an optional repo hint (autopilot findings).
 func (s *Store) CreateIngestFrom(project, title, briefing string, labels []string, source, repo string) (*protocol.Ingest, error) {
 	id, err := insertIngest(s.db, project, title, briefing, labels, source, repo)
 	if err != nil {
@@ -1362,7 +1205,6 @@ type execer interface {
 	Exec(query string, args ...any) (sql.Result, error)
 }
 
-// queryer is what both *sql.DB and *sql.Tx provide.
 type queryer interface {
 	execer
 	QueryRow(query string, args ...any) *sql.Row
@@ -1413,8 +1255,6 @@ func (s *Store) ListIngests(project string, limit int) ([]*protocol.Ingest, erro
 	return out, rows.Err()
 }
 
-// ClaimIngests hands pending items (or ones stuck processing > 5 min) of
-// the given projects to a worker.
 func (s *Store) ClaimIngests(workerID string, projects []string) ([]*protocol.Ingest, error) {
 	if len(projects) == 0 {
 		return nil, nil
@@ -1443,9 +1283,6 @@ func (s *Store) ClaimIngests(workerID string, projects []string) ([]*protocol.In
 	return out, rows.Err()
 }
 
-// RenewIngests refreshes updated_at of the processing ingests workerID is
-// still working on, so ClaimIngests does not hand them to another worker
-// while this one is alive. Ingests of other workers are left alone.
 func (s *Store) RenewIngests(workerID string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -1455,16 +1292,10 @@ func (s *Store) RenewIngests(workerID string, ids []string) error {
 	return err
 }
 
-// FinishIngest records the outcome of an ingest. It returns an error wrapping
-// ErrNotFound when the ingest is not claimed by workerID (or no longer
-// processing). Any other error is a store failure.
 func (s *Store) FinishIngest(id, workerID, taskKey, taskURL, runID, errMsg string) error {
 	return s.finishIngest(id, workerID, taskKey, taskURL, runID, errMsg, "")
 }
 
-// FinishIngestTitled is FinishIngest for a created task that also replaces
-// the ingest's title (one the worker generated), in the same update so the
-// ingest is never seen done with its old title.
 func (s *Store) FinishIngestTitled(id, workerID, taskKey, taskURL, title string) error {
 	return s.finishIngest(id, workerID, taskKey, taskURL, "", "", title)
 }
@@ -1486,19 +1317,13 @@ func (s *Store) finishIngest(id, workerID, taskKey, taskURL, runID, errMsg, titl
 	return nil
 }
 
-// SetIngestRun records the run created for a finished ingest.
 func (s *Store) SetIngestRun(id, runID string) error {
 	_, err := s.db.Exec(`UPDATE ingests SET run_id=?, updated_at=? WHERE id=?`, runID, time.Now().UnixMilli(), id)
 	return err
 }
 
-// ErrNotRetryable: the ingest is not in a state its retry handles (e.g. it is
-// not failed, or a concurrent retry already took it), so nothing was requeued.
 var ErrNotRetryable = errors.New("ingest not retryable")
 
-// MarkIngestRunFailed records that a finished ingest's tracker task exists but
-// its run could not be created: status run_failed, the task kept for a retry.
-// Only a done ingest without a run is changed.
 func (s *Store) MarkIngestRunFailed(id, taskJSON, errMsg string) error {
 	res, err := s.db.Exec(`UPDATE ingests SET status='run_failed', task_json=?, error=?, updated_at=? WHERE id=? AND status='done' AND run_id=''`,
 		taskJSON, errMsg, time.Now().UnixMilli(), id)
@@ -1511,10 +1336,6 @@ func (s *Store) MarkIngestRunFailed(id, taskJSON, errMsg string) error {
 	return nil
 }
 
-// BeginIngestRunRetry claims a run_failed ingest for a retry of its run
-// creation (back to done, error cleared) and returns it with its stored task.
-// The conditional update makes concurrent retries exclusive: only one gets
-// the row, the others get ErrNotRetryable.
 func (s *Store) BeginIngestRunRetry(id string) (*protocol.Ingest, []byte, error) {
 	res, err := s.db.Exec(`UPDATE ingests SET status='done', error='', updated_at=? WHERE id=? AND status='run_failed'`, time.Now().UnixMilli(), id)
 	if err != nil {
@@ -1534,14 +1355,10 @@ func (s *Store) BeginIngestRunRetry(id string) (*protocol.Ingest, []byte, error)
 	return in, []byte(tj), nil
 }
 
-// ActiveRunForTask returns the pending/queued/running run of a task, the one
-// that makes CreateRun return (nil, nil).
 func (s *Store) ActiveRunForTask(project, taskKey string) (*protocol.Run, error) {
 	return scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE project=? AND task_key=? AND status IN ('pending','queued','running') ORDER BY created_at DESC LIMIT 1`, project, taskKey))
 }
 
-// RetryIngest moves a failed ingest back to pending. It returns ErrNotFound
-// when the id does not exist and ErrNotRetryable when the ingest is not failed.
 func (s *Store) RetryIngest(id string) error {
 	res, err := s.db.Exec(`UPDATE ingests SET status='pending', worker_id='', error='', updated_at=? WHERE id=? AND status='failed'`, time.Now().UnixMilli(), id)
 	if err != nil {
@@ -1560,16 +1377,12 @@ func (s *Store) RetryIngest(id string) error {
 	return ErrNotRetryable
 }
 
-// ---- attachments
-
-// newAttachmentID returns "att_" + 16 random bytes (base64url, [A-Za-z0-9_-]).
 func newAttachmentID() string {
 	b := make([]byte, 16)
 	rand.Read(b)
 	return "att_" + base64.RawURLEncoding.EncodeToString(b)
 }
 
-// CreateAttachment stores an uploaded file.
 func (s *Store) CreateAttachment(project, name, mime string, data []byte) (*protocol.Attachment, error) {
 	id := newAttachmentID()
 	sum := sha256.Sum256(data)
@@ -1582,7 +1395,6 @@ func (s *Store) CreateAttachment(project, name, mime string, data []byte) (*prot
 		CreatedAt: time.UnixMilli(now.UnixMilli()).UTC()}, nil
 }
 
-// GetAttachment returns an attachment's metadata and bytes.
 func (s *Store) GetAttachment(id string) (*protocol.Attachment, []byte, error) {
 	var a protocol.Attachment
 	var name sql.NullString

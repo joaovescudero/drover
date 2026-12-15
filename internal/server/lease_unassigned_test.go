@@ -11,8 +11,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// Initech #2184/#2186: a retried run sticky to a worker that left the
-// project's hosts (still online) is leased by a worker that serves it.
 func TestLeaseYieldFreesRunsOfWorkerOutsideHosts(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "projects", "acme")
@@ -31,7 +29,6 @@ func TestLeaseYieldFreesRunsOfWorkerOutsideHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// w1 ran it while it was still a host, then the run failed and was retried.
 	if r, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, stickyFor, nil); err != nil || r == nil {
 		t.Fatalf("w1 lease = %v %v", r, err)
 	}

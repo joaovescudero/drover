@@ -26,7 +26,6 @@ func TestDiscardRun(t *testing.T) {
 	l := NewLayout(t.TempDir(), "p")
 	mkfile(t, filepath.Join(l.Run("r1"), "app", "a.txt"))
 	mkfile(t, filepath.Join(l.Run("r1"), "extra", "b.txt"))
-	// a Go module cache: read-only directories
 	ro := filepath.Join(l.Run("r1"), "app", "pkg", "mod", "x@v1")
 	mkfile(t, filepath.Join(ro, "c.go"))
 	os.Chmod(ro, 0o555)
@@ -48,7 +47,6 @@ func TestDiscardRun(t *testing.T) {
 	if !exists(l.Run("r2")) || !exists(filepath.Join(l.Workspaces(), "autopilot-app", "a.txt")) {
 		t.Fatal("other runs or the autopilot checkout were touched")
 	}
-	// nothing to discard
 	if trash, err := l.DiscardRun("r9"); err != nil || trash != "" {
 		t.Fatalf("missing run: %q %v", trash, err)
 	}

@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// TestNewRejectsSharedTokens: two workers sharing a token, or a worker
-// sharing admin_token, fail startup with a deterministic error that names
-// the ids and never contains the token.
 func TestNewRejectsSharedTokens(t *testing.T) {
 	adminTok := strings.Repeat("a", 20)
 	sharedTok := strings.Repeat("s", 20)
@@ -28,7 +25,7 @@ func TestNewRejectsSharedTokens(t *testing.T) {
 	cases := []struct {
 		name    string
 		workers map[string]string
-		want    []string // substrings the error must contain; nil = no error
+		want    []string
 	}{
 		{"same ref", map[string]string{"alpha": "osenv:T_CT_SHARED", "beta": "osenv:T_CT_SHARED"}, []string{"alpha", "beta"}},
 		{"different refs same value", map[string]string{"beta": "osenv:T_CT_SHARED", "alpha": "file:" + tokFile, "gamma": "osenv:T_CT_OTHER"}, []string{"alpha", "beta"}},

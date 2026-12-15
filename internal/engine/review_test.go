@@ -14,8 +14,6 @@ import (
 
 func init() { decisionPoll = 5 * time.Millisecond }
 
-// reviewWorkflow mirrors the initech workflow: refine -> ask -> spec -> implement,
-// with no approval step of its own.
 const reviewWorkflow = `
 steps:
   - {id: prepare, type: workspace.prepare}
@@ -43,9 +41,6 @@ steps:
 const readySpec = "```json\n{\"ready\": true, \"title\": \"T\", \"spec\": \"## Goal\\nthe spec\"}\n```"
 const askSpec = "```json\n{\"ready\": false, \"questions\": [\"Which DB?\"]}\n```"
 
-// decider answers every wait (approval/input) synchronously from Update with
-// the next scripted decision, recording the keys and whether implement had
-// already run when the run stopped.
 type decider struct {
 	mu        sync.Mutex
 	approvals []protocol.Decision
@@ -78,7 +73,7 @@ func (d *decider) install(rep *memReporter, ag *fakeAgent) {
 		d.reviews = append(d.reviews, *st.Review)
 		d.implBy = append(d.implBy, impl)
 		if len(d.approvals) == 0 {
-			return // left waiting
+			return
 		}
 		inner.control.Decisions[key] = d.approvals[0]
 		d.approvals = d.approvals[1:]
@@ -120,8 +115,6 @@ func implementPrompt(ag *fakeAgent) string {
 	return ""
 }
 
-// Inbox run in a workflow without approval stops after the spec is saved and
-// nothing runs before the decision; the approval comment reaches implement.
 func TestSpecReviewStopsInboxRun(t *testing.T) {
 	e, ag, tr, d, status, err := runReview(t, reviewWorkflow, "", model.OriginIngest, refineThenDone,
 		protocol.Decision{Approved: true, Comment: "use the new table"})
@@ -153,8 +146,6 @@ func TestSpecReviewApproveWithoutComment(t *testing.T) {
 	}
 }
 
-// Regression: refine(questions) -> ask(answers) -> refine(ready) ->
-// task.update must still stop for the review.
 func TestSpecReviewAfterQuestions(t *testing.T) {
 	act := func(p string) string {
 		switch {
@@ -174,8 +165,6 @@ func TestSpecReviewAfterQuestions(t *testing.T) {
 	}
 }
 
-// Request changes: back to refine with the feedback in the prompt and the
-// same session; the spec is re-saved and the run stops again with spec#2.
 func TestSpecReviewRequestChanges(t *testing.T) {
 	act := func(p string) string {
 		if strings.HasPrefix(p, "REFINE") {
@@ -212,8 +201,6 @@ func TestSpecReviewRequestChanges(t *testing.T) {
 	}
 }
 
-// After changes the refine may ask questions again: ask, refine, then the
-// review gate again.
 func TestSpecReviewChangesThenQuestions(t *testing.T) {
 	act := func(p string) string {
 		switch {
@@ -247,7 +234,6 @@ func TestSpecReviewReject(t *testing.T) {
 	}
 }
 
-// The adjustments loop shares refine's max_visits: exceeding it fails the run.
 func TestSpecReviewChangesLoopLimit(t *testing.T) {
 	var ds []protocol.Decision
 	for i := 0; i < 6; i++ {
@@ -262,8 +248,6 @@ func TestSpecReviewChangesLoopLimit(t *testing.T) {
 	}
 }
 
-// Tracker intake / manual runs, error reports and autopilot never stop, nor
-// does an Inbox run when review_spec is off.
 func TestSpecReviewSkipped(t *testing.T) {
 	for _, origin := range []string{"", model.OriginErrorReport, model.OriginAutopilot} {
 		_, ag, _, d, status, err := runReview(t, reviewWorkflow, "", origin, refineThenDone)
@@ -284,8 +268,6 @@ repos:
 	}
 }
 
-// A workflow keeping its own approval after task.update stops only once, and
-// that approval accepts changes when it declares changes_to.
 func TestExplicitApprovalChangesTo(t *testing.T) {
 	wf := strings.Replace(reviewWorkflow, "  - id: implement\n", `  - id: go_ahead
     type: approval
@@ -312,7 +294,6 @@ func TestExplicitApprovalChangesTo(t *testing.T) {
 	}
 }
 
-// Without changes_to, requesting changes on an explicit approval rejects.
 func TestExplicitApprovalWithoutChangesTo(t *testing.T) {
 	wf := strings.Replace(reviewWorkflow, "  - id: implement\n", "  - {id: go_ahead, type: approval}\n  - id: implement\n", 1)
 	_, _, _, d, status, err := runReview(t, wf, "", model.OriginIngest, refineThenDone,
@@ -325,8 +306,6 @@ func TestExplicitApprovalWithoutChangesTo(t *testing.T) {
 	}
 }
 
-// A worker restart while waiting for the review keeps the same key and does
-// not sync the spec to the tracker again.
 func TestSpecReviewSurvivesRestart(t *testing.T) {
 	ag := &fakeAgent{act: func(_, p string) string { return refineThenDone(p) }}
 	e, rep, tr := setup(t, reviewWorkflow, nil, &fakeVCS{origin: newOrigin(t)}, ag)
@@ -362,8 +341,6 @@ func TestSpecReviewSurvivesRestart(t *testing.T) {
 	}
 }
 
-// An approval after task.update whose `when` excludes Inbox runs (e.g.
-// autopilot-only) does not replace the built-in review.
 func TestSpecReviewKeptWhenExplicitApprovalSkipped(t *testing.T) {
 	wf := strings.Replace(reviewWorkflow, "  - id: implement\n", `  - id: go_ahead
     type: approval
@@ -377,15 +354,12 @@ func TestSpecReviewKeptWhenExplicitApprovalSkipped(t *testing.T) {
 	if strings.Join(d.keys, ",") != "spec#1" || d.implBy[0] {
 		t.Fatalf("keys=%v implBy=%v", d.keys, d.implBy)
 	}
-	// Autopilot runs stop at the explicit approval instead.
 	_, _, _, d, status, err = runReview(t, wf, "", model.OriginAutopilot, refineThenDone, protocol.Decision{Approved: true})
 	if err != nil || status != protocol.StatusSucceeded || strings.Join(d.keys, ",") != "go_ahead#1" {
 		t.Fatalf("autopilot: status=%s err=%v keys=%v", status, err, d.keys)
 	}
 }
 
-// Approvals that do not review the spec (later gates) keep their comment out
-// of Task.Description.
 func TestLaterApprovalCommentNotInSpec(t *testing.T) {
 	wf := reviewWorkflow + `  - {id: merge_gate, type: approval}
   - id: after
@@ -415,7 +389,7 @@ func TestResetForRetryClearsFeedback(t *testing.T) {
 	}
 	st := NewState(model.Task{Key: "K"}, "app")
 	st.SpecFeedback, st.FeedbackStep = "x", "refine"
-	st.ResetForRetry("") // plain resume keeps everything
+	st.ResetForRetry("")
 	if st.SpecFeedback != "x" {
 		t.Fatal("resume dropped feedback")
 	}

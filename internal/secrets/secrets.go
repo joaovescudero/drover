@@ -1,14 +1,3 @@
-// Package secrets resolves secret references for a single project.
-//
-// Secrets never live in the control plane. Each worker host keeps one dotenv
-// file per project (<data>/secrets/<project>.env, mode 0600) and a project can
-// only ever resolve references against its own file. Supported references:
-//
-//	secret:NAME   value of NAME in the project's secrets file
-//	              (a value written as NAME=!command is the command's output)
-//	file:/path    contents of a file (trimmed)
-//	osenv:NAME    worker process environment (explicit opt-in, avoid)
-//	anything else literal value (only for non-sensitive fields)
 package secrets
 
 import (
@@ -23,13 +12,11 @@ import (
 	"strings"
 )
 
-// Resolver resolves secret references for exactly one project.
 type Resolver struct {
 	project string
 	values  map[string]string
 }
 
-// Load reads <dir>/<project>.env. A missing file yields an empty resolver.
 func Load(dir, project string) (*Resolver, error) {
 	r := &Resolver{project: project, values: map[string]string{}}
 	path := filepath.Join(dir, project+".env")
@@ -60,8 +47,6 @@ func Load(dir, project string) (*Resolver, error) {
 			v = v[1 : len(v)-1]
 		}
 		if strings.HasPrefix(v, "!") {
-			// NAME=!command — value is the command's stdout, evaluated on this
-			// host only (e.g. GITHUB_TOKEN=!gh auth token, or a password manager CLI).
 			out, err := exec.Command("sh", "-c", v[1:]).Output()
 			if err != nil {
 				return nil, fmt.Errorf("secrets %s: command for %s failed: %v", path, strings.TrimSpace(k), err)
@@ -73,12 +58,10 @@ func Load(dir, project string) (*Resolver, error) {
 	return r, sc.Err()
 }
 
-// NewStatic builds a resolver from a map (tests, single-process dev).
 func NewStatic(project string, values map[string]string) *Resolver {
 	return &Resolver{project: project, values: values}
 }
 
-// Resolve turns a reference into its value. Empty ref returns "".
 func (r *Resolver) Resolve(ref string) (string, error) {
 	switch {
 	case ref == "":
@@ -113,35 +96,16 @@ func (r *Resolver) Resolve(ref string) (string, error) {
 	}
 }
 
-// Optional is Resolve that returns "" on error (for optional fields).
 func (r *Resolver) Optional(ref string) string {
 	v, _ := r.Resolve(ref)
 	return v
 }
 
-// Get returns a raw value from the project secrets file. Used to
-// inject project-scoped env vars into shell steps when explicitly requested.
 func (r *Resolver) Get(name string) (string, bool) {
 	v, ok := r.values[name]
 	return v, ok
 }
 
-// Redact replaces every known secret value (len >= 6) in s with "***".
-// Values are replaced longest first (ties broken lexicographically) so a
-// secret that is a prefix/substring of another can never expose the rest
-// of the longer one, and the result is deterministic.
-//
-// Sequential strings.ReplaceAll is used on purpose instead of a single
-// strings.NewReplacer: the replacer picks the first match at each position in
-// argument order, so for secrets "xxabcdef" and "abcdef12345" in
-// "xxabcdef12345" it would emit "***12345" instead of "xx***".
-//
-// Known limitation: two secrets of the same length that only partly overlap
-// (e.g. "abcdefgh" and "cdefghij" in "abcdefghij") can still leave a few
-// characters visible; masking the union of overlapping matches is not done.
-//
-// The list is rebuilt on every call because NewStatic keeps the caller's map,
-// whose values may change after construction.
 func (r *Resolver) Redact(s string) string {
 	if s == "" || len(r.values) == 0 {
 		return s
@@ -170,7 +134,6 @@ var (
 	bearerRe = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
 )
 
-// RedactAuthorization masks Authorization header values and bearer tokens in s.
 func RedactAuthorization(s string) string {
 	s = authRe.ReplaceAllString(s, "${1}***")
 	return bearerRe.ReplaceAllString(s, "${1}***")

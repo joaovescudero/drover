@@ -25,16 +25,13 @@ func TestUsageRows(t *testing.T) {
 	call := protocol.UsageRecord{ID: "u1", Step: "implement", Provider: "claude-code", Model: "sonnet",
 		InputTokens: 10, OutputTokens: 20, CacheReadTokens: 30, CacheWriteTokens: 40, CostUSD: 1.5, Measured: true, At: now}
 	up := protocol.RunUpdate{Status: protocol.StatusRunning, CostUSD: 1.5, Calls: []protocol.UsageRecord{call}}
-	// A resent update (worker retry) must not count the call twice.
 	for i := 0; i < 2; i++ {
 		if err := s.UpdateRun(run.ID, "w1", up); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// A run from before capture: cost only, shows up as legacy.
 	old, _ := s.CreateRun("acme", "AC-2", "Old", "", "", protocol.StatusQueued, nil)
 	s.db.Exec(`UPDATE runs SET status='succeeded', worker_id='w2', cost_usd=3 WHERE id=?`, old.ID)
-	// An autopilot cycle with calls, and one from before capture.
 	c, err := s.ClaimCycle("acme", "w1", time.Minute)
 	if err != nil || c == nil {
 		t.Fatalf("claim: %v %v", c, err)
@@ -80,7 +77,6 @@ func TestUsageRows(t *testing.T) {
 	if measured != 1 || legacyRun != 1 || cycle != 1 || legacyCycle != 1 {
 		t.Fatalf("rows: measured=%d legacyRun=%d cycle=%d legacyCycle=%d", measured, legacyRun, cycle, legacyCycle)
 	}
-	// Out of range: nothing.
 	if rows, _ := s.UsageRows(now.Add(time.Hour), now.Add(2*time.Hour)); len(rows) != 0 {
 		t.Fatalf("out of range rows = %+v", rows)
 	}
@@ -103,7 +99,6 @@ func TestPingSlots(t *testing.T) {
 	if n, _ := s.FinishPings("max", "alpha", protocol.PingResult{Result: protocol.PingFailed, Detail: "boom", At: now.Add(time.Second)}); n != 1 {
 		t.Fatal("not finished")
 	}
-	// only "sent" slots take a result
 	if n, _ := s.FinishPings("max", "alpha", protocol.PingResult{Result: protocol.PingOK}); n != 0 {
 		t.Fatal("finished twice")
 	}

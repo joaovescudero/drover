@@ -94,8 +94,6 @@ func TestJiraCreateUploadsAttachments(t *testing.T) {
 	}
 }
 
-// fakeGH puts a `gh` script first on PATH. It records args, the body file
-// and the token, then prints an issue URL (or fails without one).
 func fakeGH(t *testing.T, fail bool) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -216,7 +214,7 @@ func TestGitHubCreateFallsBackWhenGHFails(t *testing.T) {
 }
 
 func TestGitHubCreateWithoutGH(t *testing.T) {
-	t.Setenv("PATH", t.TempDir()) // no gh
+	t.Setenv("PATH", t.TempDir())
 	var created map[string]any
 	srv := ghServer(t, &created)
 	defer srv.Close()

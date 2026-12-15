@@ -25,11 +25,9 @@ const (
 	maxSummary       = 4 << 10
 	maxLogTail       = 8 << 10
 	logTailLines     = 150
-	maxLogFetches    = 3 // per Checks call
+	maxLogFetches    = 3
 )
 
-// GitHub implements Provider for github.com and GitHub Enterprise Server
-// using a personal access token (classic or fine-grained) and polling.
 type GitHub struct {
 	owner, repo string
 	base        string
@@ -41,13 +39,11 @@ type GitHub struct {
 	api         *apiClient
 
 	logMu    sync.Mutex
-	logCache map[int64]string // job id -> log tail
+	logCache map[int64]string
 }
 
 var _ Provider = (*GitHub)(nil)
 
-// NewGitHub builds a GitHub provider. cfg.APIURL defaults to https://api.github.com;
-// for GHES use https://host/api/v3.
 func NewGitHub(cfg config.RepoConfig, sec *secrets.Resolver) (*GitHub, error) {
 	if cfg.Owner == "" || cfg.Repo == "" {
 		return nil, fmt.Errorf("github repo %s: owner and repo are required", cfg.Name)
@@ -78,11 +74,11 @@ func NewGitHub(cfg config.RepoConfig, sec *secrets.Resolver) (*GitHub, error) {
 		return nil, fmt.Errorf("github repo %s: invalid api_url", cfg.Name)
 	}
 	gql := base + "/graphql"
-	if strings.HasSuffix(bu.Path, "/api/v3") { // GHES: /api/v3 -> /api/graphql
+	if strings.HasSuffix(bu.Path, "/api/v3") {
 		gql = strings.TrimSuffix(base, "/v3") + "/graphql"
 	}
 	webHost := bu.Host
-	if h, ok := strings.CutPrefix(webHost, "api."); ok { // api.github.com, api.<sub>.ghe.com
+	if h, ok := strings.CutPrefix(webHost, "api."); ok {
 		webHost = h
 	}
 	baseBranch := cfg.BaseBranch
@@ -114,19 +110,16 @@ func (g *GitHub) repoPath(format string, a ...any) string {
 	return fmt.Sprintf("/repos/%s/%s", url.PathEscape(g.owner), url.PathEscape(g.repo)) + fmt.Sprintf(format, a...)
 }
 
-// --- pull requests ---
-
 type ghPR struct {
-	Number   int     `json:"number"`
-	HTMLURL  string  `json:"html_url"`
-	Title    string  `json:"title"`
-	Body     string  `json:"body"`
-	State    string  `json:"state"`
-	Draft    bool    `json:"draft"`
-	Merged   bool    `json:"merged"`
-	MergedAt *string `json:"merged_at"`
-	// Only GET /pulls/{n} fills these; "dirty" = conflicts with the base.
-	MergeableState string `json:"mergeable_state"`
+	Number         int     `json:"number"`
+	HTMLURL        string  `json:"html_url"`
+	Title          string  `json:"title"`
+	Body           string  `json:"body"`
+	State          string  `json:"state"`
+	Draft          bool    `json:"draft"`
+	Merged         bool    `json:"merged"`
+	MergedAt       *string `json:"merged_at"`
+	MergeableState string  `json:"mergeable_state"`
 	Head           struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
@@ -214,8 +207,6 @@ func (g *GitHub) prNumber(pr *model.PullRequest) (int, error) {
 	return n, nil
 }
 
-// --- pagination ---
-
 var linkNextRe = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="next"`)
 
 func nextLink(h http.Header) string {
@@ -227,7 +218,6 @@ func nextLink(h http.Header) string {
 	return ""
 }
 
-// getAll follows Link rel="next" pages, calling each(page body decoder).
 func getAll[T any](ctx context.Context, c *apiClient, first string, maxPages int, each func(T)) error {
 	next := first
 	for page := 0; next != "" && page < maxPages; page++ {
@@ -241,8 +231,6 @@ func getAll[T any](ctx context.Context, c *apiClient, first string, maxPages int
 	}
 	return nil
 }
-
-// --- checks ---
 
 type ghCheckRun struct {
 	ID         int64  `json:"id"`
@@ -331,7 +319,7 @@ func (g *GitHub) Checks(ctx context.Context, pr *model.PullRequest) (model.Check
 			c.Status = "in_progress"
 		case "success":
 			c.Status, c.Conclusion = "completed", "success"
-		default: // failure, error
+		default:
 			c.Status, c.Conclusion = "completed", "failure"
 			c.Summary = truncate(s.Description, maxSummary)
 		}
@@ -351,8 +339,6 @@ func checkSummary(title, summary string) string {
 	return truncate(s, maxSummary)
 }
 
-// actionsJobID extracts the Actions job id. For GitHub Actions the check run id
-// equals the job id; details_url (".../actions/runs/R/job/J") is preferred.
 func actionsJobID(cr ghCheckRun) int64 {
 	if m := jobIDRe.FindStringSubmatch(cr.DetailsURL); m != nil {
 		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil {
@@ -364,8 +350,6 @@ func actionsJobID(cr ghCheckRun) int64 {
 
 var logTimestampRe = regexp.MustCompile(`(?m)^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z `)
 
-// jobLogTail fetches the last lines of an Actions job log. Best-effort: any
-// error yields "". Results are cached per job (logs of a finished job are immutable).
 func (g *GitHub) jobLogTail(ctx context.Context, jobID int64) string {
 	if jobID <= 0 {
 		return ""
@@ -385,7 +369,6 @@ func (g *GitHub) jobLogTail(ctx context.Context, jobID int64) string {
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Authorization", "Bearer "+g.token)
-	// The API redirects to blob storage; net/http drops Authorization on cross-host redirects.
 	resp, err := g.api.hc.Do(req)
 	if err != nil {
 		return ""
@@ -417,8 +400,6 @@ func lastLines(s string, n int) string {
 	}
 	return strings.Join(lines, "\n")
 }
-
-// --- reviews & comments ---
 
 type ghReview struct {
 	ID   int64 `json:"id"`
@@ -525,7 +506,6 @@ func (g *GitHub) Comments(ctx context.Context, pr *model.PullRequest) ([]model.C
 	}
 	var out []model.Comment
 
-	// Inline review threads (GraphQL: the only API exposing resolved state).
 	var after *string
 	for page := 0; page < 20; page++ {
 		var resp ghThreadsResp
@@ -562,7 +542,6 @@ func (g *GitHub) Comments(ctx context.Context, pr *model.PullRequest) ([]model.C
 		after = &cur
 	}
 
-	// Review summary bodies.
 	reviews, err := g.listReviews(ctx, n)
 	if err != nil {
 		return nil, err
@@ -577,7 +556,6 @@ func (g *GitHub) Comments(ctx context.Context, pr *model.PullRequest) ([]model.C
 		})
 	}
 
-	// Conversation comments.
 	err = getAll(ctx, g.api, g.repoPath("/issues/%d/comments?per_page=100", n), 50, func(page []ghIssueComment) {
 		for _, c := range page {
 			out = append(out, model.Comment{
@@ -604,9 +582,6 @@ func (g *GitHub) Comment(ctx context.Context, pr *model.PullRequest, body string
 
 const resolveThreadMutation = `mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}`
 
-// Reply answers in-thread for inline comments, otherwise posts a conversation
-// comment quoting the original. Resolving the thread is best-effort: only a
-// failure to post the reply is returned.
 func (g *GitHub) Reply(ctx context.Context, pr *model.PullRequest, c model.Comment, body string, resolve bool) error {
 	n, err := g.prNumber(pr)
 	if err != nil {
@@ -644,13 +619,12 @@ func (g *GitHub) Merge(ctx context.Context, pr *model.PullRequest, method string
 	}
 	in := map[string]any{"merge_method": method}
 	if pr.HeadSHA != "" {
-		in["sha"] = pr.HeadSHA // refuse to merge if the head moved since we checked it
+		in["sha"] = pr.HeadSHA
 	}
 	_, err = g.api.do(ctx, http.MethodPut, g.repoPath("/pulls/%d/merge", n), in, nil)
 	return err
 }
 
-// ClosePR closes the PR without merging (PATCH state=closed).
 func (g *GitHub) ClosePR(ctx context.Context, pr *model.PullRequest) error {
 	n, err := g.prNumber(pr)
 	if err != nil {
@@ -660,7 +634,6 @@ func (g *GitHub) ClosePR(ctx context.Context, pr *model.PullRequest) error {
 	return err
 }
 
-// SetPRBase retargets the PR (PATCH base).
 func (g *GitHub) SetPRBase(ctx context.Context, pr *model.PullRequest, base string) error {
 	n, err := g.prNumber(pr)
 	if err != nil {
@@ -669,8 +642,6 @@ func (g *GitHub) SetPRBase(ctx context.Context, pr *model.PullRequest, base stri
 	_, err = g.api.do(ctx, http.MethodPatch, g.repoPath("/pulls/%d", n), map[string]any{"base": base}, nil)
 	return err
 }
-
-// --- GraphQL ---
 
 type gqlError struct {
 	Type    string `json:"type"`

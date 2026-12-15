@@ -12,8 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// mergeChecksFlow is the initech-default topology: checks → sync → … → merge,
-// a failed merge going to sync, failed CI to fix_ci.
 const mergeChecksFlow = `
 steps:
   - {id: prepare, type: workspace.prepare}
@@ -63,19 +61,14 @@ func mergeChecksAgent(t *testing.T, fixCI *int) *fakeAgent {
 
 const headMovedErr = `PUT /repos/o/r/pulls/2203/merge: HTTP 409: {"message":"Head branch was modified. Review and try the merge again.","status":"409"}`
 
-// Run 261209-f21c267a2c9b: the merge got a 409 "Head branch was modified",
-// then saw the new head's CI pending; every failure went to sync, which had
-// nothing to do and handed the run straight back to merge, until sync hit
-// max_visits. With on_checks the run goes back to wait for CI and merges
-// once it is green.
 func TestMergeHeadMovedThenPendingWaitsForChecks(t *testing.T) {
 	fv := &fakeVCS{origin: newOrigin(t), checks: []string{
-		model.CheckSuccess, // checks
-		model.CheckSuccess, // merge: then 409
-		model.CheckSuccess, // checks
-		model.CheckPending, // merge: new head's CI running
-		model.CheckPending, // checks waits…
-		model.CheckSuccess, // …until green; merge then sees success
+		model.CheckSuccess,
+		model.CheckSuccess,
+		model.CheckSuccess,
+		model.CheckPending,
+		model.CheckPending,
+		model.CheckSuccess,
 	}}
 	merges := 0
 	fv.beforeMerge = func() error {
@@ -91,7 +84,7 @@ func TestMergeHeadMovedThenPendingWaitsForChecks(t *testing.T) {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if !fv.merged || fixCI != 0 || e.State.Visits["checks"] != 3 || e.State.Visits["merge"] != 3 ||
-		e.State.Visits["sync"] != e.State.Visits["checks"] { // sync only on the checks→merge path, never after a failed merge
+		e.State.Visits["sync"] != e.State.Visits["checks"] {
 		t.Fatalf("merged=%v fix_ci=%d visits=%v\n%s", fv.merged, fixCI, e.State.Visits, strings.Join(rep.events, "\n"))
 	}
 	events := strings.Join(rep.events, "\n")
@@ -102,15 +95,12 @@ func TestMergeHeadMovedThenPendingWaitsForChecks(t *testing.T) {
 
 const checksExpectedErr = `PUT /repos/initech-web/monorepo/pulls/2207/merge: HTTP 405: {"message":"Repository rule violations found\n\nRequired status check \"ci\" is expected.\n\n"}`
 
-// Run 261209-a26e5eb5e147: right after a push no check had reported yet
-// (CheckNone passes require_checks) and GitHub refused the merge with 405
-// "Required status check is expected". With on_checks the run waits for CI.
 func TestMergeChecksExpectedWaitsForChecks(t *testing.T) {
 	fv := &fakeVCS{origin: newOrigin(t), checks: []string{
-		model.CheckSuccess, // checks
-		model.CheckNone,    // merge: no check yet, then 405
-		model.CheckSuccess, // checks
-		model.CheckSuccess, // merge
+		model.CheckSuccess,
+		model.CheckNone,
+		model.CheckSuccess,
+		model.CheckSuccess,
 	}}
 	merges := 0
 	fv.beforeMerge = func() error {
@@ -130,8 +120,6 @@ func TestMergeChecksExpectedWaitsForChecks(t *testing.T) {
 	}
 }
 
-// Without on_checks the same scenario is the reported hot loop: merge→sync
-// until sync's loop limit fails the run.
 func TestMergeWithoutOnChecksLoopsThroughSync(t *testing.T) {
 	flow := strings.Replace(mergeChecksFlow, ", on_checks: checks", "", 1)
 	checks := []string{model.CheckSuccess, model.CheckSuccess}
@@ -157,14 +145,12 @@ func TestMergeWithoutOnChecksLoopsThroughSync(t *testing.T) {
 	}
 }
 
-// Failed checks at merge time go back to checks too, which routes the
-// failure to fix_ci (not to sync).
 func TestMergeFailedChecksGoToChecks(t *testing.T) {
 	fv := &fakeVCS{origin: newOrigin(t), checks: []string{
-		model.CheckSuccess, // checks
-		model.CheckFailure, // merge
-		model.CheckFailure, // checks → fix_ci → push_fix → checks
-		model.CheckSuccess, // checks
+		model.CheckSuccess,
+		model.CheckFailure,
+		model.CheckFailure,
+		model.CheckSuccess,
 	}}
 	fixCI := 0
 	e, rep, _ := setup(t, mergeChecksFlow, nil, fv, mergeChecksAgent(t, &fixCI))
@@ -177,8 +163,6 @@ func TestMergeFailedChecksGoToChecks(t *testing.T) {
 	}
 }
 
-// Conflicts and a moved base still go to on_failure (sync), even with
-// on_checks set.
 func TestMergeConflictStillGoesToSync(t *testing.T) {
 	for _, msg := range []string{
 		"PUT /pulls/1/merge: HTTP 405: Pull Request has merge conflicts",
@@ -206,7 +190,6 @@ func TestMergeConflictStillGoesToSync(t *testing.T) {
 	}
 }
 
-// The conflict output is still conflicts=true with on_checks set.
 func TestMergeConflictOutputWithOnChecks(t *testing.T) {
 	flow := strings.Replace(mergeChecksFlow, "on_failure: sync\n    next: end", "on_failure: failed\n    next: end", 1) +
 		"  - {id: failed, type: log, with: {message: \"failed\"}}\n"

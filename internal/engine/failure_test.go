@@ -10,9 +10,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// One fix step reached from two different failing steps sees which one
-// failed and its output through {{.Failure}} (run 261207-6d7f54e97741: the
-// fix prompt guessed from per-step outputs and showed the agent an empty error).
 func TestFailureContextForSharedFixStep(t *testing.T) {
 	const flow = `
 steps:
@@ -56,7 +53,6 @@ steps:
 	}
 }
 
-// Before any routed failure, {{.Failure.*}} renders empty, not an error.
 func TestFailureDataEmpty(t *testing.T) {
 	out, err := render("t", "[{{.Failure.Step}}|{{.Failure.Error}}]", map[string]any{"Failure": failureData(nil)})
 	if err != nil || out != "[|]" {

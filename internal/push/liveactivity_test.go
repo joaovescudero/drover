@@ -12,9 +12,6 @@ import (
 	"unicode/utf8"
 )
 
-// The golden files are shared with the app: drover-ui keeps a copy in
-// apple/Packages/ControlPanelKit/Tests/LiveActivitySupportTests/Fixtures, which
-// RunActivityContent must decode (`make check-fixtures` there compares them).
 func golden(t *testing.T, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", name))
@@ -36,7 +33,7 @@ func TestLiveActivityPayloadGolden(t *testing.T) {
 	}{
 		{"liveactivity_update.json", LAEvent{Event: LAEventUpdate, Timestamp: time.Unix(1_700_000_100, 500_000_000),
 			Step: "implement", Status: "running", WaitingFor: "approval", StartedAt: created, Message: "Waiting for plan approval",
-			Dismissal: time.Unix(1_800_000_000, 0)}}, // ignored on update
+			Dismissal: time.Unix(1_800_000_000, 0)}},
 		{"liveactivity_end.json", LAEvent{Event: LAEventEnd, Timestamp: time.Unix(1_700_003_600, 0),
 			Step: "pr", Status: "succeeded", StartedAt: created.Add(999 * time.Millisecond), Message: "PR opened: done ✓",
 			Dismissal: time.Unix(1_700_005_400, 0)}},
@@ -69,7 +66,6 @@ func TestLiveActivityPayloadTruncated(t *testing.T) {
 		}
 		return p.APS.CS
 	}
-	// The message alone is capped.
 	b, err := LiveActivityPayload(LAEvent{Event: LAEventUpdate, Step: "s", Message: strings.Repeat("ação ", 100)})
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +73,6 @@ func TestLiveActivityPayloadTruncated(t *testing.T) {
 	if m := decode(b).Message; len(m) > MaxLAMessage || !utf8.ValidString(m) || !strings.HasSuffix(m, "…") {
 		t.Fatalf("message %d bytes: %q", len(m), m)
 	}
-	// A huge step is cut once the message is gone.
 	for name, step := range map[string]string{
 		"ascii": strings.Repeat("x", 10_000),
 		"runes": strings.Repeat("ação 🚀 ", 2_000),
@@ -108,7 +103,6 @@ func TestSendLiveActivityHeaders(t *testing.T) {
 			t.Fatalf("send: %+v %v", res, err)
 		}
 	}
-	// An alert keeps its headers.
 	if _, err := a.Send(context.Background(), note(EnvSandbox)); err != nil {
 		t.Fatal(err)
 	}

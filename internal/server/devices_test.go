@@ -44,7 +44,6 @@ func TestRegisterDevice(t *testing.T) {
 		t.Fatalf("stored %+v", d)
 	}
 
-	// Live Activity of an active run; re-registering the same token switches kind.
 	run, err := e.s.store.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +102,6 @@ func TestRegisterDeviceValidation(t *testing.T) {
 	if resp.StatusCode != 400 {
 		t.Errorf("invalid json: %d", resp.StatusCode)
 	}
-	// 400 token boundary: exactly 400 hex chars is accepted.
 	body := validReg()
 	body["token"] = strings.Repeat("a", 400)
 	if code := e.post(e.adminTok, "/api/devices", body, nil); code != 204 {
@@ -181,18 +179,18 @@ func TestSweepDevicesHourly(t *testing.T) {
 	if err := st.UpsertDevice(storeDevice("02", protocol.DeviceKindLiveActivity, run.ID), now); err != nil {
 		t.Fatal(err)
 	}
-	e.s.sweepDevices(now) // first tick: runs
+	e.s.sweepDevices(now)
 	if ds, _ := st.ListDevices(""); len(ds) != 1 || ds[0].Token != "02" {
 		t.Fatalf("after first sweep %+v", ds)
 	}
 	if err := st.SetStatus(run.ID, []string{protocol.StatusQueued}, protocol.StatusCancelled, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	e.s.sweepDevices(now.Add(30 * time.Minute)) // within the hour: skipped
+	e.s.sweepDevices(now.Add(30 * time.Minute))
 	if ds, _ := st.ListDevices(""); len(ds) != 1 {
 		t.Fatalf("sweep ran before an hour: %+v", ds)
 	}
-	e.s.sweepDevices(now.Add(time.Hour)) // run ended > 10 min before
+	e.s.sweepDevices(now.Add(time.Hour))
 	if ds, _ := st.ListDevices(""); len(ds) != 0 {
 		t.Fatalf("live activity of finished run kept: %+v", ds)
 	}

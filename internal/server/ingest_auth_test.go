@@ -18,8 +18,6 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// ingestAuthEnv: projects acme (hosts w1, w3) and beta (host w2), plus a
-// direct handle on the DB for checks the store API does not expose.
 type ingestAuthEnv struct {
 	t    *testing.T
 	s    *Server
@@ -61,7 +59,6 @@ func newIngestAuthEnv(t *testing.T) *ingestAuthEnv {
 	return e
 }
 
-// post sends an ingest result as worker w and returns the status and body.
 func (e *ingestAuthEnv) post(w, id string, res protocol.IngestResult) (int, string) {
 	e.t.Helper()
 	b, _ := json.Marshal(res)
@@ -117,26 +114,20 @@ func (e *ingestAuthEnv) finding(ingestID string) (taskKey, runID string) {
 	return
 }
 
-// taskResult is a successful result. Internal makes inbox ingests start a
-// run too (the projects have no tracker, so no ingest.start_run).
 func taskResult(key string) protocol.IngestResult {
 	return protocol.IngestResult{Task: &model.Task{Key: key, Title: "t " + key, URL: "https://tracker/" + key, Internal: true}}
 }
 
 const notClaimed = `"ingest not claimed by this worker"`
 
-// TestIngestResultNonOwner: a worker that neither holds the ingest nor serves
-// its project gets 409 and causes no side effect, for every ingest source.
 func TestIngestResultNonOwner(t *testing.T) {
 	e := newIngestAuthEnv(t)
 
-	// error_report
 	_, rep, err := e.s.store.RecordError(store.ErrorOccurrence{Fingerprint: "fp1", Kind: "run", Project: "acme",
 		Target: "acme", Title: "Error: boom", Briefing: "b"}, time.Hour, 10)
 	if err != nil || rep == nil || rep.IngestID == "" {
 		t.Fatalf("record error: %+v %v", rep, err)
 	}
-	// autopilot
 	ap, err := e.s.store.CreateIngest("acme", "finding", "b", nil, protocol.SourceAutopilot)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +135,6 @@ func TestIngestResultNonOwner(t *testing.T) {
 	if err := e.s.store.AddFinding("acme", "fpa", "finding", "finding", "cyc", ap.ID); err != nil {
 		t.Fatal(err)
 	}
-	// inbox
 	inbox, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, "")
 	if err != nil {
 		t.Fatal(err)
@@ -174,11 +164,9 @@ func TestIngestResultNonOwner(t *testing.T) {
 		t.Fatalf("unknown ingest: %d %s", code, body)
 	}
 
-	// Non-owner error result: 409, ingest not failed.
 	if code, body := e.post("w2", inbox.ID, protocol.IngestResult{Error: "nope"}); code != 409 || !strings.Contains(body, notClaimed) {
 		t.Fatalf("w2 error result: %d %s", code, body)
 	}
-	// Same for a worker that serves the project but does not hold the ingest.
 	if code, body := e.post("w3", inbox.ID, protocol.IngestResult{Error: "nope"}); code != 409 || !strings.Contains(body, notClaimed) {
 		t.Fatalf("w3 error result: %d %s", code, body)
 	}
@@ -186,7 +174,6 @@ func TestIngestResultNonOwner(t *testing.T) {
 		t.Fatalf("ingest marked failed by non-owner: %+v", in)
 	}
 
-	// The owner still finishes them normally.
 	for _, id := range []string{rep.IngestID, ap.ID, inbox.ID} {
 		if code, body := e.post("w1", id, taskResult("OK-"+id)); code != 204 {
 			t.Fatalf("owner result on %s: %d %s", id, code, body)
@@ -207,8 +194,6 @@ func TestIngestResultNonOwner(t *testing.T) {
 	}
 }
 
-// TestIngestResultTwice: a repeated result from the owner is rejected and
-// creates no second run.
 func TestIngestResultTwice(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	_, rep, err := e.s.store.RecordError(store.ErrorOccurrence{Fingerprint: "fp2", Kind: "run", Project: "acme",
@@ -237,7 +222,6 @@ func TestIngestResultTwice(t *testing.T) {
 	if r, _ := e.s.store.ErrorReportByIngest(id); r == nil || r.TaskKey != "FIRST-1" {
 		t.Fatalf("error report = %+v", r)
 	}
-	// An error result after success does not mark it failed either.
 	if code, _ := e.post("w1", id, protocol.IngestResult{Error: "late"}); code != 409 {
 		t.Fatalf("late error: %d", code)
 	}
@@ -246,8 +230,6 @@ func TestIngestResultTwice(t *testing.T) {
 	}
 }
 
-// TestIngestResultReclaimed: a stale worker whose ingest was re-claimed by
-// another worker cannot finish it; the new holder can.
 func TestIngestResultReclaimed(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	in, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, "")
@@ -255,7 +237,6 @@ func TestIngestResultReclaimed(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.expectClaimed("w1", in.ID)
-	// Stuck in processing for more than 5 minutes: w3 takes it over.
 	if _, err := e.db.Exec(`UPDATE ingests SET updated_at=? WHERE id=?`, time.Now().Add(-6*time.Minute).UnixMilli(), in.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -279,8 +260,6 @@ func TestIngestResultReclaimed(t *testing.T) {
 	}
 }
 
-// TestRetryIngestStatus: the admin retry endpoint answers 404 for unknown
-// ids, 409 for ingests that are not failed and 204 only when it requeued.
 func TestRetryIngestStatus(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	retry := func(id string) (int, string) {

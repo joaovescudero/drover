@@ -9,11 +9,8 @@ import (
 	"time"
 )
 
-// trashPrefix names the directories DiscardRun moves finished runs to, inside
-// Workspaces(): never a run ID nor the autopilot-<repo> checkout.
 const trashPrefix = ".trash-"
 
-// validRunID rejects IDs that would point outside the run's own directory.
 func validRunID(id string) error {
 	if id == "" || id == "." || strings.Contains(id, "..") || strings.ContainsAny(id, `/\`) || strings.HasPrefix(id, trashPrefix) {
 		return fmt.Errorf("invalid run id %q", id)
@@ -21,16 +18,11 @@ func validRunID(id string) error {
 	return nil
 }
 
-// within reports whether path is a strict descendant of dir.
 func within(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
 	return err == nil && rel != "." && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// DiscardRun moves the run's workspace (Run(id), every repo it checked out)
-// to a trash directory inside Workspaces(), atomically: a retry on this host
-// never sees a half-deleted checkout. It returns the trash path to give to
-// RemoveTree, or "" when the run has no workspace here.
 func (l Layout) DiscardRun(id string) (string, error) {
 	if err := validRunID(id); err != nil {
 		return "", err
@@ -51,7 +43,6 @@ func (l Layout) DiscardRun(id string) (string, error) {
 	return trash, nil
 }
 
-// DiscardAttachments removes the run's downloaded attachments.
 func (l Layout) DiscardAttachments(id string) error {
 	if err := validRunID(id); err != nil {
 		return err
@@ -63,8 +54,6 @@ func (l Layout) DiscardAttachments(id string) error {
 	return RemoveTree(dir)
 }
 
-// PurgeTrash removes the trash directories left behind (a crash before the
-// background removal finished). It only touches .trash-* in Workspaces().
 func (l Layout) PurgeTrash() error {
 	ents, err := os.ReadDir(l.Workspaces())
 	if os.IsNotExist(err) {
@@ -84,9 +73,6 @@ func (l Layout) PurgeTrash() error {
 	return first
 }
 
-// RemoveTree is os.RemoveAll that also removes read-only trees (Go module
-// caches and other tools create 0555 directories): when the first attempt
-// fails, it makes every directory writable by its owner and tries again.
 func RemoveTree(path string) error {
 	if err := os.RemoveAll(path); err == nil {
 		return nil

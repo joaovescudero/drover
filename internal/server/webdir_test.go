@@ -22,8 +22,6 @@ func getBody(t *testing.T, url string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
-// TestWebDir: with web_dir the server serves the dashboard's static files at
-// /; without it / is a short notice, other paths 404, and the API still works.
 func TestWebDir(t *testing.T) {
 	t.Setenv("TW_ADMIN", strings.Repeat("a", 20))
 	for _, withWeb := range []bool{false, true} {
@@ -62,7 +60,6 @@ func TestWebDir(t *testing.T) {
 	}
 }
 
-// LoadConfig resolves web_dir relative to server.yaml, like the other paths.
 func TestLoadConfigWebDir(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "server.yaml")

@@ -6,13 +6,12 @@ import (
 	"sort"
 	"strings"
 	"time"
-	_ "time/tzdata" // the dashboard sends the operator's IANA zone; the server may lack zoneinfo
+	_ "time/tzdata"
 
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// maxUsageDays bounds a usage query; past weekBucketDays the series is weekly.
 const (
 	maxUsageDays   = 731
 	weekBucketDays = 92
@@ -20,8 +19,6 @@ const (
 	daysPerMonth   = 365.25 / 12
 )
 
-// usageQuery is a parsed GET /api/usage request. From/To are local midnights
-// in Loc; To is exclusive (the day after the last day asked for).
 type usageQuery struct {
 	From, To                  time.Time
 	Loc                       *time.Location
@@ -32,9 +29,6 @@ func (q usageQuery) days() int {
 	return int(q.To.Sub(q.From).Hours()/24 + 0.5)
 }
 
-// parseUsageQuery reads from/to (YYYY-MM-DD, inclusive), tz (IANA) and the
-// project/worker/provider filters. Without dates the range is the last 30
-// days ending today.
 func parseUsageQuery(r *http.Request, now time.Time) (usageQuery, error) {
 	v := r.URL.Query()
 	loc := time.UTC
@@ -98,7 +92,6 @@ func (s *Server) hUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, buildUsageReport(rows, q, prevFrom, s.usageProjects(), workers))
 }
 
-// usageProject is what the report needs from a project's config.
 type usageProject struct {
 	Name, Provider, SubID string
 	MonthlyUSD            float64
@@ -142,7 +135,6 @@ func providerKey(r store.UsageRow) string {
 	return r.Provider + "/" + r.Model
 }
 
-// groups accumulates UsageGroups by key, counting distinct runs/cycles.
 type groups struct {
 	m    map[string]*protocol.UsageGroup
 	seen map[string]bool
@@ -162,7 +154,6 @@ func (g *groups) add(key, label string, r store.UsageRow) {
 	countWork(&e.UsageSum, g.seen, key, r)
 }
 
-// countWork counts r's run or cycle once per scope.
 func countWork(sum *protocol.UsageSum, seen map[string]bool, scope string, r store.UsageRow) {
 	switch {
 	case r.RunID != "" && !seen[scope+"\x00r"+r.RunID]:
@@ -207,20 +198,16 @@ func sortedSet(m map[string]bool) []string {
 	return out
 }
 
-// bucketStart returns the local midnight that starts t's bucket (the day,
-// or the Monday of its week).
 func bucketStart(t time.Time, loc *time.Location, weekly bool) time.Time {
 	l := t.In(loc)
 	d := time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, loc)
 	if weekly {
-		back := (int(d.Weekday()) + 6) % 7 // days since Monday
+		back := (int(d.Weekday()) + 6) % 7
 		d = d.AddDate(0, 0, -back)
 	}
 	return d
 }
 
-// buildUsageReport aggregates rows (covering [prevFrom, q.To)) into the
-// report for q. Legacy rows get their provider from the project config.
 func buildUsageReport(rows []store.UsageRow, q usageQuery, prevFrom time.Time,
 	projects map[string]usageProject, workers map[string]string) protocol.UsageReport {
 	rep := protocol.UsageReport{From: q.From, To: q.To, TZ: q.Loc.String(), Bucket: "day",
@@ -239,8 +226,6 @@ func buildUsageReport(rows []store.UsageRow, q usageQuery, prevFrom time.Time,
 	taskWorkers := map[string]map[string]bool{}
 	subCost := map[string]float64{}
 	seen, prevSeen := map[string]bool{}, map[string]bool{}
-	// Each breakdown ignores its own filter, so the list keeps showing the
-	// alternatives to the selected item.
 	okP := func(r store.UsageRow) bool { return q.Project == "" || r.Project == q.Project }
 	okW := func(r store.UsageRow) bool { return q.Worker == "" || r.WorkerID == q.Worker }
 	okV := func(r store.UsageRow) bool {
@@ -260,8 +245,6 @@ func buildUsageReport(rows []store.UsageRow, q usageQuery, prevFrom time.Time,
 			continue
 		}
 		optP[r.Project], optW[r.WorkerID], optV[r.Provider] = true, true, true
-		// A flat fee covers every call on its login: the multiple ignores
-		// the filters (subscriptions picks the subscription to show).
 		subCost[r.Project] += r.CostUSD
 		if okW(r) && okV(r) {
 			byProject.add(r.Project, projects[r.Project].Name, r)
@@ -293,8 +276,6 @@ func buildUsageReport(rows []store.UsageRow, q usageQuery, prevFrom time.Time,
 			key = "c" + r.CycleID
 		}
 		if r.RunID == "" && r.CycleID == "" {
-			// Calls of no run or cycle (inbox title generation): one
-			// line per project.
 			key = "i" + r.Project
 			r.TaskKey, r.TaskTitle = "Inbox", "AI-generated titles"
 		}
@@ -314,7 +295,6 @@ func buildUsageReport(rows []store.UsageRow, q usageQuery, prevFrom time.Time,
 		taskWorkers[key][r.WorkerID] = true
 	}
 	rep.Projects, rep.Workers, rep.Providers, rep.Steps = byProject.sorted(), byWorker.sorted(), byProvider.sorted(), byStep.sorted()
-	// Fill empty buckets so the strip shows quiet days as zero, not gaps.
 	for b := bucketStart(q.From, q.Loc, weekly); b.Before(q.To); {
 		pt := protocol.UsagePoint{Start: b}
 		if p := series[b]; p != nil {
@@ -355,9 +335,6 @@ func buildUsageReport(rows []store.UsageRow, q usageQuery, prevFrom time.Time,
 	return rep
 }
 
-// subscriptions groups projects by subscription and sets each one's fee,
-// prorated to the range, against the API-price usage of all its projects.
-// With a project filter only that project's subscription is listed.
 func subscriptions(projects map[string]usageProject, cost map[string]float64, q usageQuery) []protocol.UsageSubscription {
 	subs := map[string]*protocol.UsageSubscription{}
 	for id, p := range projects {
@@ -369,7 +346,6 @@ func subscriptions(projects map[string]usageProject, cost map[string]float64, q 
 			s = &protocol.UsageSubscription{ID: p.SubID, MonthlyUSD: p.MonthlyUSD}
 			subs[p.SubID] = s
 		}
-		// Projects on one login should declare the same fee; keep the largest.
 		if p.MonthlyUSD > s.MonthlyUSD {
 			s.MonthlyUSD = p.MonthlyUSD
 		}

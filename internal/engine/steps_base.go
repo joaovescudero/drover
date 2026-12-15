@@ -8,15 +8,6 @@ import (
 	"strings"
 )
 
-// moveToBase moves the run to another base branch: the run's own commits
-// (those not on the current base) are replayed on origin/<base>, the branch
-// is force-pushed when it is already on origin, and an open PR is
-// retargeted. From then on runBase, the PR, git.sync_base and the prompts'
-// {{.Repo.BaseBranch}} use the new base.
-//
-// The base must be the repo's base_branch or match its base_branches. A
-// replay that conflicts (the commits build on work of the old base that the
-// new one lacks) is aborted and the new base is merged in instead.
 func (e *Engine) moveToBase(ctx context.Context, stepID, base string) error {
 	_, repo, err := e.vcs()
 	if err != nil {
@@ -46,9 +37,6 @@ func (e *Engine) moveToBase(ctx context.Context, stepID, base string) error {
 	own = strings.TrimSpace(own)
 	if _, err := g.Run(ctx, "rebase", "--autostash", "--onto", "origin/"+base, "origin/"+old); err != nil {
 		_, _ = g.Run(ctx, "rebase", "--abort")
-		// The commits build on work of the old base that the new one lacks
-		// (a release cut before main moved on): keep the history and merge
-		// the new base in instead, as a release takes main by merge.
 		e.Reporter.Event(stepID, "warn", fmt.Sprintf("replaying the %s commit(s) of %s on %s conflicts; moving it by merge "+
 			"instead: the PR also carries the commits of %s that %s lacks", own, e.State.Branch, base, old, base))
 		return e.mergeIntoBase(ctx, stepID, g, old, base)
@@ -59,8 +47,6 @@ func (e *Engine) moveToBase(ctx context.Context, stepID, base string) error {
 	remote, err := g.Run(ctx, "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+e.State.Branch)
 	switch ee := (*exec.ExitError)(nil); {
 	case err == nil:
-		// The branch is on origin with the old base's history: replace it,
-		// but only if nobody pushed to it since we looked.
 		was := strings.Fields(remote)[0]
 		lease := fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", e.State.Branch, was)
 		if _, err := g.Run(ctx, "push", lease, "origin", "HEAD:refs/heads/"+e.State.Branch); err != nil {
@@ -70,7 +56,6 @@ func (e *Engine) moveToBase(ctx context.Context, stepID, base string) error {
 		e.State.LastPushSHA = strings.TrimSpace(sha)
 		e.Reporter.Event(stepID, "info", fmt.Sprintf("force-pushed %s on %s (%s)", e.State.Branch, base, short(e.State.LastPushSHA)))
 	case errors.As(err, &ee) && ee.ExitCode() == 2:
-		// not pushed yet: the next git.commit_push pushes it normally
 	default:
 		return err
 	}
@@ -78,10 +63,6 @@ func (e *Engine) moveToBase(ctx context.Context, stepID, base string) error {
 	return e.retargetPR(ctx, stepID, base)
 }
 
-// mergeIntoBase is moveToBase's way when a replay conflicts: the branch keeps
-// its history and origin/<base> is merged into it. A merge that conflicts is
-// left out: git.sync_base merges the run's base, now the new one, and hands
-// the conflicts to its agent.
 func (e *Engine) mergeIntoBase(ctx context.Context, stepID string, g interface {
 	Run(context.Context, ...string) (string, error)
 }, old, base string) error {
@@ -97,7 +78,6 @@ func (e *Engine) mergeIntoBase(ctx context.Context, stepID string, g interface {
 	return e.retargetPR(ctx, stepID, base)
 }
 
-// retargetPR points the run's open PR at base.
 func (e *Engine) retargetPR(ctx context.Context, stepID, base string) error {
 	pr := e.State.PR
 	if pr == nil || pr.State != "open" || pr.Base == base {
@@ -115,10 +95,6 @@ func (e *Engine) retargetPR(ctx context.Context, stepID, base string) error {
 	return nil
 }
 
-// followPRBase moves the run to the base its PR has on the host when
-// someone retargeted it there (the dev's way to send a run to another
-// branch). Reports whether the run moved. A base the repo does not allow is
-// warned about once and otherwise ignored.
 func (e *Engine) followPRBase(ctx context.Context, stepID string) (bool, error) {
 	pr := e.State.PR
 	if pr == nil || pr.Base == "" || pr.State != "open" {

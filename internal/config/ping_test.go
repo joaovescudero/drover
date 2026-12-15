@@ -45,7 +45,6 @@ func TestPingConfigValidation(t *testing.T) {
 			t.Errorf("%s: err = %v, want %q", ai, err, want)
 		}
 	}
-	// disabled with an api key is fine (nothing to ping)
 	if _, err := BundleFromFiles(pingProject(`{api_key: secret:K, ping: {enabled: false, times: ["06:00"]}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -74,18 +73,15 @@ func TestPingSettingsOverride(t *testing.T) {
 	if b.Project.SubscriptionID() != "max" {
 		t.Fatal(b.Project.SubscriptionID())
 	}
-	// times override, and an invalid one is rejected like project.yaml
 	ps.AI.Ping.Times = &[]string{"07:00", "7"}
 	files[SettingsFile] = ps.Canonical()
 	if _, err := BundleFromFiles(files); err == nil || !strings.Contains(err.Error(), "ai.ping.times[1]: want HH:MM") {
 		t.Fatalf("err = %v", err)
 	}
-	// clearing: an empty ping block is dropped
 	empty := ProjectSettings{AI: &AISettings{Ping: &PingSettings{}}}
 	if empty.Canonical() != "" || !empty.Empty() {
 		t.Fatalf("empty ping settings = %q", empty.Canonical())
 	}
-	// ping on a project without ai.ping in the yaml
 	files = pingProject(`{model: opus}`)
 	files[SettingsFile] = ProjectSettings{AI: &AISettings{Ping: &PingSettings{Enabled: ptr(true), Times: &[]string{"06:00"}}}}.Canonical()
 	if b, err := BundleFromFiles(files); err != nil || !b.Project.AI.Ping.Enabled || b.Project.AI.Model != "opus" {

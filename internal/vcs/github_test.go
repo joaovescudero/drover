@@ -70,7 +70,6 @@ func TestGitHubCloneAndCreds(t *testing.T) {
 	}
 }
 
-// On GHES the REST base is /api/v3 and GraphQL lives at /api/graphql.
 func TestGitHubEnterpriseGraphQLEndpoint(t *testing.T) {
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -398,8 +397,6 @@ func TestGitHubClosePR(t *testing.T) {
 	}
 }
 
-// mergeable_state "dirty" (conflicts with the base) surfaces as Conflicts;
-// GitHub runs no pull_request CI on such a PR. Other states do not.
 func TestGitHubPRConflicts(t *testing.T) {
 	state := "dirty"
 	g, _ := newTestGitHub(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

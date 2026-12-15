@@ -15,33 +15,18 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// GET /api/stream: one authenticated SSE stream with the deltas of runs,
-// queues and workers (and, with ?run=<id>, that run's events). Every message
-// is persisted in SQLite before the hub wakes the streams; the hub carries no
-// data. The cursor (`id:`) is "<change_seq>.<event_seq>": the last changes.seq
-// and events.id sent. A client resumes with Last-Event-ID (or ?after=) and
-// gets exactly what was written after it.
-
-// Tunables (variables so tests can shrink them).
 var (
-	streamHeartbeat    = 25 * time.Second // ": ping" comment, below proxies' idle timeouts
-	streamQueueSize    = 256              // messages buffered per stream before it is dropped as slow
-	streamWriteTimeout = 30 * time.Second // per write
-	streamMaxReplay    = 5000             // a longer replay is a reset instead
-	streamBatch        = 1000             // rows read per query
-	changesMaxAge      = 24 * time.Hour   // retention of the changes table
+	streamHeartbeat    = 25 * time.Second
+	streamQueueSize    = 256
+	streamWriteTimeout = 30 * time.Second
+	streamMaxReplay    = 5000
+	streamBatch        = 1000
+	changesMaxAge      = 24 * time.Hour
 	changesMaxRows     = 10000
 )
 
-// streamPrelude is the first block: a comment over 512 bytes (URLSession and
-// some proxies buffer the first bytes of a response) and the reconnect delay.
 var streamPrelude = []byte(": " + strings.Repeat(" ", 2048) + "\n\nretry: 3000\n\n")
 
-// ---------------------------------------------------------------- hub
-
-// hub wakes the open streams after the store commits a change. Each
-// subscriber has a one-slot channel and Notify never blocks: a pending
-// signal already means "query again".
 type hub struct {
 	mu   sync.Mutex
 	subs map[chan struct{}]struct{}
@@ -49,8 +34,6 @@ type hub struct {
 
 func newHub() *hub { return &hub{subs: map[chan struct{}]struct{}{}} }
 
-// Subscribe returns the signal channel and the function that unsubscribes
-// (idempotent).
 func (h *hub) Subscribe() (<-chan struct{}, func()) {
 	ch := make(chan struct{}, 1)
 	h.mu.Lock()
@@ -66,7 +49,6 @@ func (h *hub) Subscribe() (<-chan struct{}, func()) {
 	}
 }
 
-// Notify wakes every subscriber without blocking.
 func (h *hub) Notify() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -78,20 +60,16 @@ func (h *hub) Notify() {
 	}
 }
 
-// Len is the number of subscribers.
 func (h *hub) Len() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.subs)
 }
 
-// ---------------------------------------------------------------- cursor
-
 type streamCursor struct{ change, event int64 }
 
 func (c streamCursor) String() string { return fmt.Sprintf("%d.%d", c.change, c.event) }
 
-// parseCursor parses "<change_seq>.<event_seq>" (both >= 0).
 func parseCursor(s string) (streamCursor, bool) {
 	a, b, ok := strings.Cut(strings.TrimSpace(s), ".")
 	if !ok {
@@ -126,19 +104,13 @@ var (
 	streamReset = sseMessage("reset", nil, []byte("{}"))
 )
 
-// ---------------------------------------------------------------- output
-
-// streamOut owns the ResponseWriter once the headers are sent: a goroutine
-// writes the queued messages (deadline renewed per write, then flush). The
-// queue is bounded: send reports false when it is full (slow client) or the
-// writer stopped, and the handler drops the stream.
 type streamOut struct {
 	w    http.ResponseWriter
 	rc   *http.ResponseController
 	q    chan []byte
-	done chan struct{} // closed when the writer exits
+	done chan struct{}
 
-	mu      sync.Mutex // serializes deadline changes with abort
+	mu      sync.Mutex
 	aborted bool
 }
 
@@ -167,7 +139,6 @@ func (o *streamOut) run() {
 	}
 }
 
-// send queues b without blocking.
 func (o *streamOut) send(b []byte) bool {
 	select {
 	case <-o.done:
@@ -182,9 +153,6 @@ func (o *streamOut) send(b []byte) bool {
 	}
 }
 
-// close stops the writer and waits for it. With abort the queued messages
-// are dropped and a blocked write is cut (deadline now); otherwise they are
-// written first (e.g. a final reset).
 func (o *streamOut) close(abort bool) {
 	if abort {
 		o.mu.Lock()
@@ -196,8 +164,6 @@ func (o *streamOut) close(abort bool) {
 	<-o.done
 }
 
-// ---------------------------------------------------------------- handler
-
 func (s *Server) hStream(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	runID := q.Get("run")
@@ -205,8 +171,6 @@ func (s *Server) hStream(w http.ResponseWriter, r *http.Request) {
 	if raw == "" {
 		raw = q.Get("after")
 	}
-	// Subscribe before reading the cursor bounds and replaying: a change
-	// committed meanwhile leaves a signal, which only costs one more query.
 	sig, unsub := s.hub.Subscribe()
 	defer unsub()
 	projGen := s.projGen.Load()
@@ -265,8 +229,6 @@ func (s *Server) hStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-sig:
-			// Project configs live in memory, not in the change log: a
-			// reload that changed them is a bare "projects" message.
 			if g := s.projGen.Load(); g != projGen {
 				projGen = g
 				if !out.send(sseMessage("projects", nil, []byte("{}"))) {
@@ -281,13 +243,8 @@ func (s *Server) hStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// errStreamSlow: the stream's queue is full or its writer stopped.
 var errStreamSlow = errors.New("stream client too slow or gone")
 
-// streamStart resolves the starting cursor. No cursor starts "now" (no
-// replay). ok is false when the client must reset: an unparseable cursor, one
-// ahead of the database (recreated), one older than the retained changes, or
-// a replay longer than streamMaxReplay.
 func (s *Server) streamStart(raw, runID string) (streamCursor, bool, error) {
 	min, max, err := s.store.ChangeBounds()
 	if err != nil {
@@ -320,9 +277,6 @@ func (s *Server) streamStart(raw, runID string) (streamCursor, bool, error) {
 	return cur, n <= streamMaxReplay, nil
 }
 
-// streamCatchUp sends everything after cur (changes, then the run's events),
-// advancing cur, until both are drained. The store is read and its rows
-// closed before anything is queued for the network.
 func (s *Server) streamCatchUp(cur *streamCursor, runID string, out *streamOut) error {
 	for {
 		chs, err := s.store.Changes(cur.change, streamBatch)
@@ -370,9 +324,6 @@ type streamMsg struct {
 	data []byte
 }
 
-// changeMessages turns a batch of changes into messages with each entity's
-// current state, coalescing repeated entities into their highest seq, in seq
-// order. Entities that no longer exist are skipped.
 func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 	type key struct{ kind, id string }
 	last := map[key]int64{}
@@ -398,7 +349,7 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 			if err != nil {
 				return nil, err
 			}
-			r.State = nil // as in GET /api/runs
+			r.State = nil
 			runs = append(runs, r)
 			payload[k] = r
 		case store.ChangeQueue:
@@ -409,7 +360,7 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 			if err != nil {
 				return nil, err
 			}
-			q.Events = nil // as in GET /api/queues
+			q.Events = nil
 			payload[k] = q
 		case store.ChangeWorker:
 			if workers == nil {
@@ -446,18 +397,12 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 	return out, nil
 }
 
-// ---------------------------------------------------------------- loop
-
-// pruneChanges applies the changes table retention (server loop).
 func (s *Server) pruneChanges() {
 	if _, err := s.store.PruneChanges(changesMaxAge, changesMaxRows); err != nil {
 		s.log.Error("prune changes", "err", err)
 	}
 }
 
-// markWorkersOffline records a worker change for the workers that left the
-// online window since the previous check (nothing is written when a worker
-// goes offline, so the stream would not see it otherwise).
 func (s *Server) markWorkersOffline(now time.Time) {
 	s.offlineMu.Lock()
 	defer s.offlineMu.Unlock()
@@ -469,6 +414,4 @@ func (s *Server) markWorkersOffline(now time.Time) {
 	s.offlineChecked = now
 }
 
-// stopStreams ends every open stream (server shutdown), so Shutdown does not
-// wait for them.
 func (s *Server) stopStreams() { s.stopOnce.Do(func() { close(s.stopping) }) }

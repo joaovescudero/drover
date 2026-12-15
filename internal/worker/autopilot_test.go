@@ -18,8 +18,6 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-// TestMain doubles as a tiny HTTP app for the app tests: when
-// AUTOPILOT_TEST_APP is set the test binary serves on that address.
 func TestMain(m *testing.M) {
 	if addr := os.Getenv("AUTOPILOT_TEST_APP"); addr != "" {
 		http.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
@@ -104,7 +102,6 @@ func TestStartAppReadyE2EAndKill(t *testing.T) {
 	addr := freeAddr(t)
 	ce := testCycleEnv(t, map[string]string{"AUTOPILOT_TEST_APP": addr, "APP_BIN": self}, map[string]string{"TOK": "supersecretvalue"})
 	cfg := &config.AutopilotApp{
-		// `sh -c` keeps a parent shell around the app: the whole group must die.
 		Start:        `sh -c '"$APP_BIN"' & echo token supersecretvalue; wait`,
 		Ready:        "http://" + addr + "/healthz",
 		ReadyTimeout: config.Duration(20 * time.Second),
@@ -129,7 +126,7 @@ func TestStartAppReadyE2EAndKill(t *testing.T) {
 	for {
 		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
 		if err != nil {
-			break // process group killed
+			break
 		}
 		c.Close()
 		if time.Now().After(deadline) {
@@ -148,7 +145,6 @@ func TestStartAppNotReady(t *testing.T) {
 	if info.Ready || !strings.Contains(info.Error, "exited") || !strings.Contains(info.Log, "booting") {
 		t.Fatalf("info = %+v", info)
 	}
-	// ready command that never succeeds -> timeout error
 	cfg = &config.AutopilotApp{Start: "sleep 30", Ready: "false", ReadyTimeout: config.Duration(1500 * time.Millisecond)}
 	info = &AppInfo{Enabled: true}
 	start := time.Now()

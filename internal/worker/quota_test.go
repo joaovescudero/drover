@@ -10,8 +10,6 @@ import (
 	"github.com/joaovescudero/drover/internal/quota"
 )
 
-// TestQuotaGateUsesNewestReading: the gate re-evaluates the server's state
-// with a newer local reading of any project on the same subscription.
 func TestQuotaGateUsesNewestReading(t *testing.T) {
 	now := time.Now()
 	sub := func(id string) *config.Bundle {
@@ -36,8 +34,6 @@ func TestQuotaGateUsesNewestReading(t *testing.T) {
 	}
 }
 
-// TestQuotaGateResumesAfterBudgetWindow: a budget block lifts on its own
-// once the oldest cost leaves the rolling 24h window.
 func TestQuotaGateResumesAfterBudgetWindow(t *testing.T) {
 	now := time.Now()
 	b := &config.Bundle{}

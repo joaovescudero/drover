@@ -23,7 +23,7 @@ func TestKeepAwakeStartsAndStopsCaffeinate(t *testing.T) {
 	if cmd == nil || cmd.Process == nil {
 		t.Fatal("caffeinate not started")
 	}
-	k.set(true, log) // idempotent
+	k.set(true, log)
 	if k.cmd != cmd {
 		t.Fatal("started a second caffeinate")
 	}

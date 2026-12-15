@@ -14,21 +14,15 @@ import (
 	"time"
 )
 
-// maxErrBody caps how much of a response body is echoed in errors.
 const maxErrBody = 500
 
-// apiClient is a tiny JSON-over-HTTP helper shared by tracker adapters.
-// auth decorates each request with credentials; it is never included in
-// error messages.
 type apiClient struct {
-	base string
-	http *http.Client
-	auth func(*http.Request)
-	// extra headers sent with every request
+	base    string
+	http    *http.Client
+	auth    func(*http.Request)
 	headers map[string]string
 }
 
-// httpError is returned for non-2xx responses.
 type httpError struct {
 	Method string
 	Path   string
@@ -62,8 +56,6 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// uploadFile POSTs a local file as multipart/form-data (field `field`) with
-// extra per-request headers and decodes a JSON response into out.
 func (c *apiClient) uploadFile(ctx context.Context, path, field, filename, mime, file string, headers map[string]string, out any) error {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -92,8 +84,6 @@ func (c *apiClient) uploadFile(ctx context.Context, path, field, filename, mime,
 	return c.send(ctx, http.MethodPost, path, &buf, hs, out)
 }
 
-// do sends a request to base+path (or an absolute URL) with an optional JSON
-// body and decodes a JSON response into out (if non-nil).
 func (c *apiClient) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	var hs map[string]string
@@ -129,7 +119,6 @@ func (c *apiClient) send(ctx context.Context, method, path string, body io.Reade
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// url.Error contains only the URL, which never carries credentials.
 		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()

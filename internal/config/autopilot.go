@@ -8,46 +8,35 @@ import (
 	"time"
 )
 
-// AutopilotConfig turns on a continuous loop that tests the repository,
-// asks an agent for improvements and feeds them into the ingest pipeline.
-//
-//	autopilot:
-//	  enabled: true
-//	  commands: [test, lint]
-//	  max_active_tasks: 3
-//	  max_usage_pct: 80
 type AutopilotConfig struct {
 	Enabled    bool     `yaml:"enabled" json:"enabled"`
-	Repos      []string `yaml:"repos" json:"repos"`       // default: all
-	Commands   []string `yaml:"commands" json:"commands"` // names in repo.commands; default test+lint (when present)
+	Repos      []string `yaml:"repos" json:"repos"`
+	Commands   []string `yaml:"commands" json:"commands"`
 	Focus      []string `yaml:"focus" json:"focus"`
-	PromptFile string   `yaml:"prompt_file" json:"prompt_file"` // default: built-in prompt
+	PromptFile string   `yaml:"prompt_file" json:"prompt_file"`
 	Model      string   `yaml:"model" json:"model"`
-	Timeout    Duration `yaml:"timeout" json:"timeout"` // agent timeout per repo analysis
-	Labels     []string `yaml:"labels" json:"labels"`   // added to created tasks (besides tracker.create.labels)
+	Timeout    Duration `yaml:"timeout" json:"timeout"`
+	Labels     []string `yaml:"labels" json:"labels"`
 
 	MaxActiveTasks   int      `yaml:"max_active_tasks" json:"max_active_tasks"`
 	MaxTasksPerCycle int      `yaml:"max_tasks_per_cycle" json:"max_tasks_per_cycle"`
 	MaxTasksPerDay   int      `yaml:"max_tasks_per_day" json:"max_tasks_per_day"`
-	MaxUsagePct      float64  `yaml:"max_usage_pct" json:"max_usage_pct"`           // % of the subscription window (5h/7d)
-	BudgetUSDPerDay  float64  `yaml:"budget_usd_per_day" json:"budget_usd_per_day"` // fallback when no %; 0 = off
-	IdleInterval     Duration `yaml:"idle_interval" json:"idle_interval"`           // wait after an empty or failed cycle
+	MaxUsagePct      float64  `yaml:"max_usage_pct" json:"max_usage_pct"`
+	BudgetUSDPerDay  float64  `yaml:"budget_usd_per_day" json:"budget_usd_per_day"`
+	IdleInterval     Duration `yaml:"idle_interval" json:"idle_interval"`
 	DedupeWindow     Duration `yaml:"dedupe_window" json:"dedupe_window"`
 
 	App *AutopilotApp `yaml:"app" json:"app,omitempty"`
 }
 
-// AutopilotApp starts the application so e2e commands and the agent can
-// exercise it.
 type AutopilotApp struct {
-	Start        string   `yaml:"start" json:"start"`                 // run in background (own process group)
-	Ready        string   `yaml:"ready" json:"ready"`                 // URL (2xx) or command (exit 0)
-	ReadyTimeout Duration `yaml:"ready_timeout" json:"ready_timeout"` // default 2m
-	URL          string   `yaml:"url" json:"url"`                     // given to the agent as {{.App.URL}}
-	E2E          []string `yaml:"e2e" json:"e2e"`                     // commands run once ready
+	Start        string   `yaml:"start" json:"start"`
+	Ready        string   `yaml:"ready" json:"ready"`
+	ReadyTimeout Duration `yaml:"ready_timeout" json:"ready_timeout"`
+	URL          string   `yaml:"url" json:"url"`
+	E2E          []string `yaml:"e2e" json:"e2e"`
 }
 
-// DefaultAutopilotLabels are used when autopilot.labels is not set.
 var DefaultAutopilotLabels = []string{"autopilot"}
 
 func applyAutopilotDefaults(a *AutopilotConfig) {
@@ -80,8 +69,6 @@ func applyAutopilotDefaults(a *AutopilotConfig) {
 	}
 }
 
-// validateAutopilot checks the block. files is the project dir (nil skips
-// the prompt_file check).
 func (p *Project) validateAutopilot(files map[string]string) error {
 	a := &p.Autopilot
 	if !a.Enabled {
@@ -128,8 +115,6 @@ func (p *Project) validateAutopilot(files map[string]string) error {
 	return nil
 }
 
-// ParseAutopilotPrompt parses an autopilot prompt template with the
-// functions available to it.
 func ParseAutopilotPrompt(text string) (*template.Template, error) {
 	return template.New("autopilot").Funcs(template.FuncMap{
 		"join":  strings.Join,
@@ -138,7 +123,6 @@ func ParseAutopilotPrompt(text string) (*template.Template, error) {
 	}).Option("missingkey=zero").Parse(text)
 }
 
-// AutopilotRepos returns the repos the autopilot analyzes.
 func (p *Project) AutopilotRepos() []RepoConfig {
 	if len(p.Autopilot.Repos) == 0 {
 		return p.Repos
@@ -152,8 +136,6 @@ func (p *Project) AutopilotRepos() []RepoConfig {
 	return out
 }
 
-// AutopilotCommands returns the command names to run for a repo: the
-// configured list, or test+lint when present.
 func (p *Project) AutopilotCommands(r RepoConfig) []string {
 	if len(p.Autopilot.Commands) > 0 {
 		return p.Autopilot.Commands
@@ -167,13 +149,8 @@ func (p *Project) AutopilotCommands(r RepoConfig) []string {
 	return out
 }
 
-// UsesIngest reports whether the project's ingest pipeline must run (inbox
-// briefings or autopilot findings).
 func (p *Project) UsesIngest() bool { return p.Ingest.Enabled || p.Autopilot.Enabled }
 
-// ---------------------------------------------------------------- limits
-
-// AutopilotLimits are the limits editable from the dashboard/CLI.
 type AutopilotLimits struct {
 	MaxActiveTasks   int      `json:"max_active_tasks"`
 	MaxTasksPerCycle int      `json:"max_tasks_per_cycle"`
@@ -183,15 +160,12 @@ type AutopilotLimits struct {
 	IdleInterval     Duration `json:"idle_interval"`
 }
 
-// LimitKeys lists the editable keys, in display order.
 var LimitKeys = []string{"max_active_tasks", "max_tasks_per_cycle", "max_tasks_per_day", "max_usage_pct", "budget_usd_per_day", "idle_interval"}
 
-// Limits returns the limits configured in YAML.
 func (a AutopilotConfig) Limits() AutopilotLimits {
 	return AutopilotLimits{a.MaxActiveTasks, a.MaxTasksPerCycle, a.MaxTasksPerDay, a.MaxUsagePct, a.BudgetUSDPerDay, a.IdleInterval}
 }
 
-// Validate checks the limits.
 func (l AutopilotLimits) Validate() error {
 	if l.MaxActiveTasks <= 0 || l.MaxTasksPerCycle <= 0 || l.MaxTasksPerDay <= 0 {
 		return fmt.Errorf("max_active_tasks, max_tasks_per_cycle and max_tasks_per_day must be > 0")
@@ -208,7 +182,6 @@ func (l AutopilotLimits) Validate() error {
 	return nil
 }
 
-// LimitOverrides are values set from the dashboard/CLI; nil = use YAML.
 type LimitOverrides struct {
 	MaxActiveTasks   *int      `json:"max_active_tasks,omitempty"`
 	MaxTasksPerCycle *int      `json:"max_tasks_per_cycle,omitempty"`
@@ -218,8 +191,6 @@ type LimitOverrides struct {
 	IdleInterval     *Duration `json:"idle_interval,omitempty"`
 }
 
-// Merge overlays o on top of the YAML limits. It returns the effective
-// limits and key -> "yaml" | "override".
 func (l AutopilotLimits) Merge(o LimitOverrides) (AutopilotLimits, map[string]string) {
 	src := map[string]string{}
 	for _, k := range LimitKeys {
@@ -246,7 +217,6 @@ func (l AutopilotLimits) Merge(o LimitOverrides) (AutopilotLimits, map[string]st
 	return l, src
 }
 
-// Update overlays the non-nil fields of n onto o.
 func (o LimitOverrides) Update(n LimitOverrides) LimitOverrides {
 	if n.MaxActiveTasks != nil {
 		o.MaxActiveTasks = n.MaxActiveTasks
@@ -269,7 +239,6 @@ func (o LimitOverrides) Update(n LimitOverrides) LimitOverrides {
 	return o
 }
 
-// Set parses one key/value (CLI --set key=value) into o. o is unchanged on error.
 func (o *LimitOverrides) Set(key, value string) error {
 	value = strings.TrimSpace(value)
 	bad := fmt.Errorf("%s: invalid value %q", key, value)

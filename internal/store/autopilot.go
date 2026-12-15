@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS autopilot_state (
 );
 `
 
-// AutopilotState is the per-project state edited from the dashboard/CLI.
 type AutopilotState struct {
 	Paused       bool
 	PausedReason string
@@ -70,7 +69,6 @@ func (s *Store) ensureState(project string) error {
 	return err
 }
 
-// GetAutopilotState returns the state (zero value when never set).
 func (s *Store) GetAutopilotState(project string) (*AutopilotState, error) {
 	return getAutopilotState(s.db, project)
 }
@@ -106,7 +104,6 @@ func (s *Store) SetAutopilotPaused(project string, paused bool, reason string) e
 		_, err := s.db.Exec(`UPDATE autopilot_state SET paused=1, paused_reason=? WHERE project=?`, reason, project)
 		return err
 	}
-	// resuming restarts the failure streak
 	_, err := s.db.Exec(`UPDATE autopilot_state SET paused=0, paused_reason='', resumed_at=? WHERE project=?`, time.Now().UnixMilli(), project)
 	return err
 }
@@ -119,7 +116,6 @@ func (s *Store) SetAutopilotRunNow(project string, v bool) error {
 	return err
 }
 
-// SetAutopilotOverrides replaces the limit overrides (zero value = reset to YAML).
 func (s *Store) SetAutopilotOverrides(project string, o config.LimitOverrides) error {
 	if err := s.ensureState(project); err != nil {
 		return err
@@ -129,7 +125,6 @@ func (s *Store) SetAutopilotOverrides(project string, o config.LimitOverrides) e
 	return err
 }
 
-// SetUsage stores a quota reading if it is newer than the stored one.
 func (s *Store) SetUsage(project string, u *model.Usage) error {
 	if u == nil || u.At.IsZero() {
 		return nil
@@ -137,8 +132,6 @@ func (s *Store) SetUsage(project string, u *model.Usage) error {
 	if err := s.ensureState(project); err != nil {
 		return err
 	}
-	// A reading may carry only some windows: keep the others from the
-	// stored reading while they are still valid.
 	if st, err := s.GetAutopilotState(project); err == nil && st.Usage != nil && st.Usage.At.Before(u.At) {
 		u = model.MergeUsage(st.Usage, u, u.At)
 	}
@@ -147,8 +140,6 @@ func (s *Store) SetUsage(project string, u *model.Usage) error {
 		string(b), u.At.UnixMilli(), project, u.At.UnixMilli())
 	return err
 }
-
-// ---------------------------------------------------------------- cycles
 
 const cycleCols = `id, project, status, reason, worker_id, started_at, finished_at, summary, error, findings_json, cost_usd, lease_until`
 
@@ -174,10 +165,7 @@ func scanCycle(sc interface{ Scan(...any) error }) (*protocol.AutopilotCycle, er
 	return &c, nil
 }
 
-// ClaimCycle atomically starts a cycle for a project. It returns (nil, nil)
-// when another cycle is already running.
 func (s *Store) ClaimCycle(project, workerID string, leaseFor time.Duration) (*protocol.AutopilotCycle, error) {
-	// A stale running cycle of this project blocks the unique index: fail it.
 	ms := time.Now().UnixMilli()
 	if _, err := s.db.Exec(`UPDATE autopilot_cycles SET status='failed', error='worker lease expired', finished_at=?, lease_until=0
 		WHERE project=? AND status='running' AND lease_until < ?`, ms, project, ms); err != nil {
@@ -200,7 +188,6 @@ func (s *Store) GetCycle(id string) (*protocol.AutopilotCycle, error) {
 	return scanCycle(s.db.QueryRow(`SELECT `+cycleCols+` FROM autopilot_cycles WHERE id=?`, id))
 }
 
-// RenewCycles extends the lease of cycles a worker reports as in progress.
 func (s *Store) RenewCycles(workerID string, ids []string, leaseFor time.Duration) error {
 	if len(ids) == 0 {
 		return nil
@@ -210,8 +197,6 @@ func (s *Store) RenewCycles(workerID string, ids []string, leaseFor time.Duratio
 	return err
 }
 
-// ExpireCycles fails running cycles whose worker stopped renewing the
-// lease and returns their projects.
 func (s *Store) ExpireCycles() ([]string, error) {
 	now := time.Now().UnixMilli()
 	rows, err := s.db.Query(`UPDATE autopilot_cycles SET status='failed', error='worker lease expired', finished_at=?, lease_until=0
@@ -231,9 +216,6 @@ func (s *Store) ExpireCycles() ([]string, error) {
 	return out, rows.Err()
 }
 
-// FinishCycle records the outcome of a running cycle held by workerID. It
-// returns ErrNotFound when the cycle is not running on workerID; any other
-// error is a store failure.
 func (s *Store) FinishCycle(id, workerID, status, summary, errMsg string, findings []protocol.AutopilotFinding, cost float64) error {
 	if findings == nil {
 		findings = []protocol.AutopilotFinding{}
@@ -250,9 +232,6 @@ func (s *Store) FinishCycle(id, workerID, status, summary, errMsg string, findin
 	return nil
 }
 
-// CycleTx is a running cycle claimed inside a transaction by CompleteCycle.
-// Its methods run on that transaction (they see its own uncommitted writes);
-// no Store method may be called while it is open (single DB connection).
 type CycleTx struct {
 	tx *sql.Tx
 	ID string
@@ -276,21 +255,14 @@ func (c *CycleTx) FindingDuplicate(project, fingerprint, titleNorm string, since
 	return findingDuplicate(c.tx, project, fingerprint, titleNorm, since)
 }
 
-// CreateIngest inserts an ingest and returns its id.
 func (c *CycleTx) CreateIngest(project, title, briefing string, labels []string, source, repo string) (string, error) {
 	return insertIngest(c.tx, project, title, briefing, labels, source, repo)
 }
 
-// AddFinding records a finding of this cycle turned into an ingest.
 func (c *CycleTx) AddFinding(project, fingerprint, title, titleNorm, ingestID string) error {
 	return addFinding(c.tx, project, fingerprint, title, titleNorm, c.ID, ingestID)
 }
 
-// CompleteCycle claims the running cycle id held by workerID (lease still
-// valid) and, in the same transaction, runs fn and marks the cycle done with
-// the summary/findings it returns. It commits once: either everything fn
-// wrote and the finish are stored, or nothing is. ErrNotFound when the cycle
-// is not claimable (finished, failed, another worker, or lease expired).
 func (s *Store) CompleteCycle(id, workerID string, cost float64,
 	fn func(tx *CycleTx) (summary string, findings []protocol.AutopilotFinding, err error)) error {
 	tx, err := s.db.Begin()
@@ -298,8 +270,6 @@ func (s *Store) CompleteCycle(id, workerID string, cost float64,
 		return err
 	}
 	defer tx.Rollback()
-	// Claim first: with the write lock held, ExpireCycles/ClaimCycle can no
-	// longer fail the cycle under us; if they ran first, nothing matches.
 	res, err := tx.Exec(`UPDATE autopilot_cycles SET lease_until=0
 		WHERE id=? AND worker_id=? AND status='running' AND lease_until >= ?`, id, workerID, time.Now().UnixMilli())
 	if err != nil {
@@ -325,8 +295,6 @@ func (s *Store) CompleteCycle(id, workerID string, cost float64,
 	return tx.Commit()
 }
 
-// RecordSkip records a skipped check. Consecutive skips with the same
-// reason update the latest row instead of piling up.
 func (s *Store) RecordSkip(project, reason, detail string) error {
 	now := time.Now().UnixMilli()
 	var id, status, prev string
@@ -344,7 +312,6 @@ func (s *Store) RecordSkip(project, reason, detail string) error {
 	return err
 }
 
-// RunningCycle returns the cycle in progress, or nil.
 func (s *Store) RunningCycle(project string) (*protocol.AutopilotCycle, error) {
 	c, err := scanCycle(s.db.QueryRow(`SELECT `+cycleCols+` FROM autopilot_cycles WHERE project=? AND status='running'`, project))
 	if errors.Is(err, ErrNotFound) {
@@ -353,7 +320,6 @@ func (s *Store) RunningCycle(project string) (*protocol.AutopilotCycle, error) {
 	return c, err
 }
 
-// LastFinishedCycle returns the latest done/failed cycle (skips ignored), or nil.
 func (s *Store) LastFinishedCycle(project string) (*protocol.AutopilotCycle, error) {
 	c, err := scanCycle(s.db.QueryRow(`SELECT `+cycleCols+` FROM autopilot_cycles WHERE project=? AND status IN ('done','failed')
 		ORDER BY started_at DESC, rowid DESC LIMIT 1`, project))
@@ -363,8 +329,6 @@ func (s *Store) LastFinishedCycle(project string) (*protocol.AutopilotCycle, err
 	return c, err
 }
 
-// FailedStreak reports whether the last n done/failed cycles (since the
-// last resume) all failed.
 func (s *Store) FailedStreak(project string, n int) (bool, error) {
 	rows, err := s.db.Query(`SELECT status FROM autopilot_cycles WHERE project=? AND status IN ('done','failed')
 		AND started_at >= COALESCE((SELECT resumed_at FROM autopilot_state WHERE project=?), 0)
@@ -385,7 +349,6 @@ func (s *Store) FailedStreak(project string, n int) (bool, error) {
 	return count == n, rows.Err()
 }
 
-// ListCycles returns the latest cycles with the tasks they created.
 func (s *Store) ListCycles(project string, limit int) ([]*protocol.AutopilotCycle, error) {
 	if limit <= 0 {
 		limit = 20
@@ -412,7 +375,6 @@ func (s *Store) ListCycles(project string, limit int) ([]*protocol.AutopilotCycl
 	return out, nil
 }
 
-// CycleTasks lists the tasks a cycle created with their ingest/run progress.
 func (s *Store) CycleTasks(cycleID string) ([]protocol.AutopilotTask, error) {
 	rows, err := s.db.Query(`SELECT f.title, f.ingest_id, COALESCE(i.status,''), COALESCE(i.task_key,''), COALESCE(i.task_url,''),
 		COALESCE(i.run_id,''), COALESCE(r.status,'')
@@ -433,11 +395,8 @@ func (s *Store) CycleTasks(cycleID string) ([]protocol.AutopilotTask, error) {
 	return out, rows.Err()
 }
 
-// openTask is the SQL predicate for an autopilot task that has not finished:
-// its ingest is still being processed or its run is not terminal.
 const openTask = `(i.status IN ('pending','processing') OR (i.status='done' AND r.status IN ('pending','queued','running')))`
 
-// CycleOpenTasks counts tasks of a cycle that have not finished.
 func (s *Store) CycleOpenTasks(cycleID string) (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM autopilot_findings f JOIN ingests i ON i.id=f.ingest_id
@@ -445,8 +404,6 @@ func (s *Store) CycleOpenTasks(cycleID string) (int, error) {
 	return n, err
 }
 
-// AutopilotActive counts autopilot tasks not finished (ingests being
-// processed + runs pending/queued/running).
 func (s *Store) AutopilotActive(project string) (int, error) {
 	return autopilotActive(s.db, project)
 }
@@ -460,7 +417,6 @@ func autopilotActive(db queryer, project string) (int, error) {
 	return n, err
 }
 
-// AutopilotCreatedSince counts autopilot tasks (ingests) created since t.
 func (s *Store) AutopilotCreatedSince(project string, t time.Time) (int, error) {
 	return autopilotCreatedSince(s.db, project, t)
 }
@@ -471,14 +427,10 @@ func autopilotCreatedSince(db queryer, project string, t time.Time) (int, error)
 	return n, err
 }
 
-// ---------------------------------------------------------------- findings
-
 const findingsRecent = `FROM autopilot_findings f LEFT JOIN ingests i ON i.id=f.ingest_id
 	LEFT JOIN runs r ON r.id=i.run_id AND i.run_id<>''
 	WHERE f.project=? AND (f.created_at >= ? OR ` + openTask + `)`
 
-// FindingDuplicate reports whether a fingerprint or normalized title was
-// created since `since` or is still open.
 func (s *Store) FindingDuplicate(project, fingerprint, titleNorm string, since time.Time) (bool, error) {
 	return findingDuplicate(s.db, project, fingerprint, titleNorm, since)
 }
@@ -490,7 +442,6 @@ func findingDuplicate(db queryer, project, fingerprint, titleNorm string, since 
 	return n > 0, err
 }
 
-// RecentFindings lists titles created since `since` or still open (for the prompt).
 func (s *Store) RecentFindings(project string, since time.Time, limit int) ([]string, error) {
 	rows, err := s.db.Query(`SELECT f.title, f.fingerprint, COALESCE(i.task_key,''), COALESCE(r.status, i.status, '') `+findingsRecent+`
 		ORDER BY f.created_at DESC LIMIT ?`, project, since.UnixMilli(), limit)
@@ -516,7 +467,6 @@ func (s *Store) RecentFindings(project string, since time.Time, limit int) ([]st
 	return out, rows.Err()
 }
 
-// AddFinding records a finding turned into an ingest (replaces an expired one).
 func (s *Store) AddFinding(project, fingerprint, title, titleNorm, cycleID, ingestID string) error {
 	return addFinding(s.db, project, fingerprint, title, titleNorm, cycleID, ingestID)
 }
@@ -527,19 +477,16 @@ func addFinding(db execer, project, fingerprint, title, titleNorm, cycleID, inge
 	return err
 }
 
-// LinkFinding stores the task/run created for a finding's ingest.
 func (s *Store) LinkFinding(ingestID, taskKey, runID string) error {
 	_, err := s.db.Exec(`UPDATE autopilot_findings SET task_key=?, run_id=? WHERE ingest_id=?`, taskKey, runID, ingestID)
 	return err
 }
 
-// SetRunSource tags a run (e.g. "autopilot").
 func (s *Store) SetRunSource(id, source string) error {
 	_, err := s.execChange(ChangeRun, id, `UPDATE runs SET source=? WHERE id=?`, source, id)
 	return err
 }
 
-// ProjectCostSince sums the agent cost of runs updated and cycles started since t.
 func (s *Store) ProjectCostSince(project string, t time.Time) (float64, error) {
 	return projectCostSince(s.db, project, t)
 }

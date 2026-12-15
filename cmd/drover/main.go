@@ -1,8 +1,3 @@
-// Command drover is a single binary with three roles:
-//
-//	drover server -c server.yaml    control plane + dashboard
-//	drover worker -c worker.yaml    executes runs on this host
-//	drover <cli command>            talk to the control plane
 package main
 
 import (
@@ -117,7 +112,6 @@ CLI (env DROVER_URL, DROVER_TOKEN):
 `
 
 func main() {
-	// git askpass mode: the worker points GIT_ASKPASS at this binary.
 	if os.Getenv("DROVER_ASKPASS") == "1" && len(os.Args) == 2 {
 		if strings.Contains(strings.ToLower(os.Args[1]), "username") {
 			fmt.Println(os.Getenv(workspace.AskpassUserVar))
@@ -243,8 +237,6 @@ func validate(args []string) error {
 	return nil
 }
 
-// login runs the provider's interactive login with the project's own
-// CLAUDE_CONFIG_DIR, so each company subscription stays separate.
 func login(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
 	home, _ := os.UserHomeDir()
@@ -278,8 +270,6 @@ func login(args []string) error {
 	fmt.Printf("Logging %s in with CLAUDE_CONFIG_DIR=%s\n", project, dir)
 	return c.Run()
 }
-
-// ------------------------------------------------------------------ CLI
 
 func cli(cmd string, args []string) error {
 	url := os.Getenv("DROVER_URL")
@@ -759,7 +749,6 @@ func lastSeen(t time.Time) string {
 	return t.Local().Format(time.DateTime)
 }
 
-// workersCLI shows one worker and edits its server-side settings.
 func workersCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, id string, args []string) error {
 	fs := flag.NewFlagSet("workers", flag.ExitOnError)
 	reset := fs.Bool("reset", false, "drop every override (back to worker.yaml)")
@@ -860,7 +849,6 @@ func dash(s string) string {
 	return s
 }
 
-// updateLine is a worker's self-update verdict for the CLI.
 func updateLine(w protocol.Worker) string {
 	switch w.UpdateState {
 	case "":
@@ -1025,7 +1013,6 @@ func autopilotCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, p
 	return nil
 }
 
-// closedInfo describes a closed failed run for `show` ("" when not closed).
 func closedInfo(r protocol.Run) string {
 	if r.ClosedAt == nil {
 		return ""
@@ -1050,7 +1037,6 @@ func usageCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, args 
 	prov := fs.String("provider", "", "provider or provider/model")
 	by := fs.String("by", "project", "breakdown: project, worker, provider, step or task")
 	fs.Parse(args)
-	// Days are this machine's days: send its zone, and today's date from its clock.
 	if *to == "" {
 		*to = time.Now().Format(time.DateOnly)
 	}
@@ -1123,8 +1109,6 @@ func fmtTokens(n int64) string {
 	return fmt.Sprint(n)
 }
 
-// localZone returns this machine's IANA zone name ("" when unknown: the
-// server then uses UTC): $TZ, else the zoneinfo path /etc/localtime links to.
 func localZone() string {
 	if tz := strings.TrimPrefix(os.Getenv("TZ"), ":"); tz != "" && !strings.HasPrefix(tz, "/") {
 		return tz

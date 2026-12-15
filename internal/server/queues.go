@@ -12,8 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// queueConfig is what the store needs from a project's config to advance a
-// queue (hold labels, repo routing of new item runs).
 func (s *Server) queueConfig(project string) store.QueueConfig {
 	b, ok := s.bundle(project)
 	if !ok {
@@ -23,9 +21,6 @@ func (s *Server) queueConfig(project string) store.QueueConfig {
 	return store.QueueConfig{HoldLabels: p.Queues.HoldLabels, Route: func(t model.Task) string { return engine.RouteRepo(p, t) }}
 }
 
-// advanceQueues re-derives every open queue from its runs and starts the
-// items that became free. Called by the server loop: it is what keeps
-// queues moving even when no event reached them.
 func (s *Server) advanceQueues() {
 	open, err := s.store.OpenQueues()
 	if err != nil {
@@ -44,7 +39,6 @@ func (s *Server) advanceQueue(id, project string) {
 	}
 }
 
-// advanceRunQueues advances the queues a run belongs to (after it changed).
 func (s *Server) advanceRunQueues(runID string) {
 	refs, err := s.store.QueueRefs([]string{runID})
 	if err != nil || refs[runID] == nil {
@@ -55,7 +49,6 @@ func (s *Server) advanceRunQueues(runID string) {
 	}
 }
 
-// withQueueRefs fills Run.Queue for runs that belong to or proposed a queue.
 func (s *Server) withQueueRefs(runs ...*protocol.Run) {
 	ids := make([]string, 0, len(runs))
 	for _, r := range runs {
@@ -70,9 +63,6 @@ func (s *Server) withQueueRefs(runs ...*protocol.Run) {
 	}
 }
 
-// ---------------------------------------------------------------- worker
-
-// hQueueSnapshot applies a worker's tracker read of a queue parent.
 func (s *Server) hQueueSnapshot(w http.ResponseWriter, r *http.Request) {
 	var snap protocol.QueueSnapshot
 	if err := decode(r, &snap); err != nil {
@@ -100,7 +90,6 @@ func (s *Server) hQueueSnapshot(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-// hQueuePropose opens a queue for the task of a run (queue.propose step).
 func (s *Server) hQueuePropose(w http.ResponseWriter, r *http.Request) {
 	var snap protocol.QueueSnapshot
 	if err := decode(r, &snap); err != nil {
@@ -120,8 +109,6 @@ func (s *Server) hQueuePropose(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 403, "run not leased by this worker")
 		return
 	}
-	// worker_id survives the end of a run, so the last worker of a cancelled
-	// or finished run must not be able to open a queue for it.
 	if run.Status != protocol.StatusRunning {
 		httpErr(w, 409, "run is not running")
 		return
@@ -147,13 +134,10 @@ func (s *Server) hQueuePropose(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.store.AddEvents(run.ID, []protocol.Event{{Kind: "info", Message: "queue " + q.ID + " proposed: approve it in the dashboard or with `drover queue approve " + q.ID + "`"}}); err != nil {
-		// The queue exists already: report it, don't fail the step.
 		s.log.Warn("queue propose event not stored", "run", run.ID, "queue", q.ID, "err", err)
 	}
 	writeJSON(w, map[string]string{"id": q.ID})
 }
-
-// ---------------------------------------------------------------- admin
 
 func (s *Server) hListQueues(w http.ResponseWriter, r *http.Request) {
 	qs, err := s.store.ListQueues(r.URL.Query().Get("project"), r.URL.Query().Get("all") != "")
@@ -180,8 +164,6 @@ func (s *Server) hGetQueue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, q)
 }
 
-// hCreateQueue adopts an existing parent task as a queue. Its sub-tasks are
-// read by the project's worker on the next intake poll.
 func (s *Server) hCreateQueue(w http.ResponseWriter, r *http.Request) {
 	var req protocol.QueueCreate
 	if err := decode(r, &req); err != nil {

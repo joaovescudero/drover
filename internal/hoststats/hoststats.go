@@ -1,7 +1,3 @@
-// Package hoststats samples a worker host's CPU, memory, disk and battery
-// for the dashboard's Workers page. It uses only the standard library and
-// the OS's own tools (top, vm_stat, pmset on macOS; /proc and /sys on
-// Linux); anything it cannot read is left empty, never guessed.
 package hoststats
 
 import (
@@ -14,17 +10,14 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// Sampler keeps the latest reading, refreshed in the background by Run.
 type Sampler struct {
-	DiskPath string // filesystem to measure (the worker's data dir)
+	DiskPath string
 
 	mu     sync.Mutex
 	latest *protocol.HostStats
 	cpu    cpuState
 }
 
-// Run samples every interval until ctx is cancelled. The first reading is
-// taken immediately.
 func (s *Sampler) Run(ctx context.Context, every time.Duration) {
 	for {
 		st := s.Sample(ctx)
@@ -39,7 +32,6 @@ func (s *Sampler) Run(ctx context.Context, every time.Duration) {
 	}
 }
 
-// Latest returns a copy of the latest reading (nil before the first).
 func (s *Sampler) Latest() *protocol.HostStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -54,7 +46,6 @@ func (s *Sampler) Latest() *protocol.HostStats {
 	return &c
 }
 
-// Sample takes one reading now.
 func (s *Sampler) Sample(ctx context.Context) *protocol.HostStats {
 	st := &protocol.HostStats{At: time.Now().UTC(), OS: runtime.GOOS, Arch: runtime.GOARCH, Cores: runtime.NumCPU()}
 	if s.DiskPath != "" {
@@ -65,7 +56,6 @@ func (s *Sampler) Sample(ctx context.Context) *protocol.HostStats {
 	return st
 }
 
-// run runs a tool with a short timeout and returns its stdout ("" on error).
 func run(ctx context.Context, name string, args ...string) string {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

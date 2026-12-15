@@ -55,7 +55,6 @@ func TestRetryFailedIDs(t *testing.T) {
 	if _, err := e.s.store.Decide(protocol.Decision{RunID: open, Key: "gate#1", Approved: true}); err != nil {
 		t.Fatal(err)
 	}
-	// queued runs are created last so the failing ones above get leased.
 	blocker, err := e.s.store.CreateRun("acme", "A-3", "t", "", "", protocol.StatusPending, nil)
 	if err != nil || blocker == nil {
 		t.Fatalf("blocker: %v %v", blocker, err)
@@ -104,7 +103,6 @@ func TestRetryFailedIDs(t *testing.T) {
 		t.Fatalf("conflicting run changed: %+v", r)
 	}
 
-	// idempotent: the retried run is now active and skipped
 	r = e.retryFailed(protocol.RetryFailedRequest{IDs: []string{open}})
 	if len(r.Retried) != 0 || skipReasons(r)[open] != "run still active" {
 		t.Fatalf("second call = %+v", r)
@@ -135,8 +133,6 @@ func TestRetryFailedEndStep(t *testing.T) {
 	}
 }
 
-// TestRetryFailedFilters: without ids every open failed run matching the
-// filters is retried, beyond the 200-run limit of the listing.
 func TestRetryFailedFilters(t *testing.T) {
 	e := newCloseEnv(t)
 	var acme []string
@@ -186,11 +182,9 @@ func TestRetryFailedRequestErrors(t *testing.T) {
 	if code, _ := e.do("admin", "POST", "/api/runs/retry-failed", protocol.RetryFailedRequest{IDs: ids}); code != 400 {
 		t.Fatalf("too many ids: %d", code)
 	}
-	// no body: all open failed runs (none here)
 	if code, body := e.do("admin", "POST", "/api/runs/retry-failed", nil); code != 200 || !strings.Contains(body, `"retried":[]`) {
 		t.Fatalf("empty: %d %s", code, body)
 	}
-	// routing: the literal path does not shadow /api/runs/{id}/...
 	if code, _ := e.do("admin", "GET", "/api/runs/retry-failed", nil); code != 404 {
 		t.Fatalf("GET retry-failed = %d (want run lookup 404)", code)
 	}
@@ -199,7 +193,6 @@ func TestRetryFailedRequestErrors(t *testing.T) {
 	}
 }
 
-// TestRetrySingleUnchanged: the single-run endpoint keeps its codes.
 func TestRetrySingleUnchanged(t *testing.T) {
 	e := newCloseEnv(t)
 	if code, _ := e.do("admin", "POST", "/api/runs/nope/retry", nil); code != 404 {

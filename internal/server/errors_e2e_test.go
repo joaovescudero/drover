@@ -25,9 +25,6 @@ import (
 
 const secretValue = "supersecretvalue"
 
-// errEnv is a control plane with three projects: drover (error
-// report destination, GitHub issues on a fake API), acme and beta. Worker
-// "fake" is driven by hand over HTTP; worker "wk" can be started for real.
 type errEnv struct {
 	t     *testing.T
 	root  string
@@ -38,7 +35,7 @@ type errEnv struct {
 	ctx   context.Context
 
 	mu     sync.Mutex
-	issues []map[string]any // created on the fake GitHub
+	issues []map[string]any
 }
 
 func newErrEnv(t *testing.T, rc *ErrorReportsConfig) *errEnv {
@@ -137,8 +134,6 @@ func enabledReports(max int) *ErrorReportsConfig {
 	return &ErrorReportsConfig{Enabled: true, Project: "drover", MaxPerDay: max}
 }
 
-// failRun creates a run with a task snapshot, leases it to "fake" and
-// reports it terminal with the given update.
 func (e *errEnv) failRun(project, key, origin string, u protocol.RunUpdate) string {
 	e.t.Helper()
 	tj, _ := json.Marshal(model.Task{Key: key, Title: "Confidential title", Description: "Confidential description", Origin: origin})
@@ -191,7 +186,6 @@ func internalFailure(msg, step, stepType string) protocol.RunUpdate {
 func TestErrorReportsRunFailures(t *testing.T) {
 	e := newErrEnv(t, enabledReports(10))
 
-	// Unexpected failure -> one error_report ingest in the destination project.
 	r1 := e.failRun("acme", "ACME-1", "", internalFailure("step implement: agent output is not valid JSON at offset 12", "implement", "agent"))
 	reps := e.reports()
 	if len(reps) != 1 {
@@ -222,7 +216,6 @@ func TestErrorReportsRunFailures(t *testing.T) {
 		t.Errorf("run events:\n%s", ev)
 	}
 
-	// Same bug, other IDs/numbers, other project -> deduplicated.
 	r2 := e.failRun("beta", "B-2", "", internalFailure("step code: agent output is not valid JSON at offset 999", "code", "agent"))
 	if n := len(e.reports()); n != 1 {
 		t.Fatalf("dedup failed: %d reports", n)
@@ -235,16 +228,13 @@ func TestErrorReportsRunFailures(t *testing.T) {
 		t.Errorf("run events:\n%s", ev)
 	}
 
-	// Expected failures, cancellations and older workers are not reported.
 	e.failRun("acme", "ACME-3", "", protocol.RunUpdate{Message: "step ci: CI failed: build", FailureKind: protocol.FailureTask, ErrorStep: "ci", ErrorStepType: "ci.wait"})
-	e.failRun("acme", "ACME-4", "", protocol.RunUpdate{Message: "step x: boom"}) // no failure_kind
+	e.failRun("acme", "ACME-4", "", protocol.RunUpdate{Message: "step x: boom"})
 	e.failRun("acme", "ACME-5", "", protocol.RunUpdate{Status: protocol.StatusCancelled, Message: "cancelled"})
 	if n := len(e.reports()); n != 1 {
 		t.Fatalf("expected failures reported: %d reports", n)
 	}
 
-	// The report becomes a task: run queued (start_run/auto_start are off),
-	// Origin=error_report; the dashboard sees count and projects.
 	var hb protocol.HeartbeatResponse
 	if _, err := e.fake.Do(e.ctx, "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{Hostname: "h", Version: "v1.2.3"}, &hb); err != nil || !hb.Ingest {
 		t.Fatalf("heartbeat: %v %+v", err, hb)
@@ -271,13 +261,11 @@ func TestErrorReportsRunFailures(t *testing.T) {
 	if len(list) != 1 || list[0].ReportCount != 2 || fmt.Sprint(list[0].ReportProjects) != "[acme beta]" {
 		t.Errorf("dashboard list = %+v", list)
 	}
-	// Later duplicates link to the issue.
 	r3 := e.failRun("acme", "ACME-6", "", internalFailure("step implement: agent output is not valid JSON at offset 1", "implement", "agent"))
 	if ev := e.events(r3); !strings.Contains(ev, "error already reported: https://gh/o/r/issues/77") {
 		t.Errorf("run events:\n%s", ev)
 	}
 
-	// Anti-loop: the report's own run failing internally only counts.
 	leased, _ := e.s.store.Lease("fake", "", []string{"drover"}, time.Minute, time.Minute, nil)
 	if leased == nil || leased.ID != run.ID {
 		t.Fatalf("lease report run: %+v", leased)
@@ -299,7 +287,6 @@ func TestErrorReportsRunFailures(t *testing.T) {
 
 func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 	e := newErrEnv(t, enabledReports(3))
-	// Ingest failure of a normal briefing -> reported (kind ingest).
 	var hb protocol.HeartbeatResponse
 	e.fake.Do(e.ctx, "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{Hostname: "h"}, &hb)
 	var normal protocol.Ingest
@@ -317,7 +304,6 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 		t.Fatalf("ingest report = %+v", reps)
 	}
 
-	// A failing error_report ingest is never reported (anti-loop).
 	e.fake.Do(e.ctx, "GET", "/api/worker/ingest", nil, &claimed)
 	if len(claimed) != 1 || claimed[0].Source != protocol.SourceErrorReport {
 		t.Fatalf("claimed = %+v", claimed)
@@ -327,7 +313,6 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 		t.Fatalf("anti-loop: %d reports", n)
 	}
 
-	// Worker process errors -> reported; failures sending reports are not.
 	pes := []protocol.ProcessError{
 		{Kind: "process", Project: "acme", Op: "bundle", Message: "invalid bundle: project.yaml: line 3", Count: 1},
 		{Kind: "process", Op: "error_reports", Message: "could not send"},
@@ -340,8 +325,6 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 		t.Fatalf("process reports = %+v", reps)
 	}
 
-	// Project config invalid on reload -> reported once (kind process), only
-	// after it persisted for config_grace.
 	writeFile(t, filepath.Join(e.root, "projects", "broken", "project.yaml"), "id: broken\nnot valid: [\n")
 	e.s.cfg.ErrorReports.ConfigGrace = config.Duration(20 * time.Millisecond)
 	if got := e.s.reloadProjects(); len(got) != 0 {
@@ -359,7 +342,6 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 		t.Errorf("unchanged error reported again: %+v", got)
 	}
 
-	// Daily limit (3) reached: a new fingerprint is not reported nor recorded.
 	r := e.failRun("acme", "ACME-9", "", internalFailure("step x: claude exited: signal killed", "x", "agent"))
 	if n := len(e.reports()); n != 3 {
 		t.Fatalf("limit not enforced: %d reports", n)
@@ -371,7 +353,6 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 	if _, err := e.s.store.GetErrorReport(fingerprint(reportRun, "agent", norm)); err != store.ErrNotFound {
 		t.Errorf("limited error recorded: %v", err)
 	}
-	// ...but a known fingerprint still deduplicates.
 	e.s.report(errorReport{Kind: reportProcess, Project: "broken", Op: "project_config", Message: "project config invalid: " + e.s.projects["broken"].err.Error()})
 	if rep, _ := e.s.store.ErrorReportByIngest(reps[0].ID); rep == nil || rep.Count != 2 {
 		t.Errorf("config report not deduplicated: %+v", rep)
@@ -416,10 +397,6 @@ func TestErrorReportsConfigYAML(t *testing.T) {
 	}
 }
 
-// TestErrorReportE2EWorker: a real worker fails a run unexpectedly (template
-// error carrying a project secret); the report becomes a GitHub issue with
-// the project labels plus `bug`, without the secret or the task content, and
-// its run skips the Inbox approval gate and finishes.
 func TestErrorReportE2EWorker(t *testing.T) {
 	e := newErrEnv(t, enabledReports(5))
 	w, err := worker.New(&worker.Config{Server: e.ts.URL, Token: "osenv:T_ERR_WK", Name: "wk", DataDir: filepath.Join(e.root, "wk"), Capacity: 2,
@@ -475,13 +452,12 @@ func TestErrorReportE2EWorker(t *testing.T) {
 	if ev := e.events(in.RunID); !strings.Contains(ev, "[go_ahead] step: skipped") {
 		t.Errorf("go_ahead not skipped:\n%s", ev)
 	}
-	time.Sleep(1200 * time.Millisecond) // reporter flush
+	time.Sleep(1200 * time.Millisecond)
 	if ev := e.events(failed.ID); !strings.Contains(ev, "error reported to drover: ingest "+in.ID) || strings.Contains(ev, secretValue) {
 		t.Errorf("failed run events:\n%s", ev)
 	}
 }
 
-// TestInboxIngestKeepsOrigin: normal Inbox items still create Origin=ingest runs.
 func TestInboxIngestKeepsOrigin(t *testing.T) {
 	e := newErrEnv(t, enabledReports(5))
 	var hb protocol.HeartbeatResponse
@@ -490,13 +466,11 @@ func TestInboxIngestKeepsOrigin(t *testing.T) {
 	e.admin.Do(e.ctx, "POST", "/api/ingest", protocol.CreateIngestRequest{Project: "drover", Briefing: "do it"}, &in)
 	var claimed []protocol.Ingest
 	e.fake.Do(e.ctx, "GET", "/api/worker/ingest", nil, &claimed)
-	// start_run is false: no run for Inbox items, unlike error reports.
 	e.fake.Do(e.ctx, "POST", "/api/worker/ingest/"+in.ID+"/result", protocol.IngestResult{Task: &model.Task{Key: "9"}}, nil)
 	got, _ := e.s.store.GetIngest(in.ID)
 	if got.Status != "done" || got.RunID != "" {
 		t.Fatalf("ingest = %+v", got)
 	}
-	// with start_run the run is an Inbox run (stops at the go_ahead gate)
 	e.s.mu.Lock()
 	b := e.s.projects["drover"].bundle
 	b.Project.Ingest.StartRun = true

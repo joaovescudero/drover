@@ -12,10 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// TestLeaseBalancesWorkers: a busier worker steps aside on new runs while a
-// less loaded online worker serving the project has room, takes them once the
-// grace passes, and never yields runs pinned to it or runs requiring an OS
-// the less loaded worker does not have.
 func TestLeaseBalancesWorkers(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "projects", "acme")
@@ -67,25 +63,21 @@ func TestLeaseBalancesWorkers(t *testing.T) {
 	if r := lease("w1"); r != nil {
 		t.Fatalf("busy w1 leased %s while idle w2 has room", r.ID)
 	}
-	// Equal load: no one yields.
 	beat("w2", 5)
 	if y := s.leaseYield("w1"); len(y.Projects["acme"]) > 0 {
 		t.Fatal("w1 yields to an equally loaded w2")
 	}
-	// Peer full: no yield either.
 	beat("w2", 10)
 	beat("w1", 11)
 	if y := s.leaseYield("w1"); len(y.Projects["acme"]) > 0 {
 		t.Fatal("w1 yields to a full w2")
 	}
-	// The idle worker takes it.
 	beat("w1", 5)
 	beat("w2", 0)
 	if r := lease("w2"); r == nil || r.ID != run.ID {
 		t.Fatalf("idle w2 lease: %v", r)
 	}
 
-	// After the grace the busy worker takes a run the idle one left.
 	run2, _ := s.store.CreateRun("acme", "A-2", "t", "", "", protocol.StatusQueued, nil)
 	if _, err := db.Exec(`UPDATE runs SET updated_at=? WHERE id=?`, time.Now().Add(-yieldGrace-time.Second).UnixMilli(), run2.ID); err != nil {
 		t.Fatal(err)
@@ -94,7 +86,6 @@ func TestLeaseBalancesWorkers(t *testing.T) {
 		t.Fatalf("w1 after grace: %v", r)
 	}
 
-	// A run pinned to w1 (requeued, workspace there) is never yielded.
 	run3, _ := s.store.CreateRun("acme", "A-3", "t", "", "", protocol.StatusQueued, nil)
 	if _, err := db.Exec(`UPDATE runs SET worker_id='w1' WHERE id=?`, run3.ID); err != nil {
 		t.Fatal(err)
@@ -103,7 +94,6 @@ func TestLeaseBalancesWorkers(t *testing.T) {
 		t.Fatalf("pinned run: %v", r)
 	}
 
-	// A run requiring darwin is not yielded to an idle linux peer.
 	run4, _ := s.store.CreateRun("acme", "A-4", "t", "", "", protocol.StatusQueued, nil)
 	if _, err := db.Exec(`UPDATE runs SET requires_os='darwin' WHERE id=?`, run4.ID); err != nil {
 		t.Fatal(err)

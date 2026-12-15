@@ -1,13 +1,5 @@
 package server
 
-// Live Activities: the app starts one per run it follows and registers its
-// push token (POST /api/devices, kind=liveactivity). The server follows the
-// change feed (every origin of a run change: worker updates, cancel, lease
-// expiry, retry...) and, when the status, step or wait of a followed run
-// changes, queues an APNs liveactivity push on the pusher: "update" while
-// the run goes on, "end" when it finishes. Tokens near the 8 h ActivityKit
-// limit get an "end" and are dropped. Push-to-start tokens are only stored.
-
 import (
 	"context"
 	"sync"
@@ -20,36 +12,26 @@ import (
 )
 
 const (
-	// laDismissAfter keeps a finished activity on the Lock Screen.
 	laDismissAfter = 30 * time.Minute
-	// How long APNs keeps trying to deliver.
-	laUpdateTTL = time.Hour
-	laEndTTL    = 8 * time.Hour
-	// laMaxAge ends an activity before ActivityKit's 8 h limit (counted from
-	// the token's created_at, inherited across token changes).
-	laMaxAge = 7*time.Hour + 50*time.Minute
-	// laExpireEvery is how often Server.loop looks for old activities.
-	laExpireEvery = time.Minute
-	// laChangesPage is how many changes one feed query reads.
-	laChangesPage = 500
+	laUpdateTTL    = time.Hour
+	laEndTTL       = 8 * time.Hour
+	laMaxAge       = 7*time.Hour + 50*time.Minute
+	laExpireEvery  = time.Minute
+	laChangesPage  = 500
 )
 
-// laState is what a Live Activity shows of a run that triggers a push.
 type laState struct{ status, step, waitingFor string }
 
 func laStateOf(r *protocol.Run) laState {
 	return laState{status: r.Status, step: r.CurrentStep, waitingFor: r.WaitingFor}
 }
 
-// liveActivities is the last state queued per run (memory only: after a
-// restart the first change of a run may resend the same state, harmless).
 type liveActivities struct {
 	mu     sync.Mutex
 	sent   map[string]laState
-	cursor atomic.Int64 // change feed seq already seen (written by the watch goroutine)
+	cursor atomic.Int64
 }
 
-// mark records st as sent for run and reports whether it changed.
 func (l *liveActivities) mark(run string, st laState) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -63,7 +45,6 @@ func (l *liveActivities) mark(run string, st laState) bool {
 	return true
 }
 
-// keep forgets the runs no token follows any more.
 func (l *liveActivities) keep(runs map[string]bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -74,8 +55,6 @@ func (l *liveActivities) keep(runs map[string]bool) {
 	}
 }
 
-// startLiveActivityWatch follows the change feed from its current end until
-// the pusher stops. Called by startPush.
 func (s *Server) startLiveActivityWatch() {
 	p := s.push
 	if _, max, err := s.store.ChangeBounds(); err != nil {
@@ -99,8 +78,6 @@ func (s *Server) startLiveActivityWatch() {
 	}()
 }
 
-// scanLiveActivities reads the run changes since the cursor and queues the
-// pushes of the followed runs whose state changed.
 func (s *Server) scanLiveActivities() {
 	la := &s.push.la
 	for {
@@ -121,7 +98,7 @@ func (s *Server) scanLiveActivities() {
 			s.liveActivityChanges(ids)
 		}
 		if len(cs) > 0 {
-			la.cursor.Store(cs[len(cs)-1].Seq) // after the pushes are queued
+			la.cursor.Store(cs[len(cs)-1].Seq)
 		}
 		if len(cs) < laChangesPage {
 			return
@@ -129,9 +106,6 @@ func (s *Server) scanLiveActivities() {
 	}
 }
 
-// liveActivityChanges queues a push for each run in ids that a Live
-// Activity token of the app follows and whose state changed since the last
-// push.
 func (s *Server) liveActivityChanges(ids []string) {
 	p := s.push
 	devices, err := s.store.ListDevices(protocol.DeviceKindLiveActivity)
@@ -161,8 +135,6 @@ func (s *Server) liveActivityChanges(ids []string) {
 	}
 }
 
-// liveActivityRegistered sends the current state to a token just registered
-// (the activity may have started from a stale copy of the run).
 func (s *Server) liveActivityRegistered(run *protocol.Run, d store.Device) {
 	p := s.push
 	if p == nil || d.BundleID != p.bundleID {
@@ -172,7 +144,6 @@ func (s *Server) liveActivityRegistered(run *protocol.Run, d store.Device) {
 	s.enqueuePush(liveActivityJob(run, &d, time.Now()))
 }
 
-// liveActivityJob is the push of run's current state: end when it finished.
 func liveActivityJob(run *protocol.Run, to *store.Device, now time.Time) pushJob {
 	j := pushJob{kind: protocol.DeviceKindLiveActivity, event: push.LAEventUpdate, run: *run, at: now, to: to}
 	if protocol.Terminal(run.Status) {
@@ -181,8 +152,6 @@ func liveActivityJob(run *protocol.Run, to *store.Device, now time.Time) pushJob
 	return j
 }
 
-// expireLiveActivities ends and drops the tokens close to the 8 h limit, at
-// most once per laExpireEvery. No-op without push.
 func (s *Server) expireLiveActivities(now time.Time) {
 	p := s.push
 	if p == nil || (!s.lastLAExpire.IsZero() && now.Sub(s.lastLAExpire) < laExpireEvery) {
@@ -206,7 +175,7 @@ func (s *Server) expireLiveActivities(now time.Time) {
 		}
 		run, err := s.store.GetRun(d.RunID)
 		if err != nil {
-			continue // run gone: nothing to show
+			continue
 		}
 		j := liveActivityJob(run, &d, now)
 		j.event, j.dismissal = push.LAEventEnd, now
@@ -214,8 +183,6 @@ func (s *Server) expireLiveActivities(now time.Time) {
 	}
 }
 
-// laPriority: 10 (immediate, uses the activity's budget) when the run waits
-// for the person or ends; 5 otherwise.
 func laPriority(j pushJob) int {
 	if j.event == push.LAEventEnd || j.run.WaitingFor == "approval" || j.run.WaitingFor == "input" {
 		return push.PriorityHigh
@@ -223,8 +190,6 @@ func laPriority(j pushJob) int {
 	return push.PriorityLow
 }
 
-// notifyLiveActivity sends one liveactivity push to the job's token, or to
-// every token of the app following the run.
 func (s *Server) notifyLiveActivity(ctx context.Context, j pushJob) {
 	p := s.push
 	var devices []store.Device

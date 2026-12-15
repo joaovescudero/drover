@@ -20,8 +20,6 @@ repos:
 health: [%s]
 `
 
-// bundleWorker serves files as the bundle of project demo and returns a
-// worker whose binary has sha "self".
 func bundleWorker(t *testing.T, files map[string]string) *Worker {
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/worker/bundle/demo" {
@@ -46,8 +44,6 @@ func bundleErrors(w *Worker) []string {
 	return msgs
 }
 
-// A field this binary does not know, while the server offers another binary,
-// is reported as an outdated worker.
 func TestSyncBundlesUnknownFieldOutdated(t *testing.T) {
 	unknown := map[string]string{
 		"project.yaml":  fmt.Sprintf(bundleProject, `{name: net, check: "true", future_field: [linux]}`),
@@ -115,7 +111,6 @@ func TestSyncBundlesUnknownFieldOutdated(t *testing.T) {
 	}
 }
 
-// Without an updater (tests, dev builds) there is no binary to compare with.
 func TestSyncBundlesNoUpdater(t *testing.T) {
 	w := bundleWorker(t, map[string]string{
 		"project.yaml":  fmt.Sprintf(bundleProject, `{name: net, check: "true", future_field: [linux]}`),

@@ -63,7 +63,6 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 	if err != nil || b.Project.Ingest.ReviewSpecEnabled() {
 		t.Fatalf("review_spec false: %v %+v", err, b.Project.Ingest)
 	}
-	// Projects without the Inbox do not need a refine step.
 	if _, err := BundleFromFiles(map[string]string{"project.yaml": project("{enabled: false}"), "workflow.yaml": noRefine}); err != nil {
 		t.Fatalf("ingest disabled: %v", err)
 	}
@@ -84,7 +83,6 @@ func TestApprovalChangesToValidated(t *testing.T) {
 	}
 }
 
-// A typo in health steps or os must fail loading, never disable the check.
 func TestHealthStepsAndOSValidated(t *testing.T) {
 	bundle := func(health string) (*Bundle, error) {
 		return BundleFromFiles(map[string]string{
@@ -107,7 +105,7 @@ health: [` + health + `]
 		{`{name: net, check: "true", steps: [implement], os: [Linux]}`, `health net: unknown os "Linux"`},
 		{`{name: net, check: "true", steps: [implement], os: [""]}`, `health net: unknown os ""`},
 		{`{name: net, check: "true", steps: [implement]}`, ""},
-		{`{name: net, check: "true", steps: [build]}`, ""}, // only in the repo-override workflow
+		{`{name: net, check: "true", steps: [build]}`, ""},
 		{`{name: net, check: "true", steps: [implement, build], os: [darwin, linux]}`, ""},
 		{`{name: net, check: "true", steps: [implement], os: []}`, ""},
 	} {
@@ -122,7 +120,6 @@ health: [` + health + `]
 	}
 }
 
-// host_setup entries need a unique name, a run script and real GOOS values.
 func TestHostSetupValidated(t *testing.T) {
 	for _, c := range []struct{ setup, want string }{
 		{`{name: cli, run: "true"}`, ""},

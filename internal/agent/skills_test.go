@@ -26,7 +26,6 @@ func TestInstallSkills(t *testing.T) {
 	if b, _ := os.ReadFile(mine); string(b) != "user skill" {
 		t.Fatalf("user's own skill overwritten: %q", b)
 	}
-	// Dropping a managed skill removes it; the user's stays.
 	if err := installSkills(dir, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +35,6 @@ func TestInstallSkills(t *testing.T) {
 	if _, err := os.Stat(mine); err != nil {
 		t.Fatalf("user skill removed: %v", err)
 	}
-	// Nothing to do: no dirs created.
 	empty := t.TempDir()
 	if err := installSkills(empty, nil); err != nil {
 		t.Fatal(err)

@@ -12,7 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// With a check: run installs only when the check fails, before the first step.
 func TestHostSetupInstallsWhenCheckFails(t *testing.T) {
 	e, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	dir := t.TempDir()
@@ -30,7 +29,6 @@ func TestHostSetupInstallsWhenCheckFails(t *testing.T) {
 		t.Fatalf("events:\n%s", ev)
 	}
 
-	// A second run on the same host finds it installed and does not run again.
 	e2, _, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	e2.Project.HostSetup = e.Project.HostSetup
 	if status, err := e2.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
@@ -41,13 +39,12 @@ func TestHostSetupInstallsWhenCheckFails(t *testing.T) {
 	}
 }
 
-// Without a check: run once per host, again only when the entry changes.
 func TestHostSetupWithoutCheckRunsOncePerContent(t *testing.T) {
 	count := filepath.Join(t.TempDir(), "count")
 	exec := func(run string) {
 		t.Helper()
 		e, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
-		e.Layout.Root = filepath.Join(filepath.Dir(count), "root") // same host data across runs
+		e.Layout.Root = filepath.Join(filepath.Dir(count), "root")
 		e.Project.HostSetup = []config.HostSetup{{Name: "once-" + t.Name(), Run: run}}
 		if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
 			t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.snapshot(), "\n"))
@@ -55,14 +52,12 @@ func TestHostSetupWithoutCheckRunsOncePerContent(t *testing.T) {
 	}
 	exec("echo a >> " + count)
 	exec("echo a >> " + count)
-	exec("echo b >> " + count) // edited entry: runs again
+	exec("echo b >> " + count)
 	if b, _ := os.ReadFile(count); string(b) != "a\nb\n" {
 		t.Fatalf("runs = %q", b)
 	}
 }
 
-// A failing install (or a check still failing after it) fails the run as
-// host environment, before any step, without routing to fix steps.
 func TestHostSetupFailureIsEnvironment(t *testing.T) {
 	for _, c := range []struct{ check, run, want string }{
 		{"", "echo no network; exit 7", "run failed (exit 7): no network"},
@@ -83,7 +78,6 @@ func TestHostSetupFailureIsEnvironment(t *testing.T) {
 	}
 }
 
-// os/hosts scope the entry like health checks.
 func TestHostSetupSkipsOtherHosts(t *testing.T) {
 	e, _, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	other := "linux"

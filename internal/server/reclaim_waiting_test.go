@@ -15,10 +15,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// TestReclaimedApprovalAcceptsDecision: a run waiting at an approval gate
-// whose lease expired is requeued; the same worker's next heartbeat reclaims
-// it with its waiting state intact, so the dashboard shows the form again and
-// the decision reaches the worker's /control.
 func TestReclaimedApprovalAcceptsDecision(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "acme")
@@ -73,7 +69,6 @@ func TestReclaimedApprovalAcceptsDecision(t *testing.T) {
 	if d.ApprovalKey != "approve#1" || d.Run.Status != protocol.StatusRunning || d.Run.WaitingFor != "approval" || d.Run.Message != "Approve deploy?" {
 		t.Fatalf("after reclaim: key=%q run=%s %q %q", d.ApprovalKey, d.Run.Status, d.Run.WaitingFor, d.Run.Message)
 	}
-	// Do returns (false, nil) only on 204 No Content.
 	if gotBody, err := admin.Do(ctx, "POST", "/api/runs/"+run.ID+"/decision", protocol.Decision{Key: "approve#1", Approved: true}, nil); err != nil || gotBody {
 		t.Fatalf("decision: want 204, body=%v err=%v", gotBody, err)
 	}
@@ -86,11 +81,6 @@ func TestReclaimedApprovalAcceptsDecision(t *testing.T) {
 	}
 }
 
-// TestLeaseSkipsRunWorkerStillExecutes: when a heartbeat fails and the lease
-// of a run parked on a gate expires, the same worker may poll /lease before
-// its next heartbeat. The lease must not hand the run back (the worker keeps
-// its execution and the fresh lease would clear waiting_for, hiding the
-// questions form); the next heartbeat reclaims it with the gate intact.
 func TestLeaseSkipsRunWorkerStillExecutes(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "acme")
@@ -130,7 +120,6 @@ func TestLeaseSkipsRunWorkerStillExecutes(t *testing.T) {
 		}
 	}
 	beat()
-	// The renewal failed: the lease expired and the run went back to the queue.
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(cfg.DataDir, "drover.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +134,6 @@ func TestLeaseSkipsRunWorkerStillExecutes(t *testing.T) {
 	if _, ok := s.bundle("acme"); !ok {
 		t.Fatalf("acme not loaded: %v", s.projects["acme"].err)
 	}
-	// The same worker polls /lease before its next heartbeat gets through.
 	if l, err := s.store.LeaseYielding("w1", "", []string{"acme"}, leaseFor, stickyFor, nil, s.leaseYield("w1")); err != nil || l != nil {
 		t.Fatalf("worker still executing the run leased it again: %v %v", l, err)
 	}

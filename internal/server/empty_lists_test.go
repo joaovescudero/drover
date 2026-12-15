@@ -11,10 +11,6 @@ import (
 	"testing"
 )
 
-// TestEmptyListsAreArrays: on an empty control plane every list endpoint
-// answers with a JSON array `[]`, never `null` — clients (the Apple app)
-// decode them as arrays and fail on null. Checks the raw body, since decoding
-// null into a Go slice does not error.
 func TestEmptyListsAreArrays(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

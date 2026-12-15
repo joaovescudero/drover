@@ -36,9 +36,6 @@ func TestAttachmentCRUD(t *testing.T) {
 	}
 }
 
-// TestReclaimAndLostActive: a run requeued while its worker still executes it
-// (lease expired during sleep) goes back to that worker on heartbeat instead
-// of being leased and executed a second time; runs owned elsewhere are lost.
 func TestReclaimAndLostActive(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
 	if err != nil {
@@ -52,7 +49,7 @@ func TestReclaimAndLostActive(t *testing.T) {
 	if got, err := s.Lease("mac", "", []string{"acme"}, -time.Second, time.Hour, nil); err != nil || got == nil || got.ID != r.ID {
 		t.Fatalf("lease = %+v %v", got, err)
 	}
-	if n, _ := s.RequeueExpired(); n != 1 { // lease already expired
+	if n, _ := s.RequeueExpired(); n != 1 {
 		t.Fatalf("requeued %d", n)
 	}
 	if lost, _ := s.LostActive("mac", []string{r.ID}); len(lost) != 1 {
@@ -75,9 +72,6 @@ func TestReclaimAndLostActive(t *testing.T) {
 	}
 }
 
-// TestReclaimKeepsWaitingState: a run parked on a gate whose lease expired
-// keeps waiting_for and its prompt through requeue + reclaim by the same
-// worker (the engine reports a gate only once), while a fresh Lease resets it.
 func TestReclaimKeepsWaitingState(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
 	if err != nil {
@@ -109,7 +103,6 @@ func TestReclaimKeepsWaitingState(t *testing.T) {
 		}
 	}
 
-	// Waiting run: requeue + reclaim keeps waiting_for and the prompt.
 	r := waitingRun("approval", "Approve deploy?")
 	if got, _ := s.GetRun(r.ID); got.Status != "queued" || got.WaitingFor != "approval" || got.WorkerID != "mac" || got.Message != "Approve deploy?" {
 		t.Fatalf("after requeue: %s %q %s %q", got.Status, got.WaitingFor, got.WorkerID, got.Message)
@@ -122,7 +115,6 @@ func TestReclaimKeepsWaitingState(t *testing.T) {
 	}
 	finish(r.ID)
 
-	// Non-waiting run: messages unchanged from before.
 	r = waitingRun("", "working")
 	if got, _ := s.GetRun(r.ID); got.Message != "worker lease expired; requeued" {
 		t.Fatalf("requeue message = %q", got.Message)
@@ -135,10 +127,8 @@ func TestReclaimKeepsWaitingState(t *testing.T) {
 	}
 	finish(r.ID)
 
-	// A requeued waiting run leased fresh (same or another worker) starts clean.
 	for _, w := range []string{"mac", "other"} {
 		r = waitingRun("approval", "Approve deploy?")
-		// "other" may take it only once mac is no longer sticky (stickyFor=0).
 		got, err := s.Lease(w, "", []string{"acme"}, time.Minute, 0, nil)
 		if err != nil || got == nil || got.ID != r.ID {
 			t.Fatalf("%s lease = %+v %v", w, got, err)
@@ -150,8 +140,6 @@ func TestReclaimKeepsWaitingState(t *testing.T) {
 	}
 }
 
-// TestReclaimedWaitingRunSkipsConcurrency: a reclaimed run parked on a gate
-// holds no agent, so it must not block other runs of the project.
 func TestReclaimedWaitingRunSkipsConcurrency(t *testing.T) {
 	for _, waiting := range []string{"checks", "approval"} {
 		t.Run(waiting, func(t *testing.T) {
@@ -188,8 +176,6 @@ func TestReclaimedWaitingRunSkipsConcurrency(t *testing.T) {
 	}
 }
 
-// TestUpdateRunRejectsInvalidStatus: UpdateRun refuses any status other than
-// running or a terminal one and leaves the row untouched.
 func TestUpdateRunRejectsInvalidStatus(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
 	if err != nil {
@@ -219,9 +205,6 @@ func TestUpdateRunRejectsInvalidStatus(t *testing.T) {
 	}
 }
 
-// TestRetryRun: a retry clears the cancel flag and every stored decision and
-// requeues the run from the given step in one transaction; when the requeue
-// fails (missing run, another active run for the task) nothing is deleted.
 func TestRetryRun(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
 	if err != nil {
@@ -245,8 +228,6 @@ func TestRetryRun(t *testing.T) {
 	}
 	seed(r.ID)
 
-	// Another active run for the same task: the update hits the unique index
-	// and the whole retry rolls back.
 	other, err := s.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
 	if err != nil || other == nil {
 		t.Fatalf("create other: %v", err)
@@ -275,7 +256,6 @@ func TestRetryRun(t *testing.T) {
 	if _, err := s.RetryRun("run_missing", "@start"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing run err = %v", err)
 	}
-	// Decisions of other runs are untouched by a failed retry.
 	seed(other.ID)
 	s.RetryRun("run_missing", "@start")
 	if c, _ := s.Control(other.ID); len(c.Decisions) != 2 {
@@ -283,8 +263,6 @@ func TestRetryRun(t *testing.T) {
 	}
 }
 
-// TestDecideOnce: a decision is stored once per (run, key) and never
-// overwritten by a later one.
 func TestDecideOnce(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
 	if err != nil {
@@ -334,7 +312,6 @@ func TestCreateRunIfUnseen(t *testing.T) {
 		return count(`SELECT COUNT(*) FROM runs WHERE project='p' AND task_key=?`, key)
 	}
 
-	// a non-UNIQUE failure on the run insert leaves neither a seen row nor a run
 	if _, err := s.db.Exec(`CREATE TRIGGER fail_runs BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +326,6 @@ func TestCreateRunIfUnseen(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// retry creates the run
 	run, first, err = s.CreateRunIfUnseen("p", "K1", "t", "u", "", protocol.StatusPending, []byte(`{}`))
 	if err != nil || run == nil || !first || run.TaskKey != "K1" {
 		t.Fatalf("retry: run=%+v first=%v err=%v", run, first, err)
@@ -358,7 +334,6 @@ func TestCreateRunIfUnseen(t *testing.T) {
 		t.Fatalf("retry left seen=%d runs=%d", seen("K1"), runs("K1"))
 	}
 
-	// already seen: nothing happens
 	run, first, err = s.CreateRunIfUnseen("p", "K1", "t", "u", "", protocol.StatusPending, []byte(`{}`))
 	if err != nil || run != nil || first {
 		t.Fatalf("already seen: run=%v first=%v err=%v", run, first, err)
@@ -367,7 +342,6 @@ func TestCreateRunIfUnseen(t *testing.T) {
 		t.Fatalf("already seen created a run: %d", runs("K1"))
 	}
 
-	// an active run without a seen row: no new run, no error, key marked seen
 	if r, err := s.CreateRun("p", "K2", "t", "u", "", protocol.StatusPending, []byte(`{}`)); err != nil || r == nil {
 		t.Fatalf("CreateRun: %v %v", r, err)
 	}
@@ -390,7 +364,6 @@ func TestIngestRunFailedRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only a done ingest without a run can become run_failed.
 	if err := s.MarkIngestRunFailed(in.ID, `{"key":"K-1"}`, "boom"); !errors.Is(err, ErrNotRetryable) {
 		t.Fatalf("mark pending: %v", err)
 	}
@@ -409,7 +382,6 @@ func TestIngestRunFailedRetry(t *testing.T) {
 	if got, _ := s.GetIngest(in.ID); got.Status != "run_failed" || got.Error != "boom" || got.TaskKey != "K-1" || got.RunID != "" {
 		t.Fatalf("ingest = %+v", got)
 	}
-	// RetryIngest (failed only) leaves it alone and says nothing was requeued.
 	if err := s.RetryIngest(in.ID); !errors.Is(err, ErrNotRetryable) {
 		t.Fatalf("retry run_failed: %v", err)
 	}
@@ -428,10 +400,6 @@ func TestIngestRunFailedRetry(t *testing.T) {
 	}
 }
 
-// TestRenewIngests: the heartbeat keeps a live worker's processing ingests
-// fresh so ClaimIngests from another worker skips them; ingests of other
-// workers, finished ones and an empty list are left alone. A worker that
-// stops renewing still loses its items after the stale window.
 func TestRenewIngests(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
 	if err != nil {
@@ -461,7 +429,6 @@ func TestRenewIngests(t *testing.T) {
 	if err := s.RenewIngests("w1", nil); err != nil {
 		t.Fatal(err)
 	}
-	// w1 renews a (its own), c (w2's) and d (done): only a is refreshed.
 	if err := s.RenewIngests("w1", []string{a.ID, c.ID, d.ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +441,6 @@ func TestRenewIngests(t *testing.T) {
 			t.Errorf("ingest %s fresh = %v, want %v", got.Title, fresh, x.fresh)
 		}
 	}
-	// Another worker takes the stale b and c but not the renewed a.
 	got, err := s.ClaimIngests("w3", []string{"p"})
 	if err != nil {
 		t.Fatal(err)
@@ -492,8 +458,6 @@ func TestRenewIngests(t *testing.T) {
 	}
 }
 
-// TestSetRepoOnlyPendingQueued: the repo changes only while the run has not
-// started; other statuses are a conflict and leave the repo alone.
 func TestSetRepoOnlyPendingQueued(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
 	if err != nil {
@@ -530,8 +494,6 @@ func TestSetRepoOnlyPendingQueued(t *testing.T) {
 	}
 }
 
-// TestRetryIngest: only failed ingests are requeued; unknown ids and other
-// statuses report why nothing changed and leave the row untouched.
 func TestRetryIngest(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
 	if err != nil {
@@ -625,7 +587,6 @@ func TestInboxIngestTitleAuto(t *testing.T) {
 	if got, _ := s.GetIngest(auto.ID); got.Title != "Generated" || !got.TitleAuto || got.Status != "done" {
 		t.Fatalf("after set = %+v", got)
 	}
-	// Usage of an ingest: no run, no cycle; a resend is ignored.
 	calls := []protocol.UsageRecord{{ID: "u1", Step: "ingest_title", Provider: "claude-code", Model: "haiku", CostUSD: 0.01, Measured: true, At: time.Now()}}
 	for range 2 {
 		if err := s.AddIngestCalls("p", "w1", calls); err != nil {

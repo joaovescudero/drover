@@ -40,17 +40,14 @@ func TestQuotaSettingsOverride(t *testing.T) {
 	if got := b.Project.QuotaCaps(); got != (quota.Caps{Max5hPct: 90, Max7dPct: 50, BudgetUSDPerDay: 20}) {
 		t.Fatalf("caps = %+v", got)
 	}
-	// 0 in the override clears the cap of the yaml
 	files[SettingsFile] = `{"ai":{"quota":{"max_5h_pct":0}}}`
 	if b, _ = BundleFromFiles(files); b.Project.QuotaCaps() != (quota.Caps{Max7dPct: 70}) {
 		t.Fatalf("caps = %+v", b.Project.QuotaCaps())
 	}
-	// an invalid override fails like the yaml
 	files[SettingsFile] = `{"ai":{"quota":{"max_5h_pct":120}}}`
 	if _, err := BundleFromFiles(files); err == nil || !strings.Contains(err.Error(), "ai.quota.max_5h_pct") {
 		t.Fatalf("err = %v", err)
 	}
-	// an empty block is dropped
 	zero := 0.0
 	s := ProjectSettings{AI: &AISettings{Quota: &QuotaSettings{}}}
 	s.Normalize()

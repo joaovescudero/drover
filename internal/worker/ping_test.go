@@ -13,7 +13,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// pingRunnerFake answers the ping prompt; release blocks it until closed.
 type pingRunnerFake struct {
 	calls   atomic.Int32
 	release chan struct{}
@@ -67,9 +66,9 @@ func TestSyncUsagePingsIgnoresProbeLimitAndRunsOneAtATime(t *testing.T) {
 	f := &pingRunnerFake{release: make(chan struct{}), res: &agent.Result{Output: "OK",
 		Usage: &model.Usage{Status: "allowed", At: time.Now(), FiveHourResetsAt: reset}}}
 	w := pingWorker(t, f)
-	w.probes["alpha"] = time.Now() // a recent probe does not hold back a ping
+	w.probes["alpha"] = time.Now()
 	w.syncUsagePings(t.Context(), []string{"alpha"})
-	w.syncUsagePings(t.Context(), []string{"alpha"}) // still running: ignored
+	w.syncUsagePings(t.Context(), []string{"alpha"})
 	for f.calls.Load() == 0 {
 		time.Sleep(time.Millisecond)
 	}
@@ -84,7 +83,6 @@ func TestSyncUsagePingsIgnoresProbeLimitAndRunsOneAtATime(t *testing.T) {
 	if f.req.Prompt != "Reply with OK." || f.req.Model != "haiku" || f.req.Timeout != 2*time.Minute || f.req.Dir != "/tmp/x" {
 		t.Fatalf("request = %+v", f.req)
 	}
-	// the quota reading is kept for the heartbeat
 	if u := w.usageSnapshot()["alpha"]; u == nil || !u.FiveHourResetsAt.Equal(reset) {
 		t.Fatalf("usage = %+v", u)
 	}
@@ -92,12 +90,10 @@ func TestSyncUsagePingsIgnoresProbeLimitAndRunsOneAtATime(t *testing.T) {
 	if got["alpha"].Result != protocol.PingOK || len(w.takePingResults()) != 0 {
 		t.Fatalf("take = %+v", got)
 	}
-	// a heartbeat that failed puts them back
 	w.restorePingResults(got)
 	if len(w.takePingResults()) != 1 {
 		t.Fatal("not restored")
 	}
-	// done: a new ping runs again right away
 	w.syncUsagePings(t.Context(), []string{"alpha"})
 	waitPing(t, w, "alpha")
 	if n := f.calls.Load(); n != 2 {
@@ -119,7 +115,6 @@ func TestSyncUsagePingsFailures(t *testing.T) {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}
-	// unknown project
 	w := pingWorker(t, &pingRunnerFake{})
 	w.syncUsagePings(t.Context(), []string{"nope"})
 	if r := waitPing(t, w, "nope"); r.Result != protocol.PingFailed {

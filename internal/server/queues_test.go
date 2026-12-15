@@ -15,8 +15,6 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// newQueueEnv: project gh (GitHub Issues, intake on, hold label needs-info)
-// served by worker w1.
 func newQueueEnv(t *testing.T) *closeEnv {
 	t.Helper()
 	root := t.TempDir()
@@ -46,7 +44,6 @@ queues: {hold_labels: [needs-info]}
 
 func TestQueueAPI(t *testing.T) {
 	e := newQueueEnv(t)
-	// The worker heartbeats so it owns the tracker (intake + queue reads).
 	if code, out := e.do("w1", "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{Projects: []string{"gh"}}); code != 200 {
 		t.Fatalf("heartbeat %d %s", code, out)
 	}
@@ -55,7 +52,6 @@ func TestQueueAPI(t *testing.T) {
 	if json.Unmarshal([]byte(out), &q); code != 200 || q.State != "proposed" {
 		t.Fatalf("adopt %d %s", code, out)
 	}
-	// The next heartbeat tells the tracker owner to read the parent.
 	var hb protocol.HeartbeatResponse
 	_, out = e.do("w1", "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{Projects: []string{"gh"}})
 	json.Unmarshal([]byte(out), &hb)
@@ -74,7 +70,6 @@ func TestQueueAPI(t *testing.T) {
 	if code, out := e.do("w1", "POST", "/api/worker/queues/"+q.ID+"/snapshot", snap); code != 204 {
 		t.Fatalf("snapshot %d %s", code, out)
 	}
-	// Intake leaves queue tasks alone: 101 is not started by intake.
 	e.do("w1", "POST", "/api/worker/intake", protocol.IntakeRequest{Project: "gh", Tasks: []model.Task{{Key: "101"}, {Key: "200"}}})
 	runs, _ := e.s.store.ListRuns("gh", "", 0)
 	if len(runs) != 1 || runs[0].TaskKey != "200" {
@@ -92,7 +87,6 @@ func TestQueueAPI(t *testing.T) {
 	if states["101"] != "running" || states["102"] != "waiting" || states["103"] != "held" {
 		t.Fatalf("items = %v", states)
 	}
-	// The item run carries its queue reference.
 	_, out = e.do("admin", "GET", "/api/runs?project=gh", nil)
 	var listed []protocol.Run
 	json.Unmarshal([]byte(out), &listed)
@@ -122,7 +116,6 @@ func TestQueueAPI(t *testing.T) {
 
 func TestQueuePropose(t *testing.T) {
 	e := newQueueEnv(t)
-	// running creates a run for key and leases it to w1.
 	running := func(key string) string {
 		t.Helper()
 		id := e.run("gh", key, protocol.StatusQueued, "")
@@ -148,7 +141,6 @@ func TestQueuePropose(t *testing.T) {
 		return len(qs)
 	}
 
-	// Happy path: a running run leased by the caller proposes a queue.
 	id := running("200")
 	code, out := e.do("w1", "POST", path(id), snapFor("200"))
 	var resp struct{ ID string }
@@ -174,7 +166,6 @@ func TestQueuePropose(t *testing.T) {
 		t.Fatalf("no proposed event: %+v", evs)
 	}
 
-	// Idempotent: a second POST returns the same open queue.
 	code, out = e.do("w1", "POST", path(id), snapFor("200"))
 	var again struct{ ID string }
 	if json.Unmarshal([]byte(out), &again); code != 200 || again.ID != resp.ID {
@@ -184,16 +175,13 @@ func TestQueuePropose(t *testing.T) {
 		t.Fatalf("queues after repeat = %d", n)
 	}
 
-	// A run held by another worker: 403.
 	if code, out := e.do("w2", "POST", path(id), snapFor("200")); code != 403 {
 		t.Fatalf("other worker: %d %s", code, out)
 	}
-	// Unknown run: 404.
 	if code, out := e.do("w1", "POST", path("nope"), snapFor("200")); code != 404 {
 		t.Fatalf("unknown run: %d %s", code, out)
 	}
 
-	// Runs leased by w1 that are no longer running: 409 and no queue.
 	for i, st := range []string{protocol.StatusCancelled, protocol.StatusFailed, protocol.StatusSucceeded, protocol.StatusQueued, protocol.StatusPending} {
 		key := fmt.Sprintf("3%02d", i)
 		rid := running(key)
@@ -209,13 +197,11 @@ func TestQueuePropose(t *testing.T) {
 		if n := openQueues(); n != 1 {
 			t.Fatalf("%s run opened a queue: %d", st, n)
 		}
-		// Leave no queued/pending run behind for the next Lease.
 		if st == protocol.StatusQueued || st == protocol.StatusPending {
 			e.s.store.SetStatus(rid, store.AnyStatus, protocol.StatusCancelled, "", "")
 		}
 	}
 
-	// A running run with a pending cancel: 409 and no queue.
 	rid := running("400")
 	if err := e.s.store.Cancel(rid); err != nil {
 		t.Fatal(err)
@@ -227,7 +213,6 @@ func TestQueuePropose(t *testing.T) {
 		t.Fatalf("cancelled run opened a queue: %d", n)
 	}
 
-	// A store failure is a 500, not a lease refusal.
 	e.s.store.Close()
 	if code, out := e.do("w1", "POST", path(id), snapFor("200")); code != 500 {
 		t.Fatalf("closed store: %d %s", code, out)

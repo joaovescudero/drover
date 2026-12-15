@@ -10,8 +10,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// ErrorReport is one deduplicated drover failure (server.yaml
-// error_reports), keyed by the fingerprint of its normalized message.
 type ErrorReport struct {
 	Fingerprint string
 	Kind        string
@@ -26,7 +24,6 @@ type ErrorReport struct {
 	TaskURL     string
 }
 
-// Link is the best reference to the report: the tracker task, else the ingest.
 func (r *ErrorReport) Link() string {
 	if r.TaskURL != "" {
 		return r.TaskURL
@@ -37,26 +34,23 @@ func (r *ErrorReport) Link() string {
 	return "ingest " + r.IngestID
 }
 
-// ErrorOccurrence is one observed failure to record.
 type ErrorOccurrence struct {
 	Fingerprint string
 	Kind        string // run | ingest | process
-	Project     string // affected project (may be empty for server-wide errors)
+	Project     string
 	RunID       string
-	Count       int // occurrences this record stands for (>=1)
+	Count       int
 	At          time.Time
-	// New report (used only when a new ingest must be created).
-	Target   string // destination project
-	Title    string
-	Briefing string
-	Labels   []string
+	Target      string
+	Title       string
+	Briefing    string
+	Labels      []string
 }
 
-// Outcomes of RecordError.
 const (
-	ErrorDeduped  = "deduped"  // known fingerprint within the window: counted only
-	ErrorReported = "reported" // new ingest created
-	ErrorLimited  = "limited"  // daily limit reached: nothing recorded
+	ErrorDeduped  = "deduped"
+	ErrorReported = "reported"
+	ErrorLimited  = "limited"
 )
 
 const errorReportCols = `fingerprint, kind, first_seen, last_seen, reported_at, count, last_run_id, projects, ingest_id, task_key, task_url`
@@ -91,11 +85,6 @@ func addProject(list []string, p string) []string {
 	return list
 }
 
-// RecordError deduplicates an occurrence and, when it is new (or its last
-// report is older than window) and fewer than maxPerDay reports were created
-// in the last 24h, creates the error_report ingest. The check, the upsert and
-// the ingest creation happen in one transaction so concurrent occurrences of
-// the same failure never produce two reports.
 func (s *Store) RecordError(o ErrorOccurrence, window time.Duration, maxPerDay int) (string, *ErrorReport, error) {
 	if o.Count <= 0 {
 		o.Count = 1
@@ -140,7 +129,7 @@ func (s *Store) RecordError(o ErrorOccurrence, window time.Duration, maxPerDay i
 	}
 	rep := &ErrorReport{Fingerprint: o.Fingerprint, Kind: o.Kind, FirstSeen: o.At.UTC(), LastSeen: o.At.UTC(), ReportedAt: now.UTC(),
 		Count: o.Count, LastRunID: o.RunID, Projects: addProject(nil, o.Project), IngestID: ingestID}
-	if cur != nil { // seen before, but its report is older than the window
+	if cur != nil {
 		rep.FirstSeen = cur.FirstSeen
 		rep.Count += cur.Count
 		for _, p := range cur.Projects {
@@ -156,9 +145,6 @@ func (s *Store) RecordError(o ErrorOccurrence, window time.Duration, maxPerDay i
 	return ErrorReported, rep, tx.Commit()
 }
 
-// BumpErrorReportFor counts a new failure against the report that created
-// the given error_report task (anti-loop: such failures never open a new
-// report). Returns ErrNotFound when no report matches.
 func (s *Store) BumpErrorReportFor(project, taskKey, runID string) (*ErrorReport, error) {
 	var ingestID string
 	err := s.db.QueryRow(`SELECT id FROM ingests WHERE source=? AND (run_id=? OR (project=? AND task_key=? AND task_key<>''))
@@ -180,30 +166,25 @@ func (s *Store) BumpErrorReportFor(project, taskKey, runID string) (*ErrorReport
 	return r, err
 }
 
-// SetErrorReportTask records the tracker task created for a report's ingest.
 func (s *Store) SetErrorReportTask(ingestID, taskKey, taskURL string) error {
 	_, err := s.db.Exec(`UPDATE error_reports SET task_key=?, task_url=? WHERE ingest_id=?`, taskKey, taskURL, ingestID)
 	return err
 }
 
-// ErrorReportByIngest returns the report that created an ingest.
 func (s *Store) ErrorReportByIngest(ingestID string) (*ErrorReport, error) {
 	return scanErrorReport(s.db.QueryRow(`SELECT `+errorReportCols+` FROM error_reports WHERE ingest_id=?`, ingestID))
 }
 
-// GetErrorReport returns a report by fingerprint.
 func (s *Store) GetErrorReport(fingerprint string) (*ErrorReport, error) {
 	return scanErrorReport(s.db.QueryRow(`SELECT `+errorReportCols+` FROM error_reports WHERE fingerprint=?`, fingerprint))
 }
 
-// CountNewReportsSince counts reports created (ingest opened) after t.
 func (s *Store) CountNewReportsSince(t time.Time) (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM error_reports WHERE reported_at > ?`, t.UnixMilli()).Scan(&n)
 	return n, err
 }
 
-// ProblemEvents returns the last n error/warn events of a run, oldest first.
 func (s *Store) ProblemEvents(runID string, n int) ([]protocol.Event, error) {
 	rows, err := s.db.Query(`SELECT id, run_id, ts, step, kind, message FROM events WHERE run_id=? AND kind IN ('error','warn')
 		ORDER BY id DESC LIMIT ?`, runID, n)
