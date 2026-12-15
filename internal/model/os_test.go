@@ -20,10 +20,10 @@ func TestRequiredOS(t *testing.T) {
 		{[]string{"  os:Linux "}, "linux", ""},
 		{[]string{"os:macos", "OS:Darwin"}, "darwin", ""},
 		{[]string{"os:linux", "os:linux"}, "linux", ""},
-		{[]string{"os:windows"}, "", "label os:windows não suportada (use os:macos ou os:linux)"},
-		{[]string{"os:foo"}, "", "label os:foo não suportada"},
-		{[]string{"os:"}, "", "label os: não suportada"},
-		{[]string{"os:macos", "os:linux"}, "", "labels os: conflitantes (os:macos, os:linux)"},
+		{[]string{"os:windows"}, "", "label os:windows not supported (use os:macos or os:linux)"},
+		{[]string{"os:foo"}, "", "label os:foo not supported"},
+		{[]string{"os:"}, "", "label os: not supported"},
+		{[]string{"os:macos", "os:linux"}, "", "conflicting os: labels (os:macos, os:linux)"},
 	} {
 		got, err := RequiredOS(c.labels)
 		if c.err != "" {

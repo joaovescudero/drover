@@ -204,7 +204,7 @@ func TestIngestRunFailedAutopilot(t *testing.T) {
 func TestIngestRunFailedErrorReport(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	_, rep, err := e.s.store.RecordError(store.ErrorOccurrence{Fingerprint: "fprf", Kind: "run", Project: "acme",
-		Target: "acme", Title: "Erro: rf", Briefing: "b"}, time.Hour, 10)
+		Target: "acme", Title: "Error: rf", Briefing: "b"}, time.Hour, 10)
 	if err != nil || rep == nil {
 		t.Fatalf("record error: %+v %v", rep, err)
 	}

@@ -79,7 +79,7 @@ func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft, labe
 	if work == "" {
 		tmp, err := os.MkdirTemp("", "drover-gh-")
 		if err != nil {
-			d.Warnf("gh: %v; imagens não anexadas na issue", err)
+			d.Warnf("gh: %v; images not attached to the issue", err)
 			return model.Task{}, false
 		}
 		defer os.RemoveAll(tmp)
@@ -87,7 +87,7 @@ func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft, labe
 	}
 	dir, err := os.MkdirTemp(work, "gh-")
 	if err != nil {
-		d.Warnf("gh: %v; imagens não anexadas na issue", err)
+		d.Warnf("gh: %v; images not attached to the issue", err)
 		return model.Task{}, false
 	}
 	defer os.RemoveAll(dir)
@@ -109,7 +109,7 @@ func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft, labe
 	}
 	bin, ok := ghWithAttach(ctx, env, dir)
 	if !ok {
-		d.Warnf("gh indisponível; imagens não anexadas na issue")
+		d.Warnf("gh unavailable; images not attached to the issue")
 		return model.Task{}, false
 	}
 	paths := map[string]string{}
@@ -131,7 +131,7 @@ func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft, labe
 	body := attachments.RewriteLinks(d.Description, paths)
 	bodyFile := filepath.Join(dir, "body.md")
 	if err := os.WriteFile(bodyFile, []byte(body), 0o600); err != nil {
-		d.Warnf("gh: %v; imagens não anexadas na issue", err)
+		d.Warnf("gh: %v; images not attached to the issue", err)
 		return model.Task{}, false
 	}
 	args := []string{"issue", "create", "--repo", repo, "--title", d.Title, "--body-file", bodyFile}

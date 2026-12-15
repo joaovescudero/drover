@@ -92,7 +92,7 @@ func TestLeaseQuotaGate(t *testing.T) {
 		if p.ID == "a" {
 			q := p.Quota
 			if q == nil || !q.Blocked || q.Window != quota.SevenDay || q.Subscription != "shared" || q.SevenDay.Max != 70 ||
-				q.SevenDay.Pct != 72 || !q.SevenDay.Blocked || q.FiveHour.Blocked || !strings.Contains(q.Detail, "cota de 7 dias configurada (70%) atingida: 72% usado") {
+				q.SevenDay.Pct != 72 || !q.SevenDay.Blocked || q.FiveHour.Blocked || !strings.Contains(q.Detail, "configured 7-day quota (70%) reached: 72% used") {
 				t.Fatalf("quota = %+v", q)
 			}
 		}
@@ -192,7 +192,7 @@ func TestAutopilotRespectsQuotaCaps(t *testing.T) {
 	// the subscription's spend (not the project's own cost) trips the ai.quota budget
 	over := quota.Spend{At: now.Add(-time.Hour), USD: 12}
 	if q := withCaps(config.AutopilotLimits{MaxUsagePct: 95}, eval(quota.Caps{BudgetUSDPerDay: 10}, nil, over), nil, 0, now); q.ok || q.reason != protocol.ReasonQuota ||
-		!strings.Contains(q.detail, "US$ 10.00") || q.resetsAt.IsZero() {
+		!strings.Contains(q.detail, "$10.00") || q.resetsAt.IsZero() {
 		t.Fatalf("q = %+v", q)
 	}
 	// ... and counts as a known quota, but a login reporting % ignores it

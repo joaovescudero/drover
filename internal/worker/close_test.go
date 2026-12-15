@@ -120,7 +120,7 @@ func TestCloserAllAllowed(t *testing.T) {
 		t.Fatalf("comments = %v", cc.tr.comments)
 	}
 	body := cc.tr.comments[0]
-	for _, want := range []string{"Run r1 do drover falhou em fix_ci e foi fechada pelo operador.", "Motivo: obsolete", "Erro: CI red: token *** leaked", "PR: https://github.com/o/r/pull/12"} {
+	for _, want := range []string{"drover run r1 failed at fix_ci and was closed by the operator.", "Reason: obsolete", "Error: CI red: token *** leaked", "PR: https://github.com/o/r/pull/12"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("comment misses %q:\n%s", want, body)
 		}

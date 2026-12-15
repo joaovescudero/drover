@@ -262,7 +262,7 @@ func TestProjectsSourceGit(t *testing.T) {
 		t.Fatalf("source projects: %+v", ps)
 	}
 	// conflict: the local alpha wins, the conflict is visible
-	if ps["alpha"].Source != "local" || !strings.Contains(ps["alpha"].Conflict, "usando o local") {
+	if ps["alpha"].Source != "local" || !strings.Contains(ps["alpha"].Conflict, "using the local one") {
 		t.Fatalf("alpha: source=%s conflict=%q", ps["alpha"].Source, ps["alpha"].Conflict)
 	}
 	st := e.s.sourceStatus()
@@ -596,7 +596,7 @@ func TestProjectsSourceArchive(t *testing.T) {
 	}
 	// a corrupted file keeps the previous version
 	host.set([]byte("\x1f\x8bnot really gzip"), `"v3"`)
-	if err := e.s.syncSource(t.Context(), false); err == nil || !strings.Contains(err.Error(), "arquivo inválido") {
+	if err := e.s.syncSource(t.Context(), false); err == nil || !strings.Contains(err.Error(), "invalid archive") {
 		t.Fatalf("corrupted: %v", err)
 	}
 	if st := e.s.sourceStatus(); st.Version != "v2" || st.LastError == "" {
@@ -610,7 +610,7 @@ func TestProjectsSourceArchive(t *testing.T) {
 	host.status = 401
 	host.mu.Unlock()
 	err = e.s.syncSource(t.Context(), false)
-	if err == nil || !strings.Contains(err.Error(), "autenticação recusada") || strings.Contains(err.Error(), tok) || strings.Contains(err.Error(), "QUERYSECRET") {
+	if err == nil || !strings.Contains(err.Error(), "authentication refused") || strings.Contains(err.Error(), tok) || strings.Contains(err.Error(), "QUERYSECRET") {
 		t.Fatalf("401: %v", err)
 	}
 	if strings.Contains(e.logs.String(), tok) || strings.Contains(e.logs.String(), "QUERYSECRET") {
@@ -699,7 +699,7 @@ func TestExtractArchiveSafety(t *testing.T) {
 	if err := try(makeTarGz(t, []tarEntry{{name: "../evil", body: "x"}})); err == nil || !strings.Contains(err.Error(), "..") {
 		t.Errorf("tar slip: %v", err)
 	}
-	if err := try(makeTarGz(t, []tarEntry{{name: "/etc/evil", body: "x"}})); err == nil || !strings.Contains(err.Error(), "absoluto") {
+	if err := try(makeTarGz(t, []tarEntry{{name: "/etc/evil", body: "x"}})); err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Errorf("tar absolute: %v", err)
 	}
 	if err := try(makeZip(t, map[string]string{"a/../../evil": "x"})); err == nil {
@@ -727,14 +727,14 @@ func TestExtractArchiveSafety(t *testing.T) {
 	oldE, oldX := archiveMaxEntries, archiveMaxExtract
 	defer func() { archiveMaxEntries, archiveMaxExtract = oldE, oldX }()
 	archiveMaxEntries = 3
-	if err := try(makeTarGz(t, []tarEntry{{name: "a", body: "1"}, {name: "b", body: "1"}, {name: "c", body: "1"}, {name: "d", body: "1"}})); err == nil || !strings.Contains(err.Error(), "entradas") {
+	if err := try(makeTarGz(t, []tarEntry{{name: "a", body: "1"}, {name: "b", body: "1"}, {name: "c", body: "1"}, {name: "d", body: "1"}})); err == nil || !strings.Contains(err.Error(), "entries") {
 		t.Errorf("entries limit: %v", err)
 	}
 	archiveMaxEntries, archiveMaxExtract = oldE, 10
-	if err := try(makeZip(t, map[string]string{"big": strings.Repeat("x", 11)})); err == nil || !strings.Contains(err.Error(), "limite") {
+	if err := try(makeZip(t, map[string]string{"big": strings.Repeat("x", 11)})); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Errorf("size limit: %v", err)
 	}
-	if err := try([]byte("plain text")); err == nil || !strings.Contains(err.Error(), "formato") {
+	if err := try([]byte("plain text")); err == nil || !strings.Contains(err.Error(), "unrecognized format") {
 		t.Errorf("unknown format: %v", err)
 	}
 }
@@ -752,7 +752,7 @@ func TestProjectsSourceDownloadLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st := e.s.sourceStatus(); !strings.Contains(st.LastError, "limite") {
+	if st := e.s.sourceStatus(); !strings.Contains(st.LastError, "limit") {
 		t.Fatalf("status: %+v", st)
 	}
 }

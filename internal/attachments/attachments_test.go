@@ -22,9 +22,9 @@ func TestIDs(t *testing.T) {
 }
 
 func TestRewriteLinks(t *testing.T) {
-	in := "x ![imagem-1.png](attachment:att_1) y ![z](attachment:att_2)"
+	in := "x ![image-1.png](attachment:att_1) y ![z](attachment:att_2)"
 	got := RewriteLinks(in, map[string]string{"att_1": "/tmp/a/att_1.png"})
-	want := "x ![imagem-1.png](/tmp/a/att_1.png)<!-- drover:attachment:att_1 --> y ![z](attachment:att_2)"
+	want := "x ![image-1.png](/tmp/a/att_1.png)<!-- drover:attachment:att_1 --> y ![z](attachment:att_2)"
 	if got != want {
 		t.Fatalf("got %q", got)
 	}
@@ -40,7 +40,7 @@ func (f *fakeFetcher) Fetch(_ context.Context, id string) (string, string, []byt
 	if id == "att_bad" {
 		return "", "", nil, errors.New("boom")
 	}
-	return "imagem-1.png", "image/png", []byte("PNG" + id), nil
+	return "image-1.png", "image/png", []byte("PNG" + id), nil
 }
 
 func TestMaterialize(t *testing.T) {
@@ -50,7 +50,7 @@ func TestMaterialize(t *testing.T) {
 	if len(files) != 1 || len(errs) != 1 || errs["att_bad"] == nil {
 		t.Fatalf("files=%v errs=%v", files, errs)
 	}
-	if files[0].Path != filepath.Join(dir, "att_ok.png") || files[0].Name != "imagem-1.png" {
+	if files[0].Path != filepath.Join(dir, "att_ok.png") || files[0].Name != "image-1.png" {
 		t.Fatalf("file = %+v", files[0])
 	}
 	st, err := os.Stat(files[0].Path)

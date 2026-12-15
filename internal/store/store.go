@@ -649,7 +649,7 @@ func (s *Store) RequeueForOS(id, workerID, goos string, requeue bool) error {
 	if requeue {
 		q = `UPDATE runs SET requires_os=?, status='queued', worker_id='', waiting_for='', lease_until=0, message=?, updated_at=?
 			WHERE id=? AND worker_id=? AND status='running'`
-		args = []any{goos, "requer worker " + model.OSName(goos), now, id, workerID}
+		args = []any{goos, "requires " + model.OSName(goos) + " worker", now, id, workerID}
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -671,7 +671,7 @@ func (s *Store) RequeueForOS(id, workerID, goos string, requeue bool) error {
 		return ErrNotLeased
 	}
 	if requeue {
-		msg := fmt.Sprintf("requer worker %s; devolvida à fila por %s", model.OSName(goos), workerID)
+		msg := fmt.Sprintf("requires %s worker; returned to the queue by %s", model.OSName(goos), workerID)
 		if _, err := tx.Exec(`INSERT INTO events (run_id, ts, step, kind, message) VALUES (?,?,?,?,?)`, id, now, "", "info", msg); err != nil {
 			return err
 		}

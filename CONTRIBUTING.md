@@ -23,14 +23,14 @@ go run ./cmd/drover validate examples/projects
 ```
 
 To run a local control plane and worker against your own projects, see
-`scripts/local.sh` and the "Setup" section of the README.
+`scripts/local.sh`, the Quickstart in the README and [docs/setup.md](docs/setup.md).
 
 ## Pull requests
 
 - Keep each PR focused on one change, and explain why it is needed.
 - Add or update tests for behavior changes.
 - Run `gofmt`, `go vet` and `go test ./...` before pushing; CI runs the same.
-- Update the README when you change config keys, CLI commands or workflow
+- Update the README or `docs/` when you change config keys, CLI commands or workflow
   behavior.
 - Never commit secrets, tokens or real project configs. Use the fictional
   examples (Acme, Globex, Initech) in tests and docs.

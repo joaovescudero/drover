@@ -311,14 +311,14 @@ func (e *Engine) resolveAttachments(ctx context.Context, stepID, prompt string) 
 	}
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(prompt, "\n"))
-	b.WriteString("\n\n## Imagens anexadas\nAs referências `attachment:<id>` no texto são imagens; abra-as com a ferramenta Read:\n")
+	b.WriteString("\n\n## Attached images\nThe `attachment:<id>` references in the text are images; open them with the Read tool:\n")
 	for _, id := range ids {
 		if p, ok := paths[id]; ok {
 			fmt.Fprintf(&b, "- attachment:%s → %s\n", id, p)
 			continue
 		}
 		e.Reporter.Event(stepID, "warn", fmt.Sprintf("could not download attachment %s: %v", id, errs[id]))
-		fmt.Fprintf(&b, "- attachment:%s → (indisponível)\n", id)
+		fmt.Fprintf(&b, "- attachment:%s → (unavailable)\n", id)
 	}
 	if len(files) == 0 {
 		return b.String(), nil
@@ -411,8 +411,8 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 			"turns": res.Turns, "duration": res.Duration}
 	}
 	if errors.Is(err, agent.ErrTimeout) {
-		// Running out of the step's time is a failure of the work (#239),
-		// like a shell step timing out, not an drover error.
+		// Running out of the step's time is a failure of the work,
+		// like a shell step timing out, not a drover error.
 		return out, failf("%v", err)
 	}
 	if err != nil {

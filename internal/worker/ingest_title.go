@@ -13,7 +13,7 @@ import (
 )
 
 // Inbox briefings sent without a title get one written by the agent before
-// the task is created (issue #229). Any failure keeps the fallback title
+// the task is created. Any failure keeps the fallback title
 // (the briefing's first line) and never fails the ingest.
 
 const (
@@ -44,9 +44,9 @@ var (
 )
 
 // titleBriefing is the briefing as sent to the agent: pasted images become
-// "[imagem]", links keep their text, markers are dropped, cut to a size.
+// "[image]", links keep their text, markers are dropped, cut to a size.
 func titleBriefing(s string) string {
-	s = imageRe.ReplaceAllString(s, "[imagem]")
+	s = imageRe.ReplaceAllString(s, "[image]")
 	s = linkRe.ReplaceAllString(s, "$1")
 	s = commentRe.ReplaceAllString(s, "")
 	s = strings.TrimSpace(s)

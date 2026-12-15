@@ -461,7 +461,7 @@ steps:
   - id: go_ahead
     type: approval
     when: '{{eq .Task.Origin "ingest"}}'
-    with: {message: "Spec pronta"}
+    with: {message: "Spec ready"}
   - {id: implement, type: set, with: {vars: {implemented: yes}}}
 `
 	// Without origin (tracker intake / manual run) the gate is skipped.
@@ -561,6 +561,9 @@ func TestRouteRepo(t *testing.T) {
 }
 
 func TestTemplates(t *testing.T) {
+	if got := slug("Fix the Login Button!!"); got != "fix-the-login-button" {
+		t.Fatal(got)
+	}
 	if got := slug("Ação: Corrigir o Botão de Login!!"); got != "acao-corrigir-o-botao-de-login" {
 		t.Errorf("slug = %s", got)
 	}
@@ -568,8 +571,8 @@ func TestTemplates(t *testing.T) {
 	if v, err := render("t", "{{gt .Steps.r.count 0}}", data); err != nil || v != "true" {
 		t.Errorf("gt after normalize = %q %v", v, err)
 	}
-	// join tolerates missing keys, nulls, []string and scalars (issue #29:
-	// a wait_checks error left .Steps.checks without "failed").
+	// join tolerates missing keys, nulls, []string and scalars (a
+	// wait_checks error once left .Steps.checks without "failed").
 	joinCases := []struct {
 		checks map[string]any
 		want   string
@@ -811,7 +814,7 @@ func (f *fakeFetcher) Fetch(_ context.Context, id string) (string, string, []byt
 	if id == "att_gone" {
 		return "", "", nil, fmt.Errorf("GET /api/worker/attachments/att_gone: 404 attachment not found")
 	}
-	return "imagem-1.png", "image/png", []byte("\x89PNG " + id), nil
+	return "image-1.png", "image/png", []byte("\x89PNG " + id), nil
 }
 
 func TestAgentPromptAttachments(t *testing.T) {
@@ -824,7 +827,7 @@ steps:
 `
 	ag := &fakeAgent{act: func(dir, p string) string { return "ok" }}
 	e, rep, _ := setup(t, wf, nil, &fakeVCS{origin: origin}, ag)
-	e.State.Task.Description = "Bug: ![imagem-1.png](attachment:att_one) and again ![x](attachment:att_one)\n" +
+	e.State.Task.Description = "Bug: ![image-1.png](attachment:att_one) and again ![x](attachment:att_one)\n" +
 		"<!-- drover:attachment:att_two --> ![y](attachment:att_gone)"
 	ff := &fakeFetcher{}
 	e.Attachments = ff
@@ -837,11 +840,11 @@ steps:
 	p := ag.reqs[0].Prompt
 	dir := e.Layout.Attachments("run1")
 	for _, want := range []string{
-		"refine Bug: ![imagem-1.png](attachment:att_one)", // original text intact
-		"## Imagens anexadas",
+		"refine Bug: ![image-1.png](attachment:att_one)", // original text intact
+		"## Attached images",
 		"- attachment:att_one → " + filepath.Join(dir, "att_one.png"),
 		"- attachment:att_two → " + filepath.Join(dir, "att_two.png"),
-		"- attachment:att_gone → (indisponível)",
+		"- attachment:att_gone → (unavailable)",
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q:\n%s", want, p)
@@ -885,20 +888,20 @@ steps:
 `
 	ag := &fakeAgent{act: func(dir, p string) string { return "ok" }}
 	v := &fakeVCS{origin: origin, pr: &model.PullRequest{ID: "7", Number: 7, Branch: "feat", State: "open",
-		Body: "## Candidatos a componente\n- StatTile"}}
+		Body: "## Component candidates\n- StatTile"}}
 	e, rep, _ := setup(t, wf, nil, v, ag)
 	e.State.PR = &model.PullRequest{ID: "7", Number: 7, Branch: "feat", State: "open"} // as persisted: no body
 	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
-	if want := "body=[## Candidatos a componente\n- StatTile]"; ag.reqs[0].Prompt != want {
+	if want := "body=[## Component candidates\n- StatTile]"; ag.reqs[0].Prompt != want {
 		t.Fatalf("prompt = %q, want %q", ag.reqs[0].Prompt, want)
 	}
 	raw, err := json.Marshal(e.State)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), "Candidatos") {
+	if strings.Contains(string(raw), "Component candidates") {
 		t.Errorf("PR body persisted in run state: %s", raw)
 	}
 
@@ -964,7 +967,7 @@ func TestExecuteFailureClassification(t *testing.T) {
 	}
 }
 
-// TestPrepareSetupFailureIsTaskFailure reproduces #127: a project's setup
+// TestPrepareSetupFailureIsTaskFailure is a regression test: a project's setup
 // command exiting non-zero is a failure of the project/host (FailureTask),
 // not an internal error, and its last output line is visible.
 func TestPrepareSetupFailureIsTaskFailure(t *testing.T) {
@@ -1298,7 +1301,7 @@ func (r *memReporter) snapshot() []string {
 }
 
 // The fix-ci prompts must render when wait_checks errored before listing
-// checks, so .Steps.checks only has ok/error (issue #29).
+// checks, so .Steps.checks only has ok/error.
 func TestFixCIPromptsRenderWithoutFailedList(t *testing.T) {
 	paths, _ := filepath.Glob("../../examples/projects/*/prompts/fix-ci.md")
 	data := map[string]any{
@@ -1357,7 +1360,7 @@ func waitChecksAgent(t *testing.T, fixCI *int) *fakeAgent {
 }
 
 // A transient GetPR error (DNS) during wait_checks is retried instead of
-// routing to on_failure (issue #29).
+// routing to on_failure.
 func TestWaitChecksRetriesRefreshErrors(t *testing.T) {
 	fails := 0
 	fv := &fakeVCS{origin: newOrigin(t)}
@@ -1457,8 +1460,8 @@ steps:
 	}
 }
 
-// A resumed ask step must not comment the same questions again (issue #19
-// got one comment per worker restart).
+// A resumed ask step must not comment the same questions again (it once
+// posted one comment per worker restart).
 func TestAskPostsQuestionsOnce(t *testing.T) {
 	wf := `
 steps:

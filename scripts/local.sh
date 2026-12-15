@@ -11,7 +11,7 @@
 # auto_update on (default) the worker replaces bin/drover with the
 # server's build on the next heartbeat after it goes idle, so a build from a
 # checkout that differs from the server's is realigned on its own (README
-# "Atualização dos workers"). The server keeps using nohup.
+# "Worker updates"). The server keeps using nohup.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HOME_DIR="$HOME/.drover"

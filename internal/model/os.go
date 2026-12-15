@@ -37,10 +37,10 @@ func RequiredOS(labels []string) (string, error) {
 		case "linux":
 			g = OSLinux
 		default:
-			return "", &OSLabelError{fmt.Sprintf("label %s não suportada (use os:macos ou os:linux)", strings.TrimSpace(l))}
+			return "", &OSLabelError{fmt.Sprintf("label %s not supported (use os:macos or os:linux)", strings.TrimSpace(l))}
 		}
 		if goos != "" && g != goos {
-			return "", &OSLabelError{fmt.Sprintf("labels os: conflitantes (%s, %s)", first, strings.TrimSpace(l))}
+			return "", &OSLabelError{fmt.Sprintf("conflicting os: labels (%s, %s)", first, strings.TrimSpace(l))}
 		}
 		if goos == "" {
 			goos, first = g, strings.TrimSpace(l)

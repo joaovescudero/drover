@@ -31,7 +31,7 @@ func TestQuotaGateUsesNewestReading(t *testing.T) {
 		t.Fatal("blocked below the cap")
 	}
 	w.noteUsage("b")(&model.Usage{At: now, SevenDayPct: 72, SevenDayHasPct: true, SevenDayResetsAt: now.Add(time.Hour)})
-	if b, msg := gate(); !b || !strings.Contains(msg, "cota de 7 dias configurada (70%) atingida: 72% usado, retoma em") {
+	if b, msg := gate(); !b || !strings.Contains(msg, "configured 7-day quota (70%) reached: 72% used, resumes at") {
 		t.Fatalf("blocked=%v msg=%q", b, msg)
 	}
 }
@@ -46,7 +46,7 @@ func TestQuotaGateResumesAfterBudgetWindow(t *testing.T) {
 	w.quota = map[string]*quota.State{"a": {Subscription: "a", Caps: quota.Caps{BudgetUSDPerDay: 10},
 		Spent: []quota.Spend{{At: now.Add(-quota.BudgetWindow + 150*time.Millisecond), USD: 12}}}}
 	gate := w.quotaGate("a")
-	if blocked, msg := gate(); !blocked || !strings.Contains(msg, "orçamento diário") {
+	if blocked, msg := gate(); !blocked || !strings.Contains(msg, "daily budget") {
 		t.Fatalf("blocked=%v msg=%q", blocked, msg)
 	}
 	time.Sleep(250 * time.Millisecond)

@@ -9,7 +9,7 @@ import (
 func TestWorkflowStepNameOptional(t *testing.T) {
 	raw := `steps:
   - id: refine
-    name: "Refinamento da tarefa"
+    name: "Refine task"
     type: log
   - id: blank
     name: "   "
@@ -25,7 +25,7 @@ func TestWorkflowStepNameOptional(t *testing.T) {
 		t.Fatalf("validate: %v", err)
 	}
 	steps := wf.Steps
-	want := map[string]string{"refine": "Refinamento da tarefa", "blank": "", "plain": ""}
+	want := map[string]string{"refine": "Refine task", "blank": "", "plain": ""}
 	for _, s := range steps {
 		if s.Name != want[s.ID] {
 			t.Errorf("step %s: name = %q, want %q", s.ID, s.Name, want[s.ID])
@@ -40,7 +40,7 @@ func TestExampleWorkflowHasStepNames(t *testing.T) {
 	}
 	wf := b.WorkflowFor("")
 	i := wf.StepIndex("refine")
-	if i < 0 || wf.Steps[i].Name != "Refinamento da tarefa" {
+	if i < 0 || wf.Steps[i].Name != "Refine task" {
 		t.Fatalf("refine step name not loaded: %+v", wf.Steps)
 	}
 }

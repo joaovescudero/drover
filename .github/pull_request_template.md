@@ -1,0 +1,13 @@
+## What and why
+
+<!-- What this PR changes and the problem it solves. Link the issue: Closes #… -->
+
+## How it was tested
+
+<!-- Tests added or changed, and anything you ran by hand. -->
+
+## Checklist
+
+- [ ] `gofmt`, `go vet ./...` and `go test ./...` pass
+- [ ] Docs updated (README / docs/) if config keys, CLI commands or workflow behavior changed
+- [ ] No secrets, tokens or real project configs in the diff

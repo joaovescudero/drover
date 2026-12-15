@@ -88,7 +88,7 @@ steps:
   - id: go_ahead
     type: approval
     when: '{{eq .Task.Origin "ingest"}}'
-    with: {message: "Spec pronta"}
+    with: {message: "Spec ready"}
   - {id: implement, type: set, with: {vars: {implemented: "yes"}}}
 `)
 	for _, p := range []string{"acme", "beta", "plain"} {
@@ -204,10 +204,10 @@ func TestErrorReportsRunFailures(t *testing.T) {
 	if in.Project != "drover" || in.Status != "pending" || fmt.Sprint(in.Labels) != "[bug]" {
 		t.Fatalf("ingest = %+v", in)
 	}
-	if !strings.HasPrefix(in.Title, "Erro: agent — agent output is not valid JSON") {
+	if !strings.HasPrefix(in.Title, "Error: agent — agent output is not valid JSON") {
 		t.Errorf("title = %q", in.Title)
 	}
-	for _, want := range []string{"**Projeto:** acme", "**Run:** " + r1, "implement (`agent`)", "agent output is not valid JSON at offset 12",
+	for _, want := range []string{"**Project:** acme", "**Run:** " + r1, "implement (`agent`)", "agent output is not valid JSON at offset 12",
 		"[hello] warn: slow tracker at attempt 3", "**Worker:** fake"} {
 		if !strings.Contains(in.Briefing, want) {
 			t.Errorf("briefing missing %q:\n%s", want, in.Briefing)
@@ -218,7 +218,7 @@ func TestErrorReportsRunFailures(t *testing.T) {
 			t.Errorf("briefing leaks %q:\n%s", leak, in.Briefing)
 		}
 	}
-	if ev := e.events(r1); !strings.Contains(ev, "erro reportado ao drover: ingest "+in.ID) {
+	if ev := e.events(r1); !strings.Contains(ev, "error reported to drover: ingest "+in.ID) {
 		t.Errorf("run events:\n%s", ev)
 	}
 
@@ -231,7 +231,7 @@ func TestErrorReportsRunFailures(t *testing.T) {
 	if err != nil || rep.Count != 2 || fmt.Sprint(rep.Projects) != "[acme beta]" || rep.LastRunID != r2 {
 		t.Fatalf("report = %+v err=%v", rep, err)
 	}
-	if ev := e.events(r2); !strings.Contains(ev, "erro já reportado: ingest "+in.ID) {
+	if ev := e.events(r2); !strings.Contains(ev, "error already reported: ingest "+in.ID) {
 		t.Errorf("run events:\n%s", ev)
 	}
 
@@ -273,7 +273,7 @@ func TestErrorReportsRunFailures(t *testing.T) {
 	}
 	// Later duplicates link to the issue.
 	r3 := e.failRun("acme", "ACME-6", "", internalFailure("step implement: agent output is not valid JSON at offset 1", "implement", "agent"))
-	if ev := e.events(r3); !strings.Contains(ev, "erro já reportado: https://gh/o/r/issues/77") {
+	if ev := e.events(r3); !strings.Contains(ev, "error already reported: https://gh/o/r/issues/77") {
 		t.Errorf("run events:\n%s", ev)
 	}
 
@@ -292,7 +292,7 @@ func TestErrorReportsRunFailures(t *testing.T) {
 	if rep.Count != 4 {
 		t.Errorf("count = %d", rep.Count)
 	}
-	if ev := e.events(run.ID); !strings.Contains(ev, "erro já reportado: https://gh/o/r/issues/77") {
+	if ev := e.events(run.ID); !strings.Contains(ev, "error already reported: https://gh/o/r/issues/77") {
 		t.Errorf("report run events:\n%s", ev)
 	}
 }
@@ -336,7 +336,7 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	reps = e.reports()
-	if len(reps) != 2 || !strings.HasPrefix(reps[0].Title, "Erro: bundle — invalid bundle") || !strings.Contains(reps[0].Briefing, "**Projeto:** acme") {
+	if len(reps) != 2 || !strings.HasPrefix(reps[0].Title, "Error: bundle — invalid bundle") || !strings.Contains(reps[0].Briefing, "**Project:** acme") {
 		t.Fatalf("process reports = %+v", reps)
 	}
 
@@ -352,7 +352,7 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 		e.s.report(r)
 	}
 	reps = e.reports()
-	if len(reps) != 3 || !strings.Contains(reps[0].Title, "project_config") || !strings.Contains(reps[0].Briefing, "**Projeto:** broken") {
+	if len(reps) != 3 || !strings.Contains(reps[0].Title, "project_config") || !strings.Contains(reps[0].Briefing, "**Project:** broken") {
 		t.Fatalf("config report = %+v", reps)
 	}
 	if got := e.s.reloadProjects(); len(got) != 0 {
@@ -364,7 +364,7 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 	if n := len(e.reports()); n != 3 {
 		t.Fatalf("limit not enforced: %d reports", n)
 	}
-	if ev := e.events(r); !strings.Contains(ev, "limite diário (3) atingido") {
+	if ev := e.events(r); !strings.Contains(ev, "daily limit (3) reached") {
 		t.Errorf("run events:\n%s", ev)
 	}
 	norm := normalizeError("step x: claude exited: signal killed", "acme")
@@ -457,7 +457,7 @@ func TestErrorReportE2EWorker(t *testing.T) {
 	issue := e.issues[0]
 	e.mu.Unlock()
 	body := fmt.Sprint(issue["body"])
-	if fmt.Sprint(issue["labels"]) != "[ai-agent bug]" || !strings.Contains(body, "**Projeto:** acme") || !strings.Contains(body, "boom (`log`)") {
+	if fmt.Sprint(issue["labels"]) != "[ai-agent bug]" || !strings.Contains(body, "**Project:** acme") || !strings.Contains(body, "boom (`log`)") {
 		t.Errorf("issue = %v", issue)
 	}
 	if !strings.Contains(body, "***") || strings.Contains(body, secretValue) || strings.Contains(body, "Confidential") ||
@@ -479,7 +479,7 @@ func TestErrorReportE2EWorker(t *testing.T) {
 		t.Errorf("go_ahead not skipped:\n%s", ev)
 	}
 	time.Sleep(1200 * time.Millisecond) // reporter flush
-	if ev := e.events(failed.ID); !strings.Contains(ev, "erro reportado ao drover: ingest "+in.ID) || strings.Contains(ev, secretValue) {
+	if ev := e.events(failed.ID); !strings.Contains(ev, "error reported to drover: ingest "+in.ID) || strings.Contains(ev, secretValue) {
 		t.Errorf("failed run events:\n%s", ev)
 	}
 }

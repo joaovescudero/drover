@@ -148,9 +148,9 @@ steps:
   # done on the base) and the engine confirmed the branch matches the base:
   # explain on the task and finish without a PR. The task is left open.
   - id: no_code
-    name: "Concluída sem mudança de código"
+    name: "Done with no code change"
     type: tracker.comment
     with:
-      body: "🤖 Concluída sem mudança de código (sem PR): {{.Steps.implement.reason}}\n\n{{.Steps.implement.summary}}"
+      body: "🤖 Done with no code change (no PR): {{.Steps.implement.reason}}\n\n{{.Steps.implement.summary}}"
     continue_on_error: true
     next: end

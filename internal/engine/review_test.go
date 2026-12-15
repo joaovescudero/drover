@@ -135,7 +135,7 @@ func TestSpecReviewStopsInboxRun(t *testing.T) {
 		t.Fatalf("tracker updates = %d", len(tr.updates))
 	}
 	impl := implementPrompt(ag)
-	if !strings.Contains(impl, "the spec\n\n**Notas do usuário na aprovação:**\nuse the new table") || !strings.Contains(impl, "original text") {
+	if !strings.Contains(impl, "the spec\n\n**User notes on approval:**\nuse the new table") || !strings.Contains(impl, "original text") {
 		t.Fatalf("implement prompt lacks approval notes:\n%s", impl)
 	}
 	if e.State.Review != nil {
@@ -148,12 +148,12 @@ func TestSpecReviewApproveWithoutComment(t *testing.T) {
 	if err != nil || status != protocol.StatusSucceeded {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
-	if impl := implementPrompt(ag); strings.Contains(impl, "Notas do usuário") || !strings.Contains(impl, "the spec") {
+	if impl := implementPrompt(ag); strings.Contains(impl, "User notes") || !strings.Contains(impl, "the spec") {
 		t.Fatalf("implement prompt:\n%s", impl)
 	}
 }
 
-// Regression (#63): refine(questions) -> ask(answers) -> refine(ready) ->
+// Regression: refine(questions) -> ask(answers) -> refine(ready) ->
 // task.update must still stop for the review.
 func TestSpecReviewAfterQuestions(t *testing.T) {
 	act := func(p string) string {
@@ -198,7 +198,7 @@ func TestSpecReviewRequestChanges(t *testing.T) {
 		t.Fatalf("calls = %v", ag.calls)
 	}
 	second := ag.reqs[1]
-	if !strings.Contains(second.Prompt, "# Feedback do usuário sobre a spec\nadd tests") || second.SessionID != "s1" {
+	if !strings.Contains(second.Prompt, "# User feedback on the spec\nadd tests") || second.SessionID != "s1" {
 		t.Fatalf("refine after changes: session=%q prompt=%q", second.SessionID, second.Prompt)
 	}
 	if len(tr.updates) != 2 || !strings.Contains(*tr.updates[1].Description, "spec v2") {
@@ -219,7 +219,7 @@ func TestSpecReviewChangesThenQuestions(t *testing.T) {
 		switch {
 		case strings.Contains(p, "ANSWERS"):
 			return readySpec
-		case strings.Contains(p, "Feedback do usuário"):
+		case strings.Contains(p, "User feedback"):
 			return askSpec
 		case strings.HasPrefix(p, "REFINE"):
 			return readySpec
@@ -290,7 +290,7 @@ func TestExplicitApprovalChangesTo(t *testing.T) {
 	wf := strings.Replace(reviewWorkflow, "  - id: implement\n", `  - id: go_ahead
     type: approval
     when: '{{eq .Task.Origin "ingest"}}'
-    with: {message: "Spec pronta", changes_to: refine}
+    with: {message: "Spec ready", changes_to: refine}
   - id: implement
 `, 1)
 	act := func(p string) string {
@@ -307,7 +307,7 @@ func TestExplicitApprovalChangesTo(t *testing.T) {
 	if strings.Join(d.keys, ",") != "go_ahead#1,go_ahead#2" || !d.reviews[0].Changes {
 		t.Fatalf("keys=%v reviews=%+v", d.keys, d.reviews)
 	}
-	if impl := implementPrompt(ag); !strings.Contains(impl, "spec v2\n\n**Notas do usuário na aprovação:**\nok") {
+	if impl := implementPrompt(ag); !strings.Contains(impl, "spec v2\n\n**User notes on approval:**\nok") {
 		t.Fatalf("implement prompt:\n%s", impl)
 	}
 }
@@ -317,7 +317,7 @@ func TestExplicitApprovalWithoutChangesTo(t *testing.T) {
 	wf := strings.Replace(reviewWorkflow, "  - id: implement\n", "  - {id: go_ahead, type: approval}\n  - id: implement\n", 1)
 	_, _, _, d, status, err := runReview(t, wf, "", model.OriginIngest, refineThenDone,
 		protocol.Decision{Changes: true, Comment: "more"})
-	if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), "não aceita ajustes") {
+	if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), "does not accept changes") {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if strings.Join(d.keys, ",") != "go_ahead#1" || d.reviews[0].Changes {
@@ -363,7 +363,7 @@ func TestSpecReviewSurvivesRestart(t *testing.T) {
 }
 
 // An approval after task.update whose `when` excludes Inbox runs (e.g.
-// autopilot-only) does not replace the built-in review (PR #72 review).
+// autopilot-only) does not replace the built-in review.
 func TestSpecReviewKeptWhenExplicitApprovalSkipped(t *testing.T) {
 	wf := strings.Replace(reviewWorkflow, "  - id: implement\n", `  - id: go_ahead
     type: approval
@@ -397,7 +397,7 @@ func TestLaterApprovalCommentNotInSpec(t *testing.T) {
 		t.Fatalf("status=%s err=%v keys=%v", status, err, d.keys)
 	}
 	last := ag.calls[len(ag.calls)-1]
-	if !strings.HasPrefix(last, "AFTER") || strings.Contains(last, "ship it") || strings.Contains(last, "Notas do usuário") {
+	if !strings.HasPrefix(last, "AFTER") || strings.Contains(last, "ship it") || strings.Contains(last, "User notes") {
 		t.Fatalf("after prompt:\n%s", last)
 	}
 }

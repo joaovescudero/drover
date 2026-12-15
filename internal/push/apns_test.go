@@ -321,11 +321,11 @@ func TestSendNetworkErrorHidesToken(t *testing.T) {
 }
 
 func TestPayload(t *testing.T) {
-	b, err := Payload(Message{Event: EventApproval, RunID: "r1", ApprovalKey: "gate#1", Title: "acme · A-1", Body: "Aguardando aprovação em gate"})
+	b, err := Payload(Message{Event: EventApproval, RunID: "r1", ApprovalKey: "gate#1", Title: "acme · A-1", Body: "Waiting for approval in gate"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"aps":{"alert":{"title":"acme · A-1","body":"Aguardando aprovação em gate"},"sound":"default","category":"APPROVAL"},"run_id":"r1","approval_key":"gate#1","event":"approval"}`
+	want := `{"aps":{"alert":{"title":"acme · A-1","body":"Waiting for approval in gate"},"sound":"default","category":"APPROVAL"},"run_id":"r1","approval_key":"gate#1","event":"approval"}`
 	if string(b) != want {
 		t.Fatalf("payload:\n%s\nwant\n%s", b, want)
 	}
@@ -350,7 +350,7 @@ func TestPayloadTruncated(t *testing.T) {
 		"runes":   strings.Repeat("ação 🚀 ", 2_000),
 		"escaped": strings.Repeat("<\"\n>", 3_000),
 	} {
-		b, err := Payload(Message{Event: EventFailed, RunID: "r1", Title: "acme · A-1", Body: "Falhou em build: " + body})
+		b, err := Payload(Message{Event: EventFailed, RunID: "r1", Title: "acme · A-1", Body: "Failed in build: " + body})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -365,7 +365,7 @@ func TestPayloadTruncated(t *testing.T) {
 		if err := json.Unmarshal(b, &p); err != nil {
 			t.Fatalf("%s: invalid json: %v", name, err)
 		}
-		if !utf8.ValidString(p.APS.Alert.Body) || !strings.HasPrefix(p.APS.Alert.Body, "Falhou em build: ") ||
+		if !utf8.ValidString(p.APS.Alert.Body) || !strings.HasPrefix(p.APS.Alert.Body, "Failed in build: ") ||
 			!strings.HasSuffix(p.APS.Alert.Body, "…") || p.APS.Alert.Title != "acme · A-1" {
 			t.Fatalf("%s: alert %q / %.40q", name, p.APS.Alert.Title, p.APS.Alert.Body)
 		}

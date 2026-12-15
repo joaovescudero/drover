@@ -1,0 +1,41 @@
+name: Bug report
+description: Something in drover does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For security issues, do not open an issue: follow SECURITY.md.
+        Remove tokens, secrets and private repo names from anything you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The relevant project.yaml / workflow.yaml (redacted), the step that failed and the run's events.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: drover version
+      description: Output of `drover version` (server and worker, if they differ).
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS/arch of the server and worker, tracker (Jira / GitHub Issues), code host (GitHub / Bitbucket), agent.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Server or worker log lines around the failure (redacted).
+      render: text

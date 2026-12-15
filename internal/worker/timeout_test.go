@@ -26,7 +26,7 @@ func (r *nopRunner) Run(ctx context.Context, req agent.Request, on func(agent.Ev
 	return &agent.Result{Output: "ok"}, nil
 }
 
-// #237: with every slot busy, a deadline hit while waiting says so.
+// With every slot busy, a deadline hit while waiting says so.
 func TestSlotRunnerWaitError(t *testing.T) {
 	slots := newSlotSem(1)
 	if !slots.tryAcquire() {
@@ -51,7 +51,7 @@ func (timeoutRunner) Run(ctx context.Context, req agent.Request, on func(agent.E
 	return &agent.Result{}, fmt.Errorf("%w after %s", agent.ErrTimeout, req.Timeout)
 }
 
-// An agent timeout is a failure of the task, not an drover bug (#237).
+// An agent timeout is a failure of the task, not a drover bug.
 func TestClassifyAgentTimeout(t *testing.T) {
 	b, err := config.BundleFromFiles(map[string]string{
 		"project.yaml":  "id: demo\ntracker: {type: none}\nrepos:\n  - {name: app, type: github, owner: o, repo: r, token: secret:T}\n",

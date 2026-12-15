@@ -5,7 +5,7 @@ vars:
 steps:
 
   - id: prepare
-    name: "Preparar workspace"
+    name: "Prepare workspace"
     type: workspace.prepare
     with:
       branch: "issue-{{.Task.Key}}-{{slug .Task.Title}}"
@@ -13,7 +13,7 @@ steps:
   # Refinement: review the task, research repo/web, ask the user
   # what is missing, loop until it is well specified.
   - id: refine
-    name: "Refinamento da tarefa"
+    name: "Refine task"
     type: agent
     with:
       prompt_file: prompts/refine.md
@@ -25,7 +25,7 @@ steps:
     max_visits: 4
 
   - id: ask
-    name: "Perguntas ao usuário"
+    name: "Questions for the user"
     type: ask
     when: "{{and (not .Steps.refine.ready) (gt (len0 .Steps.refine.questions) 0)}}"
     with:
@@ -47,7 +47,7 @@ steps:
     continue_on_error: true
 
   - id: implement
-    name: "Implementação"
+    name: "Implementation"
     type: agent
     with: { prompt_file: prompts/implement.md, output: json }
     timeout: 90m
@@ -87,7 +87,7 @@ steps:
 
   # AI review in a fresh session (no implementation bias), posted on the PR.
   - id: review
-    name: "Review independente por IA"
+    name: "Independent AI review"
     type: agent
     with:
       prompt_file: prompts/ai-review.md
@@ -137,7 +137,7 @@ steps:
   # started (Actions outage/startup_failure): stop as an environment problem
   # instead of merging unchecked. A conflicting PR gets no CI at all: sync first.
   - id: checks
-    name: "Aguardar CI"
+    name: "Wait for CI"
     type: vcs.wait_checks
     with: { timeout: 45m, on_none: failure, on_conflict: sync }
     on_failure: fix_ci
@@ -146,12 +146,12 @@ steps:
   # Base moved while the PR was open: merge it in, let the agent resolve
   # conflicts, re-test, push and wait for CI again before merging.
   - id: sync
-    name: "Atualizar com a base"
+    name: "Update from base"
     type: git.sync_base
     max_visits: 5
 
   - id: resolve_conflicts
-    name: "Resolver conflitos"
+    name: "Resolve conflicts"
     type: agent
     when: "{{.Steps.sync.conflicts}}"
     with: { prompt_file: prompts/resolve-conflicts.md, session: continue, output: json }
@@ -186,7 +186,7 @@ steps:
   # The review loop needs the dev (fix_review blocked on a decision only they
   # can make — scope, merge order, visual sign-off — or the loop hit
   # max_visits). Push what was fixed, then wait. Approve = go on to CI and
-  # merge as is; "Pedir ajustes" = fix_review_dev gets the feedback.
+  # merge as is; "Request changes" = fix_review_dev gets the feedback.
   - id: check_before_dev
     type: shell
     with: { run: "{{.Repo.Commands.test}} && {{.Repo.Commands.lint}}" }
@@ -198,18 +198,18 @@ steps:
     on_failure: fix_review_checks
 
   - id: review_needs_dev
-    name: "Review precisa do dev"
+    name: "Review needs the dev"
     type: approval
     with:
       changes_to: fix_review_dev
       message: |
-        A review por IA não fecha sozinha no PR {{.PR.URL}}.
-        {{with .Steps.fix_review.reason}}Agente: {{.}}{{else}}{{with .Steps.fix_review.error}}{{.}}{{end}}{{end}}
+        The AI review cannot close on its own on PR {{.PR.URL}}.
+        {{with .Steps.fix_review.reason}}Agent: {{.}}{{else}}{{with .Steps.fix_review.error}}{{.}}{{end}}{{end}}
 
-        Última review:
+        Last review:
         {{.Steps.review.comments_md}}
 
-        Aprovar segue para CI e merge como está; "Pedir ajustes" manda o seu comentário para o agente.
+        Approve goes on to CI and merge as is; "Request changes" sends your comment to the agent.
     next: checks
 
   - id: fix_review_dev
@@ -246,7 +246,7 @@ steps:
   # open a queue in the dashboard. The operator approves it once; then each
   # sub-task starts only when the ones blocking it are merged.
   - id: queue
-    name: "Propor fila de sub-tarefas"
+    name: "Propose sub-task queue"
     type: queue.propose
     when: "{{if .Steps.implement.queue}}true{{end}}"
     next: no_code
@@ -255,9 +255,9 @@ steps:
   # done on the base) and the engine confirmed the branch matches the base:
   # explain on the task and finish without a PR. The task is left open.
   - id: no_code
-    name: "Concluída sem mudança de código"
+    name: "Done with no code change"
     type: tracker.comment
     with:
-      body: "🤖 Concluída sem mudança de código (sem PR): {{.Steps.implement.reason}}\n\n{{.Steps.implement.summary}}{{if .Steps.queue}}\n\nFila de {{.Steps.queue.children}} sub-tarefas proposta no drover: cada uma começa quando as que a bloqueiam tiverem merge.{{end}}"
+      body: "🤖 Done with no code change (no PR): {{.Steps.implement.reason}}\n\n{{.Steps.implement.summary}}{{if .Steps.queue}}\n\nQueue of {{.Steps.queue.children}} sub-tasks proposed in drover: each one starts when the ones blocking it are merged.{{end}}"
     continue_on_error: true
     next: end

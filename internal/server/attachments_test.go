@@ -60,15 +60,15 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 	ts := httptest.NewServer(s.routes())
 	defer ts.Close()
 
-	up := ts.URL + "/api/attachments?project=acme&name=imagem-1.png"
+	up := ts.URL + "/api/attachments?project=acme&name=image-1.png"
 	resp, body := rawReq(t, "POST", up, adminTok, pngBytes)
 	if resp.StatusCode != 200 {
 		t.Fatalf("upload: %d %s", resp.StatusCode, body)
 	}
 	var a protocol.Attachment
 	json.Unmarshal(body, &a)
-	if !strings.HasPrefix(a.ID, "att_") || a.Name != "imagem-1.png" || a.Mime != "image/png" || a.Size != int64(len(pngBytes)) ||
-		a.Ref != "![imagem-1.png](attachment:"+a.ID+")" || a.Project != "acme" {
+	if !strings.HasPrefix(a.ID, "att_") || a.Name != "image-1.png" || a.Mime != "image/png" || a.Size != int64(len(pngBytes)) ||
+		a.Ref != "![image-1.png](attachment:"+a.ID+")" || a.Project != "acme" {
 		t.Fatalf("attachment = %+v", a)
 	}
 	for _, c := range []struct {
@@ -177,7 +177,7 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 	w.TitleAgent = titleAgent("")
 	go w.Run(ctx)
 
-	resp, body := rawReq(t, "POST", ts.URL+"/api/attachments?project=hood&name=imagem-1.png", adminTok, pngBytes)
+	resp, body := rawReq(t, "POST", ts.URL+"/api/attachments?project=hood&name=image-1.png", adminTok, pngBytes)
 	if resp.StatusCode != 200 {
 		t.Fatalf("upload: %s", body)
 	}
@@ -204,7 +204,7 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if strings.Join(uploads, ",") != "imagem-1.png" {
+	if strings.Join(uploads, ",") != "image-1.png" {
 		t.Fatalf("uploads = %v", uploads)
 	}
 	if !strings.Contains(desc, "attachment:"+a.ID) {

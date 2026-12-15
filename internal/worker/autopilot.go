@@ -445,8 +445,8 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 		defer stop() // always kill the process group, also on error/cancel
 		if app.Error != "" {
 			findings = append(findings, protocol.AutopilotFinding{
-				Title:       "A aplicação não sobe no autopilot (" + repo.Name + ")",
-				Briefing:    fmt.Sprintf("## Problema\nO autopilot não conseguiu subir a aplicação a partir de `%s` (branch %s).\n\n## Evidência\n%s\n\n```\n%s\n```\n\n## Proposta\nInvestigar e corrigir a inicialização (`autopilot.app.start`/`ready`).\n\n## Critério de aceite\n`%s` sobe e `%s` responde dentro de %s.", repo.Name, repo.BaseBranch, app.Error, tailLines(app.Log, 60), a.App.Start, a.App.Ready, a.App.ReadyTimeout.D()),
+				Title:       "The application does not start in autopilot (" + repo.Name + ")",
+				Briefing:    fmt.Sprintf("## Problem\nThe autopilot could not start the application from `%s` (branch %s).\n\n## Evidence\n%s\n\n```\n%s\n```\n\n## Proposal\nInvestigate and fix the startup (`autopilot.app.start`/`ready`).\n\n## Acceptance criteria\n`%s` starts and `%s` responds within %s.", repo.Name, repo.BaseBranch, app.Error, tailLines(app.Log, 60), a.App.Start, a.App.Ready, a.App.ReadyTimeout.D()),
 				Category:    "bugs",
 				Priority:    "high",
 				Fingerprint: "autopilot-app-start-" + repo.Name,

@@ -422,9 +422,9 @@ func (s *Server) hAutopilotResult(w http.ResponseWriter, r *http.Request) {
 			f.Outcome, f.IngestID = "created", id
 			created++
 		}
-		summary := fmt.Sprintf("%d sugestão(ões): %d tarefa(s) criada(s), %d duplicada(s)", len(findings), created, dups)
+		summary := fmt.Sprintf("%d suggestion(s): %d task(s) created, %d duplicate(s)", len(findings), created, dups)
 		if blocked > 0 {
-			summary += fmt.Sprintf(", %d bloqueada(s) por limite", blocked)
+			summary += fmt.Sprintf(", %d blocked by limit", blocked)
 			if blockReason != "" {
 				summary += ": " + blockReason
 			}
@@ -450,18 +450,18 @@ func (s *Server) hAutopilotResult(w http.ResponseWriter, r *http.Request) {
 func (s *Server) maybeAutoPause(project, lastErr string) {
 	if streak, _ := s.store.FailedStreak(project, failPauseAfter); streak {
 		s.log.Warn("autopilot paused after repeated failures", "project", project)
-		s.store.SetAutopilotPaused(project, true, fmt.Sprintf("pausado automaticamente: %d ciclos falharam seguidos (último: %s)", failPauseAfter, truncate(lastErr, 300)))
+		s.store.SetAutopilotPaused(project, true, fmt.Sprintf("paused automatically: %d cycles failed in a row (last: %s)", failPauseAfter, truncate(lastErr, 300)))
 	}
 }
 
 func autopilotBriefing(f *protocol.AutopilotFinding, cycleID string) string {
 	var meta []string
-	for _, kv := range [][2]string{{"categoria", f.Category}, {"prioridade", f.Priority}, {"repo", f.Repo}} {
+	for _, kv := range [][2]string{{"category", f.Category}, {"priority", f.Priority}, {"repo", f.Repo}} {
 		if strings.TrimSpace(kv[1]) != "" {
 			meta = append(meta, kv[0]+": "+strings.TrimSpace(kv[1]))
 		}
 	}
-	return f.Briefing + "\n\n---\n_🤖 Encontrado pelo autopilot (ciclo " + cycleID + ")" +
+	return f.Briefing + "\n\n---\n_🤖 Found by autopilot (cycle " + cycleID + ")" +
 		func() string {
 			if len(meta) == 0 {
 				return ""
@@ -529,7 +529,7 @@ func (s *Server) hAutopilotAction(w http.ResponseWriter, r *http.Request) {
 		}
 		err = s.store.SetAutopilotRunNow(p, true)
 	case "pause":
-		err = s.store.SetAutopilotPaused(p, true, "pausado manualmente")
+		err = s.store.SetAutopilotPaused(p, true, "paused manually")
 	case "resume":
 		err = s.store.SetAutopilotPaused(p, false, "")
 	default:

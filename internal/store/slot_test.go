@@ -7,7 +7,7 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// #251: a run waiting for a free agent slot on its host (waiting_for=slot)
+// A run waiting for a free agent slot on its host (waiting_for=slot)
 // still counts for intake.max_concurrent; one parked on a person does not.
 func TestLeaseMaxConcurrentCountsSlotWait(t *testing.T) {
 	for _, tc := range []struct {

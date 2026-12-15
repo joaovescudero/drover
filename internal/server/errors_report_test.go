@@ -56,8 +56,8 @@ func TestReportBriefing(t *testing.T) {
 	b := s.reportBriefing(errorReport{Kind: reportRun, Project: "acme", RunID: "261204-5f947c8ee712", Worker: "mac",
 		Workflow: "default", Step: "implement", StepType: "agent", Message: long, Count: 2, FirstAt: time.Now(),
 		Events: []protocol.Event{{Kind: "warn", Step: "ci", Message: strings.Repeat("y", 900) + " Authorization: Bearer " + tok}}})
-	for _, want := range []string{"**Projeto:** acme", "**Run:** 261204-5f947c8ee712", "**Worker:** mac", "**Workflow:** default",
-		"implement (`agent`)", "**Ocorrências:** 2", "[ci] warn", "`blocked`"} {
+	for _, want := range []string{"**Project:** acme", "**Run:** 261204-5f947c8ee712", "**Worker:** mac", "**Workflow:** default",
+		"implement (`agent`)", "**Occurrences:** 2", "[ci] warn", "`blocked`"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("briefing missing %q:\n%s", want, b)
 		}
@@ -69,7 +69,7 @@ func TestReportBriefing(t *testing.T) {
 		t.Error("admin token leaked into briefing")
 	}
 	title := reportTitle("agent", normalizeError(long, ""))
-	if !strings.HasPrefix(title, "Erro: agent — ") || len([]rune(title)) > 100 {
+	if !strings.HasPrefix(title, "Error: agent — ") || len([]rune(title)) > 100 {
 		t.Errorf("title = %q", title)
 	}
 }

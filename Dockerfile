@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -trimpath -ldflags "-s -w -X github.com/joaovescudero/drover/internal/worker.Version=${VERSION}" \
       -o /out/drover ./cmd/drover
 # Worker binaries the server distributes (workers update themselves from
-# GET /api/worker/binary/{os}/{arch}; see README "Atualização dos workers").
+# GET /api/worker/binary/{os}/{arch}; see README "Worker updates").
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do \
       os=${t%/*}; arch=${t#*/}; \

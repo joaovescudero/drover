@@ -13,7 +13,7 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// slotSink records SlotWait calls (#251).
+// slotSink records SlotWait calls.
 type slotSink struct {
 	mu    sync.Mutex
 	calls []bool
@@ -153,11 +153,11 @@ func TestReporterSlotWait(t *testing.T) {
 		rs := newResultServer(t, "/api/worker/runs/r1/update")
 		rep := newReporter(client.New(rs.srv.URL, strings.Repeat("t", 20)), "r1")
 		defer rep.Close()
-		rep.last = protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "implementando", CostUSD: 1.5}
+		rep.last = protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "implementing", CostUSD: 1.5}
 		w := &Worker{reps: map[string]*reporter{"r1": rep}}
 
 		rep.SlotWait(true)
-		if rep.last.WaitingFor != "" || rep.last.Message != "implementando" {
+		if rep.last.WaitingFor != "" || rep.last.Message != "implementing" {
 			t.Fatalf("last changed: %+v", rep.last)
 		}
 		if n := w.busyRuns(); n != 1 {
@@ -173,7 +173,7 @@ func TestReporterSlotWait(t *testing.T) {
 		if on.WaitingFor != "slot" || on.Message != slotWaitMessage || on.Status != protocol.StatusRunning || on.CurrentStep != "implement" || on.CostUSD != 1.5 {
 			t.Fatalf("on = %+v", on)
 		}
-		if off.WaitingFor != "" || off.Message != "implementando" || off.Status != protocol.StatusRunning || off.CurrentStep != "implement" {
+		if off.WaitingFor != "" || off.Message != "implementing" || off.Status != protocol.StatusRunning || off.CurrentStep != "implement" {
 			t.Fatalf("off = %+v", off)
 		}
 	})

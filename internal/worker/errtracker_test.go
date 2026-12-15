@@ -151,7 +151,7 @@ func TestClassify(t *testing.T) {
 	if fi := classify(protocol.StatusFailed, quota); fi != (failureInfo{protocol.FailureTask, "refine", "agent"}) {
 		t.Errorf("quota = %+v", fi)
 	}
-	// #239: an agent running past the step timeout is a failure of the work.
+	// An agent running past the step timeout is a failure of the work.
 	timeout := runTimedOutAgent(t)
 	if fi := classify(protocol.StatusFailed, timeout); fi != (failureInfo{protocol.FailureTask, "implement", "agent"}) {
 		t.Errorf("agent timeout = %+v (%v)", fi, timeout)
@@ -164,7 +164,7 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-// TestErrTrackerNetworkBlip reproduces #74: the worker loses DNS for ~50s and
+// TestErrTrackerNetworkBlip is a regression test: the worker loses DNS for ~50s and
 // every heartbeat fails with "no such host". That is not a bug report; only
 // a network outage lasting netRepeatFor is.
 func TestErrTrackerNetworkBlip(t *testing.T) {

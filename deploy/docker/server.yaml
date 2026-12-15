@@ -10,7 +10,7 @@ projects_dir: /projects     # ${PROJECTS_DIR:-../../projects}, re-read every 15s
 # HTTPS), synced every `interval` into /data/projects-source and loaded next
 # to projects_dir (same id in both: the local one wins). "Atualizar agora" on
 # the Projetos page, `drover projects --refresh` or
-# POST /api/projects/refresh sync at once. See README "Projetos em fonte externa".
+# POST /api/projects/refresh sync at once. See README "Projects from an external source".
 # Without DROVER_PROJECTS_TOKEN the sync fails (error on the card) and
 # the server keeps running with projects_dir only.
 projects_source:

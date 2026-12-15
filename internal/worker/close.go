@@ -318,10 +318,10 @@ func (c *closer) taskComment() string {
 	var b strings.Builder
 	b.WriteString(c.headline())
 	if cm := strings.TrimSpace(run.CloseComment); cm != "" {
-		b.WriteString("\n\nMotivo: " + c.redact(cm))
+		b.WriteString("\n\nReason: " + c.redact(cm))
 	}
 	if msg := strings.TrimSpace(run.Message); msg != "" {
-		b.WriteString("\n\nErro: " + c.redact(msg))
+		b.WriteString("\n\nError: " + c.redact(msg))
 	}
 	if run.PRURL != "" {
 		b.WriteString("\n\nPR: " + run.PRURL)
@@ -333,12 +333,12 @@ func (c *closer) taskComment() string {
 func (c *closer) prComment() string {
 	run := c.job.Run
 	var b strings.Builder
-	b.WriteString(c.headline() + " Este PR será fechado.")
+	b.WriteString(c.headline() + " This PR will be closed.")
 	if cm := strings.TrimSpace(run.CloseComment); cm != "" {
-		b.WriteString("\n\nMotivo: " + c.redact(cm))
+		b.WriteString("\n\nReason: " + c.redact(cm))
 	}
 	if msg := strings.TrimSpace(run.Message); msg != "" {
-		b.WriteString("\n\nErro: " + c.redact(msg))
+		b.WriteString("\n\nError: " + c.redact(msg))
 	}
 	return b.String()
 }
@@ -346,7 +346,7 @@ func (c *closer) prComment() string {
 func (c *closer) headline() string {
 	run := c.job.Run
 	if step := run.CurrentStep; step != "" && step != "end" {
-		return fmt.Sprintf("Run %s do drover falhou em %s e foi fechada pelo operador.", run.ID, step)
+		return fmt.Sprintf("drover run %s failed at %s and was closed by the operator.", run.ID, step)
 	}
-	return fmt.Sprintf("Run %s do drover falhou e foi fechada pelo operador.", run.ID)
+	return fmt.Sprintf("drover run %s failed and was closed by the operator.", run.ID)
 }

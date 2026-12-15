@@ -132,7 +132,7 @@ func TestIngestResultNonOwner(t *testing.T) {
 
 	// error_report
 	_, rep, err := e.s.store.RecordError(store.ErrorOccurrence{Fingerprint: "fp1", Kind: "run", Project: "acme",
-		Target: "acme", Title: "Erro: boom", Briefing: "b"}, time.Hour, 10)
+		Target: "acme", Title: "Error: boom", Briefing: "b"}, time.Hour, 10)
 	if err != nil || rep == nil || rep.IngestID == "" {
 		t.Fatalf("record error: %+v %v", rep, err)
 	}
@@ -212,7 +212,7 @@ func TestIngestResultNonOwner(t *testing.T) {
 func TestIngestResultTwice(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	_, rep, err := e.s.store.RecordError(store.ErrorOccurrence{Fingerprint: "fp2", Kind: "run", Project: "acme",
-		Target: "acme", Title: "Erro: twice", Briefing: "b"}, time.Hour, 10)
+		Target: "acme", Title: "Error: twice", Briefing: "b"}, time.Hour, 10)
 	if err != nil || rep == nil {
 		t.Fatalf("record error: %+v %v", rep, err)
 	}

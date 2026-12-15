@@ -234,7 +234,7 @@ steps:
 		t.Errorf("usage = %+v pct=%v src=%s", st.Usage, st.UsagePct, st.QuotaSource)
 	}
 	c1 := cycles(st, protocol.CycleDone)[0]
-	if c1.CostUSD != 0.25 || !strings.Contains(c1.Summary, "2 tarefa(s) criada(s)") {
+	if c1.CostUSD != 0.25 || !strings.Contains(c1.Summary, "2 task(s) created") {
 		t.Errorf("cycle 1 = %+v", c1)
 	}
 	var runs []protocol.Run
@@ -254,7 +254,7 @@ steps:
 	var ingests []protocol.Ingest
 	admin.Do(ctx, "GET", "/api/ingest?project=auto", nil, &ingests)
 	for _, in := range ingests {
-		if in.Source != "autopilot" || strings.Join(in.Labels, ",") != "ai-agent,autopilot" || !strings.Contains(in.Briefing, "autopilot (ciclo "+c1.ID) {
+		if in.Source != "autopilot" || strings.Join(in.Labels, ",") != "ai-agent,autopilot" || !strings.Contains(in.Briefing, "autopilot (cycle "+c1.ID) {
 			t.Errorf("ingest = %+v", in)
 		}
 	}

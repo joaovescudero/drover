@@ -39,7 +39,7 @@ type updServer struct {
 // bins (file name -> content); bins nil = no dir at all.
 func newUpdServer(t *testing.T, workflow string, bins map[string]string) *updServer {
 	t.Helper()
-	root := t.TempDir()
+	root := realTempDir(t)
 	proj := filepath.Join(root, "projects", "acme")
 	writeFile(t, filepath.Join(proj, "project.yaml"), `
 id: acme
@@ -432,4 +432,16 @@ steps:
 	if r := u.run(t, runID); r.Status != protocol.StatusRunning || r.WorkerID != "wk" {
 		t.Fatalf("interrupted run: status=%s worker=%s msg=%q", r.Status, r.WorkerID, r.Message)
 	}
+}
+
+// realTempDir is t.TempDir with symlinks resolved: the worker's updater
+// resolves its executable's path, and on macOS the temp dir (/var/...) is a
+// symlink to /private/var/....
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }

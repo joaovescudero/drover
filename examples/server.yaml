@@ -9,7 +9,7 @@ projects_dir: ./projects    # one directory per project (see examples/projects)
 # Project configs from an external source, synced every `interval` into
 # <data_dir>/projects-source and loaded next to projects_dir (same id in both:
 # the local one wins and the conflict is shown). Absent = projects_dir only.
-# See README "Projetos em fonte externa".
+# See docs/project-sources.md.
 # projects_source:
 #   type: git                  # git | archive
 #   url: https://github.com/<owner>/<configs>.git   # or git@github.com:<owner>/<configs>.git
@@ -53,11 +53,11 @@ error_reports:
   config_grace: 10m          # invalid project config reported only if it persists
 
 # Push (APNs) to the iOS/macOS app when a run waits for a decision, fails or
-# succeeds. Absent or enabled: false = off. See README "Aparelhos".
+# succeeds. Absent or enabled: false = off. See docs/push-notifications.md.
 # push:
 #   apns:
 #     enabled: true
 #     team_id: ABCDE12345                  # Apple Developer Team ID
 #     key_id: XYZ9876543                   # Key ID of the .p8
 #     key_file: AuthKey_XYZ9876543.p8      # relative to this file; ~/ ok; chmod 600
-#     bundle_id: com.exemplo.drover # apns-topic; only tokens of this bundle get pushes
+#     bundle_id: com.example.drover # apns-topic; only tokens of this bundle get pushes

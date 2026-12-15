@@ -22,10 +22,10 @@ type ReviewState struct {
 }
 
 // SpecReviewMessage is shown while an Inbox run waits for the spec review.
-const SpecReviewMessage = "Spec pronta — revise, peça ajustes ou aprove para executar a implementação"
+const SpecReviewMessage = "Spec ready — review it, request changes or approve to run the implementation"
 
 // ApprovalNotesHeading introduces the approval comment appended to the spec.
-const ApprovalNotesHeading = "**Notas do usuário na aprovação:**"
+const ApprovalNotesHeading = "**User notes on approval:**"
 
 const originalSep = "\n---\n## Original task text\n"
 
@@ -152,7 +152,7 @@ func (e *Engine) applyDecision(step config.Step, d protocol.Decision, out map[st
 		e.Reporter.Event(step.ID, "info", "changes requested — back to "+changesTo)
 		return out, nil
 	case d.Changes:
-		return out, failf("rejected: este gate não aceita ajustes: %s", d.Comment)
+		return out, failf("rejected: this gate does not accept changes: %s", d.Comment)
 	default:
 		return out, failf("rejected: %s", d.Comment)
 	}
@@ -174,6 +174,6 @@ func (e *Engine) addApprovalNotes(comment string) {
 // specFeedbackPrompt appends the pending "request changes" feedback to the
 // prompt of the step it was sent to.
 func specFeedbackPrompt(prompt, feedback string) string {
-	return strings.TrimRight(prompt, "\n") + "\n\n# Feedback do usuário sobre a spec\n" + feedback +
-		"\n\nRevise a spec incorporando esse feedback e responda no mesmo formato JSON."
+	return strings.TrimRight(prompt, "\n") + "\n\n# User feedback on the spec\n" + feedback +
+		"\n\nRevise the spec to incorporate this feedback and answer in the same JSON format."
 }

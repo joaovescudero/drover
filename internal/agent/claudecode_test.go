@@ -130,7 +130,7 @@ func TestClaudeCodeReportedErrorRedacts(t *testing.T) {
 	}
 }
 
-// TestClaudeCodeQuotaRejected reproduces #134: the CLI reports a rejected
+// TestClaudeCodeQuotaRejected is a regression test: the CLI reports a rejected
 // rate_limit_event, then a "success" result with is_error and the limit
 // message, and exits 1.
 func TestClaudeCodeQuotaRejected(t *testing.T) {
@@ -174,7 +174,7 @@ exit 1`, nil); err == nil || IsQuota(err) {
 	}
 }
 
-// An agent running past req.Timeout fails with ErrTimeout (#237), so the
+// An agent running past req.Timeout fails with ErrTimeout, so the
 // engine reports it as a failure of the task.
 func TestAgentTimeoutErr(t *testing.T) {
 	dir := t.TempDir()

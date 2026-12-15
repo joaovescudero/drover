@@ -144,9 +144,9 @@ func (s *Server) doReport(r errorReport) error {
 			return err
 		}
 		if r.RunID != "" {
-			msg := "erro de uma run de relatório automático: não gera novo relatório"
+			msg := "error from an automatic-report run: no new report is generated"
 			if rep != nil {
-				msg = "erro já reportado: " + rep.Link()
+				msg = "error already reported: " + rep.Link()
 			}
 			s.runEvent(r.RunID, "info", msg)
 		}
@@ -187,13 +187,13 @@ func (s *Server) doReport(r errorReport) error {
 	switch outcome {
 	case store.ErrorDeduped:
 		s.log.Info("error already reported", "kind", r.Kind, "project", r.Project, "op", what, "report", rep.Link(), "count", rep.Count)
-		s.runEvent(r.RunID, "info", "erro já reportado: "+rep.Link())
+		s.runEvent(r.RunID, "info", "error already reported: "+rep.Link())
 	case store.ErrorReported:
 		s.log.Warn("error reported to drover", "kind", r.Kind, "project", r.Project, "op", what, "ingest", rep.IngestID)
-		s.runEvent(r.RunID, "info", "erro reportado ao drover: ingest "+rep.IngestID)
+		s.runEvent(r.RunID, "info", "error reported to drover: ingest "+rep.IngestID)
 	case store.ErrorLimited:
 		s.log.Warn("error report skipped: daily limit reached", "kind", r.Kind, "project", r.Project, "op", what, "max_per_day", c.MaxPerDay)
-		s.runEvent(r.RunID, "warn", fmt.Sprintf("erro não reportado ao drover: limite diário (%d) atingido", c.MaxPerDay))
+		s.runEvent(r.RunID, "warn", fmt.Sprintf("error not reported to drover: daily limit (%d) reached", c.MaxPerDay))
 	}
 	return nil
 }
@@ -333,7 +333,7 @@ func truncate(s string, n int) string {
 }
 
 func reportTitle(what, normalized string) string {
-	return "Erro: " + nonEmpty(what, "desconhecido") + " — " + truncate(strings.TrimSpace(normalized), 80)
+	return "Error: " + nonEmpty(what, "unknown") + " — " + truncate(strings.TrimSpace(normalized), 80)
 }
 
 // fenced keeps text inside a markdown code block.
@@ -344,11 +344,11 @@ func fenced(s string) string {
 // reportBriefing is the issue body. It only carries the (already redacted)
 // error and events, never the title, description or spec of the task.
 func (s *Server) reportBriefing(r errorReport) string {
-	kinds := map[string]string{reportRun: "run", reportIngest: "ingest", reportProcess: "processo"}
+	kinds := map[string]string{reportRun: "run", reportIngest: "ingest", reportProcess: "process"}
 	var b strings.Builder
-	b.WriteString("Erro inesperado do próprio drover, reportado automaticamente.\n\n")
-	fmt.Fprintf(&b, "- **Tipo:** %s\n", kinds[r.Kind])
-	fmt.Fprintf(&b, "- **Projeto:** %s\n", nonEmpty(r.Project, "(servidor)"))
+	b.WriteString("Unexpected error in drover itself, reported automatically.\n\n")
+	fmt.Fprintf(&b, "- **Type:** %s\n", kinds[r.Kind])
+	fmt.Fprintf(&b, "- **Project:** %s\n", nonEmpty(r.Project, "(server)"))
 	if r.RunID != "" {
 		fmt.Fprintf(&b, "- **Run:** %s\n", r.RunID)
 	}
@@ -364,9 +364,9 @@ func (s *Server) reportBriefing(r errorReport) string {
 				}
 			}
 		}
-		fmt.Fprintf(&b, "- **Worker:** %s (versão %s)\n", r.Worker, nonEmpty(ver, "desconhecida"))
+		fmt.Fprintf(&b, "- **Worker:** %s (version %s)\n", r.Worker, nonEmpty(ver, "unknown"))
 	} else {
-		b.WriteString("- **Origem:** servidor (control plane)\n")
+		b.WriteString("- **Source:** server (control plane)\n")
 	}
 	if r.Workflow != "" {
 		fmt.Fprintf(&b, "- **Workflow:** %s\n", r.Workflow)
@@ -375,13 +375,13 @@ func (s *Server) reportBriefing(r errorReport) string {
 		fmt.Fprintf(&b, "- **Step:** %s (`%s`)\n", nonEmpty(r.Step, "?"), nonEmpty(r.StepType, "?"))
 	}
 	if r.Op != "" {
-		fmt.Fprintf(&b, "- **Operação:** %s\n", r.Op)
+		fmt.Fprintf(&b, "- **Operation:** %s\n", r.Op)
 	}
-	fmt.Fprintf(&b, "- **Ocorrências:** %d (primeira em %s)\n", max(r.Count, 1), r.FirstAt.UTC().Format(time.RFC3339))
-	b.WriteString("\n## Mensagem de erro\n\n")
+	fmt.Fprintf(&b, "- **Occurrences:** %d (first at %s)\n", max(r.Count, 1), r.FirstAt.UTC().Format(time.RFC3339))
+	b.WriteString("\n## Error message\n\n")
 	b.WriteString(fenced(truncate(r.Message, maxReportMessage)))
 	if len(r.Events) > 0 {
-		b.WriteString("\n## Últimos eventos error/warn da run\n\n")
+		b.WriteString("\n## Last error/warn events of the run\n\n")
 		var lines []string
 		for _, e := range r.Events {
 			step := ""
@@ -394,11 +394,11 @@ func (s *Server) reportBriefing(r errorReport) string {
 		b.WriteString(fenced(strings.Join(lines, "\n")))
 	}
 	b.WriteString(`
-## O que fazer
+## What to do
 
-Investigue a causa deste erro no código do drover e corrija-a com um teste que reproduza o problema.
-Se a causa for do projeto afetado, do ambiente ou de uma infraestrutura externa (e não do drover),
-não altere o código: responda ` + "`blocked`" + ` explicando o motivo.
+Investigate the cause of this error in the drover code and fix it with a test that reproduces the problem.
+If the cause is in the affected project, the environment or external infrastructure (not drover),
+do not change the code: answer ` + "`blocked`" + ` and explain why.
 `)
 	return b.String()
 }

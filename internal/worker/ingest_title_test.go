@@ -13,16 +13,17 @@ import (
 )
 
 func TestCleanTitle(t *testing.T) {
-	long := strings.Repeat("palavra ", 20)
+	long := strings.Repeat("word ", 20)
 	for in, want := range map[string]string{
-		"Adicionar título gerado por IA na Inbox":               "Adicionar título gerado por IA na Inbox",
-		"\n\n  \"Gerar título com IA para briefings\".  \nmais": "Gerar título com IA para briefings",
-		"# Título: **Corrigir login no Safari**":                "Corrigir login no Safari",
-		"Title: `Fix the CI cache`.":                            "Fix the CI cache",
-		"> - “Migrar o banco”":                                  "Migrar o banco",
-		"":                                                      "",
-		"  \n ** \n":                                            "",
-		"\"\"":                                                  "",
+		"Add AI-generated title to the Inbox":                       "Add AI-generated title to the Inbox",
+		"\n\n  \"Generate a title with AI for briefings\".  \nmore": "Generate a title with AI for briefings",
+		"# Título: **Corrigir login no Safari**":                    "Corrigir login no Safari",
+		"# Title: **Fix login on Safari**":                          "Fix login on Safari",
+		"Title: `Fix the CI cache`.":                                "Fix the CI cache",
+		"> - “Migrate the database”":                                "Migrate the database",
+		"":                                                          "",
+		"  \n ** \n":                                                "",
+		"\"\"":                                                      "",
 	} {
 		if got := cleanTitle(in); got != want {
 			t.Errorf("cleanTitle(%q) = %q, want %q", in, got, want)
@@ -35,8 +36,8 @@ func TestCleanTitle(t *testing.T) {
 }
 
 func TestTitleBriefing(t *testing.T) {
-	got := titleBriefing("veja ![print](attachment:att_abc) e [o doc](https://x.y/z) <!-- drover:attachment:att_abc -->")
-	if got != "veja [imagem] e o doc" {
+	got := titleBriefing("see ![print](attachment:att_abc) and [the doc](https://x.y/z) <!-- drover:attachment:att_abc -->")
+	if got != "see [image] and the doc" {
 		t.Fatalf("got %q", got)
 	}
 	if r := []rune(titleBriefing(strings.Repeat("a", 20000))); len(r) > maxTitleBrief+5 {
@@ -75,12 +76,12 @@ func measured(out string) *agent.Result {
 
 func TestIngestGeneratedTitle(t *testing.T) {
 	rs := newResultServer(t, "/ingest/in1/result")
-	f := &pingRunnerFake{res: measured("Título: \"Fazer X para Y\".")}
+	f := &pingRunnerFake{res: measured("Título: \"Do X for Y\".")}
 	w, _, tr, in := titleWorker(t, rs, f)
 	w.processIngestItem(context.Background(), in)
 
 	res := lastResult(t, rs)
-	if res.Task == nil || res.Task.Title != "Fazer X para Y" || tr.createN != 1 {
+	if res.Task == nil || res.Task.Title != "Do X for Y" || tr.createN != 1 {
 		t.Fatalf("task = %+v, create = %d", res.Task, tr.createN)
 	}
 	if len(res.Calls) != 1 || res.Calls[0].Step != stepIngestTitle || res.Calls[0].CostUSD != 0.001 {
@@ -93,14 +94,14 @@ func TestIngestGeneratedTitle(t *testing.T) {
 
 func TestIngestGeneratedTitleInternalTask(t *testing.T) {
 	rs := newResultServer(t, "/ingest/in1/result")
-	f := &pingRunnerFake{res: measured("Fazer X para Y")}
+	f := &pingRunnerFake{res: measured("Do X for Y")}
 	w, _, tr, in := titleWorker(t, rs, f)
 	no := false
 	w.bundles["p"].Project.ExternalWrites.TaskCreate = &no
 	w.processIngestItem(context.Background(), in)
 
 	res := lastResult(t, rs)
-	if res.Task == nil || !res.Task.Internal || res.Task.Title != "Fazer X para Y" || tr.createN != 0 {
+	if res.Task == nil || !res.Task.Internal || res.Task.Title != "Do X for Y" || tr.createN != 0 {
 		t.Fatalf("task = %+v, create = %d", res.Task, tr.createN)
 	}
 }
