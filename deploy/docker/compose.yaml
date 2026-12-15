@@ -7,8 +7,8 @@ services:
     build:
       context: ../..
       args:
-        VERSION: ${VERSION:-dev}
-    image: drover:${VERSION:-dev}
+        VERSION: ${VERSION:-v0.1.0} # x-release-please-version
+    image: drover:${VERSION:-v0.1.0} # x-release-please-version
     restart: unless-stopped
     env_file:
       - path: .env                     # plain VPS: cp .env.example .env
