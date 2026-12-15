@@ -120,12 +120,13 @@ type Engine struct {
 	Workflow *config.Workflow
 	State    *State
 
-	Layout   workspace.Layout
-	Env      *workspace.Env
-	Secrets  *secrets.Resolver
-	Tracker  tracker.Tracker
-	Agent    agent.Runner
-	Reporter Reporter
+	Layout     workspace.Layout
+	Env        *workspace.Env
+	Secrets    *secrets.Resolver
+	Tracker    tracker.Tracker
+	Agent      agent.Runner
+	Reporter   Reporter
+	HostExtras agent.Extras
 
 	calls       []protocol.UsageRecord
 	Attachments attachments.Fetcher
@@ -136,6 +137,7 @@ type Engine struct {
 	git           *workspace.Git
 	curStep       string
 	hostSetupDone bool
+	skillsDone    bool
 	guarded       bool
 	resumed       bool
 	jump          string
@@ -397,6 +399,12 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 		}
 	}
 	if err := e.ensureHostSetup(ctx, step.ID); err != nil {
+		if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
+			st.InStep = ""
+		}
+		return "", err
+	}
+	if err := e.ensureSkills(ctx, step.ID); err != nil {
 		if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
 			st.InStep = ""
 		}

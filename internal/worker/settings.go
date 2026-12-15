@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sync"
 
@@ -150,9 +151,10 @@ func (w *Worker) hostExtras() agent.Extras {
 	var e agent.Extras
 	for _, s := range w.settings.Skills {
 		if !s.Disabled {
-			e.Skills = append(e.Skills, agent.Skill{Name: s.Name, Description: s.Description, Body: s.Body})
+			e.Skills = append(e.Skills, agent.Skill{Name: s.Name, Description: s.Description, Body: s.Body, Source: s.Source})
 		}
 	}
+	e.SkillsCache = filepath.Join(w.cfg.DataDir, "host-skills-src")
 	e.MCPServers = maps.Clone(w.settings.MCPServers)
 	return e
 }

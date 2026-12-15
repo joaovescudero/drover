@@ -208,3 +208,42 @@ func TestWorkerHistoryTrim(t *testing.T) {
 		t.Fatalf("%d samples, want %d", n, historyLen)
 	}
 }
+
+func TestValidateSkillSources(t *testing.T) {
+	ok := []protocol.Skill{
+		{Name: "pack", Source: &config.SkillSource{Type: "command", Run: "npx -y skills add o/r -a claude-code -y"}},
+		{Name: "repo", Description: "note", Source: &config.SkillSource{Type: "git", URL: "https://github.com/o/r.git", Path: "skills/"}},
+		{Name: "ssh", Source: &config.SkillSource{Type: "git", URL: "git@github.com:o/r.git", Ref: "v1.2.0"}},
+		{Name: "inline", Description: "d", Body: "b"},
+	}
+	if err := validateExtras(ok, nil, "mcp_servers"); err != nil {
+		t.Fatal(err)
+	}
+	if ok[0].Source.Timeout.D() != 5*time.Minute || ok[1].Source.Ref != "main" || ok[1].Source.Path != "skills" {
+		t.Fatalf("defaults not filled: %+v %+v", ok[0].Source, ok[1].Source)
+	}
+	long := strings.Repeat("x", 4<<10+1)
+	for _, c := range []struct {
+		sk   protocol.Skill
+		want string
+	}{
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "zip"}}, "invalid"},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{}}, "type is required"},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "command"}}, "run is required"},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "command", Run: long}}, "run is required"},
+		{protocol.Skill{Name: "a", Body: "b", Source: &config.SkillSource{Type: "command", Run: "x"}}, "exclusive"},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "command", Run: "x", Timeout: config.Duration(5 * time.Second)}}, "between 10s and 30m"},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "command", Run: "x", Timeout: config.Duration(31 * time.Minute)}}, "between 10s and 30m"},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "git"}}, "url is required"},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "git", URL: "file:///tmp/x"}}, "must be https://"},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "git", URL: "https://u:p@h/o/r"}}, "must be https://"},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "git", URL: "https://h/o/r", Path: "a/../../b"}}, "without .."},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "git", URL: "https://h/o/r", Path: "/etc"}}, "without .."},
+		{protocol.Skill{Name: "a", Source: &config.SkillSource{Type: "git", URL: "https://h/o/r", Ref: "--upload-pack=x"}}, "branch or tag"},
+		{protocol.Skill{Name: "a", Body: "b"}, "description is required"},
+	} {
+		if err := validateExtras([]protocol.Skill{c.sk}, nil, "mcp_servers"); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%+v: err=%v, want %q", c.sk.Source, err, c.want)
+		}
+	}
+}

@@ -266,3 +266,82 @@ drover projects initech --set ai.model=yaml         # "yaml" removes the overrid
 drover projects initech --json > s.json && drover projects initech --apply s.json
 drover projects initech --reset                     # everything back to project.yaml
 ```
+
+#### External skill sources
+
+Besides inline skills (name, description and the `SKILL.md` body), a skill
+entry (project or host) can come from outside, with `source` in place of
+`body`. In the dashboard, pick **Command** or **Git** in the skill editor; in
+the CLI, use `--json` / `--apply`:
+
+```json
+{"skills": [
+  {"name": "frontend", "source": {"type": "command",
+    "run": "npx -y skills add vercel-labs/agent-skills --skill frontend-design -a claude-code -y",
+    "timeout": "5m"}},
+  {"name": "team", "description": "team skills", "source": {"type": "git",
+    "url": "https://github.com/org/skills.git", "ref": "v1.2.0", "path": "skills"}}
+]}
+```
+
+- With `source`, `name` is the entry's label (enable/disable, cache) and
+  `description` is just a note. One entry can install **several** skills,
+  named after the directories the source produced, with the description from
+  each `SKILL.md` frontmatter (`name` and `description` are required). Scripts
+  and references next to the `SKILL.md` come along.
+- `command`: runs on the worker, without sudo, in an empty temporary
+  directory, with a temporary `HOME` and the rest of the environment the same
+  as the steps'. It installs whatever shows up in `.claude/skills/*/` of that
+  directory or of the `HOME` (`-g`). Nothing is written to the real `HOME` or
+  the project's. Timeout between 10s and 30m (default 5m).
+- `git`: a public repository (https) or one with ssh already set up on the
+  host; no managed auth. `ref` is a branch or tag (default `main`); `path` is
+  a skill (has a `SKILL.md`) or a directory of skills (subdirectories with a
+  `SKILL.md`).
+- **Cache**: the result stays on the worker in
+  `<data>/projects/<id>/skills-src/<hash>/` (host skills in
+  `<data>/host-skills-src/`) and is fetched again only when `type`, `run`,
+  `url`, `ref` or `path` change. There is no periodic refresh: **pin the
+  version** (`owner/repo#v1.2.0` in `skills add`, `ref: v1.2.0` in git).
+  Concurrent runs fetch only once; caches of removed entries are deleted after
+  1h unused.
+- **Failure** (exit ≠ 0, timeout, no `SKILL.md`, frontmatter without
+  `name`/`description`, a directory name outside `^[a-z0-9][a-z0-9-]{0,63}$`,
+  more than 20 MB) without a valid cache is an **environment** failure, like
+  `host_setup`: the run stops at its first step with the entry and the tail of
+  the output (secrets redacted); fix it and retry. Symlinks inside skills are
+  not copied.
+- Precedence and management are the same as for inline skills: the project's
+  wins over the host's; between entries of the same owner the first in the
+  list wins (with a warning in the run log); a skill installed by hand with
+  the same name is left alone; disabling or removing the entry removes its
+  skills on the next run.
+- **Risk**: the command is arbitrary code run on the worker from the
+  dashboard, like a stdio MCP. Only dashboard admins should configure it.
+- `npx`/`node` (or `git`) do not ship with the worker. Install them with
+  [`host_setup`](#host-dependencies-host_setup) and, if they are not on the
+  worker's `PATH`, point to them in the command: `$DROVER_HOST_HOME` is the
+  steps' `HOME` (where `host_setup` installs).
+
+```yaml
+host_setup:
+  - name: node
+    os: [linux]
+    check: '"$HOME/.local/node/bin/node" --version | grep -q "^v22\."'
+    run: |
+      set -euo pipefail
+      v=22.12.0; a=$(uname -m); [ "$a" = x86_64 ] && a=x64; [ "$a" = aarch64 ] && a=arm64
+      t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+      curl -fsSL "https://nodejs.org/dist/v$v/node-v$v-linux-$a.tar.xz" | tar xJ -C "$t"
+      rm -rf "$HOME/.local/node" && mkdir -p "$HOME/.local" && mv "$t/node-v$v-linux-$a" "$HOME/.local/node"
+```
+
+```json
+{"name": "frontend", "source": {"type": "command",
+  "run": "PATH=\"$DROVER_HOST_HOME/.local/node/bin:$PATH\" npx -y skills add vercel-labs/agent-skills#v1.0.0 --skill frontend-design -a claude-code -y"}}
+```
+
+- The `skills` CLI may install a copy in `.agents/skills` and a link in
+  `.claude/skills`: links pointing inside the temporary directory are accepted
+  (or use `--copy`).
+- Old workers ignore `source`: update server and workers together.

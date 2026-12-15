@@ -6,16 +6,62 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
 const SettingsFile = "project.settings.json"
 
 type Skill struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Body        string `json:"body"`
-	Disabled    bool   `json:"disabled,omitempty"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Body        string       `json:"body"`
+	Source      *SkillSource `json:"source,omitempty"`
+	Disabled    bool         `json:"disabled,omitempty"`
+}
+
+const (
+	SkillSourceCommand = "command"
+	SkillSourceGit     = "git"
+)
+
+type SkillSource struct {
+	Type    string   `json:"type"`
+	Run     string   `json:"run,omitempty"`
+	Timeout Duration `json:"timeout,omitempty"`
+	URL     string   `json:"url,omitempty"`
+	Ref     string   `json:"ref,omitempty"`
+	Path    string   `json:"path,omitempty"`
+}
+
+const SkillSourceDefaultTimeout = 5 * time.Minute
+
+func (s *SkillSource) Label() string {
+	switch s.Type {
+	case SkillSourceCommand:
+		r := strings.Join(strings.Fields(s.Run), " ")
+		if len(r) > 60 {
+			r = r[:57] + "…"
+		}
+		return r
+	case SkillSourceGit:
+		u := strings.TrimSuffix(strings.TrimSuffix(s.URL, "/"), ".git")
+		if i := strings.LastIndexAny(u, "/:"); i >= 0 {
+			if j := strings.LastIndexAny(u[:i], "/:"); j >= 0 {
+				u = u[j+1:]
+			}
+		}
+		ref := s.Ref
+		if ref == "" {
+			ref = "main"
+		}
+		l := "git " + u + "@" + ref
+		if s.Path != "" {
+			l += ":" + s.Path
+		}
+		return l
+	}
+	return s.Type
 }
 
 type ProjectSettings struct {

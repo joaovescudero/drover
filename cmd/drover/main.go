@@ -828,7 +828,14 @@ func workersCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, id 
 		if p == "" {
 			p = "all assigned"
 		}
-		fmt.Fprintf(tw, "projects\t%s\nskills\t%s\nmcp servers\t%s\n", p, strings.Join(cf.Skills, ", "), strings.Join(cf.MCPServers, ", "))
+		skills := cf.Skills
+		if len(w.Settings.Skills) > 0 {
+			skills = nil
+			for _, s := range w.Settings.Skills {
+				skills = append(skills, skillLabel(s))
+			}
+		}
+		fmt.Fprintf(tw, "projects\t%s\nskills\t%s\nmcp servers\t%s\n", p, strings.Join(skills, ", "), strings.Join(cf.MCPServers, ", "))
 	}
 	state := "none (worker.yaml)"
 	if w.Settings.Version != "" {

@@ -42,6 +42,7 @@ old one `Status: superseded by NNNN` instead of deleting it.
 - [0020. Agent slots, quota waits and host check locks](0020-agent-slots-quota-waits-and-host-locks.md)
 - [0021. Branch and base policy: rebase only before the first push, then merge](0021-branch-and-base-policy.md)
 - [0022. Template data and the spec review gate](0022-templates-and-spec-review.md)
+- [0029. External skill sources installed by the worker](0029-external-skill-sources.md)
 
 ### Integrations
 

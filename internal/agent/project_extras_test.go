@@ -9,6 +9,7 @@ import (
 
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/secrets"
+	"github.com/joaovescudero/drover/internal/skillsrc"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
@@ -72,5 +73,32 @@ func TestProjectExtrasWinOverHost(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(skills, "off")); !os.IsNotExist(err) {
 		t.Fatalf("disabled project skill installed: %v", err)
+	}
+}
+
+func TestNewUsesCachedSkillSources(t *testing.T) {
+	dir := t.TempDir()
+	layout := workspace.NewLayout(dir, "demo")
+	src := &config.SkillSource{Type: "command", Run: "true"}
+	p := &config.Project{ID: "demo", AI: config.AIConfig{Provider: "claude-code", Binary: "claude"},
+		Skills: []config.Skill{{Name: "style", Description: "d", Body: "b"}, {Name: "pack", Source: src}}}
+	skills := filepath.Join(layout.ClaudeDir(), "skills")
+	if _, err := New(p, layout, &workspace.Env{}, secrets.NewStatic("demo", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(skills); !os.IsNotExist(err) {
+		t.Fatalf("installed without the external entry cached: %v", err)
+	}
+	cache := filepath.Join(ProjectSkillsCache(layout), skillsrc.Key(*src))
+	os.MkdirAll(filepath.Join(cache, "ext"), 0o700)
+	os.WriteFile(filepath.Join(cache, "ext", "SKILL.md"), []byte("---\nname: ext\ndescription: d\n---\n"), 0o600)
+	os.WriteFile(filepath.Join(cache, ".drover-skills.json"), []byte(`["ext"]`), 0o600)
+	if _, err := New(p, layout, &workspace.Env{}, secrets.NewStatic("demo", nil)); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"style", "ext"} {
+		if _, err := os.Stat(filepath.Join(skills, n, "SKILL.md")); err != nil {
+			t.Fatalf("%s: %v", n, err)
+		}
 	}
 }
