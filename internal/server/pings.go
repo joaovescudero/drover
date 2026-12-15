@@ -275,7 +275,7 @@ func (s *Server) hPing(w http.ResponseWriter, r *http.Request) {
 	}
 	owner := s.pingOwner(id)
 	if owner == "" {
-		httpErr(w, 409, "nenhum worker online para este projeto")
+		httpErr(w, 409, "no worker online for this project")
 		return
 	}
 	if err := s.store.RequestPing(id, time.Now()); err != nil {

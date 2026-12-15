@@ -1,5 +1,5 @@
 // Package attachments handles images pasted in the dashboard: references in
-// markdown text (`![imagem-1.png](attachment:att_x)`), and downloading them
+// markdown text (`![image-1.png](attachment:att_x)`), and downloading them
 // from the control plane to local files that agents and the gh CLI can read.
 package attachments
 

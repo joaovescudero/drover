@@ -35,10 +35,10 @@ func TestLiveActivityPayloadGolden(t *testing.T) {
 		ev   LAEvent
 	}{
 		{"liveactivity_update.json", LAEvent{Event: LAEventUpdate, Timestamp: time.Unix(1_700_000_100, 500_000_000),
-			Step: "implement", Status: "running", WaitingFor: "approval", StartedAt: created, Message: "Aguardando aprovação do plano",
+			Step: "implement", Status: "running", WaitingFor: "approval", StartedAt: created, Message: "Waiting for plan approval",
 			Dismissal: time.Unix(1_800_000_000, 0)}}, // ignored on update
 		{"liveactivity_end.json", LAEvent{Event: LAEventEnd, Timestamp: time.Unix(1_700_003_600, 0),
-			Step: "pr", Status: "succeeded", StartedAt: created.Add(999 * time.Millisecond), Message: "PR aberto: ação concluída",
+			Step: "pr", Status: "succeeded", StartedAt: created.Add(999 * time.Millisecond), Message: "PR opened: done ✓",
 			Dismissal: time.Unix(1_700_005_400, 0)}},
 	} {
 		b, err := LiveActivityPayload(c.ev)

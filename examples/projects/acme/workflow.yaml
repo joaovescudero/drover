@@ -125,12 +125,12 @@ steps:
   # Base moved while the PR was open: merge it in, let the agent resolve
   # conflicts, re-test, push and wait for CI again before merging.
   - id: sync
-    name: "Atualizar com a base"
+    name: "Update from base"
     type: git.sync_base
     max_visits: 5
 
   - id: resolve_conflicts
-    name: "Resolver conflitos"
+    name: "Resolve conflicts"
     type: agent
     when: "{{.Steps.sync.conflicts}}"
     with: { prompt_file: prompts/resolve-conflicts.md, session: continue, output: json }
@@ -182,9 +182,9 @@ steps:
   # done on the base) and the engine confirmed the branch matches the base:
   # explain on the task and finish without a PR. The task is left open.
   - id: no_code
-    name: "Concluída sem mudança de código"
+    name: "Done with no code change"
     type: tracker.comment
     with:
-      body: "🤖 Concluída sem mudança de código (sem PR): {{.Steps.implement.reason}}\n\n{{.Steps.implement.summary}}"
+      body: "🤖 Done with no code change (no PR): {{.Steps.implement.reason}}\n\n{{.Steps.implement.summary}}"
     continue_on_error: true
     next: end

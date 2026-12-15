@@ -346,7 +346,7 @@ func TestCloseE2E(t *testing.T) {
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if !fake.closed || len(fake.comments) != 1 || !strings.Contains(fake.comments[0], "Motivo: obsolete") {
+	if !fake.closed || len(fake.comments) != 1 || !strings.Contains(fake.comments[0], "Reason: obsolete") {
 		t.Fatalf("PR closed=%v comments=%v", fake.closed, fake.comments)
 	}
 	evs, _ := e.s.store.Events(id, 0, 100)

@@ -65,8 +65,11 @@ func TestGuardsTaskLimit(t *testing.T) {
 }
 
 func TestNormTitleAndFingerprint(t *testing.T) {
-	if a, b := normTitle("Corrigir  teste flaky: Lease!"), normTitle("corrigir teste FLAKY — lease"); a != b {
+	if a, b := normTitle("Fix  flaky test: Lease!"), normTitle("fix flaky test — lease"); a != b {
 		t.Fatalf("%q != %q", a, b)
+	}
+	if normTitle("Add authentication") != "add authentication" {
+		t.Fatal(normTitle("Add authentication"))
 	}
 	if normTitle("Ação de autenticação") != "acao de autenticacao" {
 		t.Fatal(normTitle("Ação de autenticação"))

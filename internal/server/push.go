@@ -231,21 +231,21 @@ func (s *Server) pushMessage(j pushJob) push.Message {
 	m := push.Message{Event: event, RunID: run.ID, Title: title}
 	switch event {
 	case push.EventApproval:
-		m.Body = "Aguardando aprovação em " + run.CurrentStep
+		m.Body = "Waiting for approval in " + run.CurrentStep
 		m.ApprovalKey = approvalKey(run)
 	case push.EventInput:
-		m.Body = "Aguardando respostas em " + run.CurrentStep
+		m.Body = "Waiting for answers in " + run.CurrentStep
 		m.ApprovalKey = approvalKey(run)
 	case push.EventFailed:
-		m.Body = "Falhou"
+		m.Body = "Failed"
 		if step := firstNonEmpty(j.errorStep, run.CurrentStep); step != "" {
-			m.Body += " em " + step
+			m.Body += " in " + step
 		}
 		if msg := strings.TrimSpace(run.Message); msg != "" {
 			m.Body += ": " + msg
 		}
 	case push.EventSucceeded:
-		m.Body = "Concluída com sucesso"
+		m.Body = "Completed successfully"
 		if run.PRURL != "" {
 			m.Body += "\n" + run.PRURL
 		}

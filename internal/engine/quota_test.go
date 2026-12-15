@@ -49,7 +49,7 @@ func quotaEngine(t *testing.T, fail int, reset time.Duration) (*Engine, *memRepo
 	return e, rep, ag
 }
 
-// TestQuotaWaitsAndRetries reproduces #134: the agent hits the 5-hour limit;
+// TestQuotaWaitsAndRetries is a regression test: the agent hits the 5-hour limit;
 // the step waits for the reset (waiting_for=quota) and runs again without
 // consuming retries (the step has none).
 func TestQuotaWaitsAndRetries(t *testing.T) {
@@ -63,12 +63,12 @@ func TestQuotaWaitsAndRetries(t *testing.T) {
 	for _, u := range rep.updates {
 		if u.WaitingFor == "quota" {
 			waits++
-			if u.CurrentStep != "refine" || !strings.Contains(u.Message, "aguardando reset") {
+			if u.CurrentStep != "refine" || !strings.Contains(u.Message, "waiting for reset") {
 				t.Errorf("update=%+v", u)
 			}
 		}
 	}
-	if waits != 2 || !strings.Contains(strings.Join(rep.snapshot(), "\n"), "warn cota do Claude esgotada") {
+	if waits != 2 || !strings.Contains(strings.Join(rep.snapshot(), "\n"), "warn Claude quota exhausted") {
 		t.Fatalf("waits=%d\n%s", waits, strings.Join(rep.snapshot(), "\n"))
 	}
 }
@@ -77,7 +77,7 @@ func TestQuotaBeyondMaxWaitFails(t *testing.T) {
 	shortQuota(t)
 	e, rep, ag := quotaEngine(t, 1, time.Hour)
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || !IsStepFailure(err) || !strings.Contains(err.Error(), "excede o teto") || ag.runs != 1 {
+	if status != protocol.StatusFailed || !IsStepFailure(err) || !strings.Contains(err.Error(), "exceeds the maximum wait") || ag.runs != 1 {
 		t.Fatalf("status=%s err=%v runs=%d\n%s", status, err, ag.runs, strings.Join(rep.snapshot(), "\n"))
 	}
 }
@@ -131,7 +131,7 @@ func TestQuotaGateHoldsAgentStep(t *testing.T) {
 	e, rep, _ := setup(t, gateFlow, nil, &fakeVCS{origin: newOrigin(t)}, nil)
 	e.Agent = ag
 	checks := 0
-	const msg = "cota de 7 dias configurada (70%) atingida: 72% usado, retoma em 12/12/2026 12:00 UTC"
+	const msg = "configured 7-day quota (70%) reached: 72% used, resumes at 2026-12-12 12:00 UTC"
 	e.QuotaGate = func() (bool, string) {
 		checks++
 		return checks <= 5, msg
@@ -160,7 +160,7 @@ func TestQuotaGateCancelled(t *testing.T) {
 	ag := &quotaAgent{fakeAgent: fakeAgent{act: func(dir, p string) string { return "ok" }}}
 	e, rep, _ := setup(t, gateFlow, nil, &fakeVCS{origin: newOrigin(t)}, nil)
 	e.Agent = ag
-	e.QuotaGate = func() (bool, string) { return true, "cota de 5 horas configurada (90%) atingida" }
+	e.QuotaGate = func() (bool, string) { return true, "configured 5-hour quota (90%) reached" }
 	rep.hook = func(u protocol.RunUpdate) {
 		if u.WaitingFor == "quota" {
 			rep.control.Cancelled = true
@@ -188,7 +188,7 @@ func (a *timeoutAgent) Run(ctx context.Context, r agent.Request, on func(agent.E
 	return &agent.Result{Output: "partial", SessionID: "s1", Duration: "1s"}, fmt.Errorf("%w after 1s", agent.ErrTimeout)
 }
 
-// TestAgentTimeoutIsStepFailure reproduces #239: an agent that times out
+// TestAgentTimeoutIsStepFailure is a regression test: an agent that times out
 // fails the work (no internal error report) and is not re-run by retries.
 func TestAgentTimeoutIsStepFailure(t *testing.T) {
 	flow := `

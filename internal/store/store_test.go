@@ -20,7 +20,7 @@ func TestAttachmentCRUD(t *testing.T) {
 	}
 	defer s.Close()
 	data := []byte("\x89PNG\r\n\x1a\nfake")
-	a, err := s.CreateAttachment("acme", "imagem-1.png", "image/png", data)
+	a, err := s.CreateAttachment("acme", "image-1.png", "image/png", data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestAttachmentCRUD(t *testing.T) {
 		t.Fatalf("attachment = %+v", a)
 	}
 	got, b, err := s.GetAttachment(a.ID)
-	if err != nil || !bytes.Equal(b, data) || got.Project != "acme" || got.Name != "imagem-1.png" || got.Mime != "image/png" {
+	if err != nil || !bytes.Equal(b, data) || got.Project != "acme" || got.Name != "image-1.png" || got.Mime != "image/png" {
 		t.Fatalf("get = %+v %q %v", got, b, err)
 	}
 	if _, _, err := s.GetAttachment("att_missing"); !errors.Is(err, ErrNotFound) {

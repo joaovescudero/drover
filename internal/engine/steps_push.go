@@ -31,16 +31,16 @@ var workflowFileRe = regexp.MustCompile("(?i)update workflow\\s+`?([^`\\s)]*/[^`
 // needs the workflow scope). On success it returns the number of commits
 // pushed.
 func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *workspace.Git, base string, args []string, pushErr error) (int, error) {
-	why := "a branch já existe no remoto"
+	why := "the branch already exists on the remote"
 	if _, err := g.Run(ctx, "ls-remote", "--exit-code", "--heads", "origin", e.State.Branch); err != nil {
 		merged, err := mergeBase(ctx, g, base)
 		switch {
 		case err != nil:
-			why = "o merge de origin/" + base + " falhou (" + firstLine(err.Error()) + ")"
+			why = "the merge of origin/" + base + " failed (" + firstLine(err.Error()) + ")"
 		case !merged:
-			why = "a branch já contém origin/" + base
+			why = "the branch already contains origin/" + base
 		default:
-			e.Reporter.Event(stepID, "warn", fmt.Sprintf("base %s avançou com mudanças em workflows; merge de origin/%s antes do primeiro push", base, base))
+			e.Reporter.Event(stepID, "warn", fmt.Sprintf("base %s moved ahead with workflow changes; merging origin/%s before the first push", base, base))
 			n, err := g.Ahead(ctx, "origin/"+base)
 			if err != nil {
 				return 0, err
@@ -52,7 +52,7 @@ func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *works
 			} else {
 				pushErr = err
 			}
-			why = "a recusa persistiu depois do merge de origin/" + base
+			why = "the refusal persisted after merging origin/" + base
 		}
 	}
 	file := ".github/workflows/"
@@ -60,9 +60,9 @@ func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *works
 		file = m[1]
 	}
 	return 0, envf("%s", e.Secrets.Redact(fmt.Sprintf(
-		"o GitHub recusou o push de %s (alteração em `%s`): o token git do projeto não tem permissão para alterar .github/workflows/ (%s). "+
-			"Para resolver: token do gh → `gh auth refresh -h github.com -s workflow`; classic PAT → incluir o escopo `workflow`; "+
-			"fine-grained → permissão \"Workflows: write\"",
+		"GitHub refused the push of %s (change to `%s`): the project's git token lacks permission to change .github/workflows/ (%s). "+
+			"To fix: gh token → `gh auth refresh -h github.com -s workflow`; classic PAT → include the `workflow` scope; "+
+			"fine-grained → \"Workflows: write\" permission",
 		e.State.Branch, file, why)))
 }
 

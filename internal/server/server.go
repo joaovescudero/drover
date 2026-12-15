@@ -400,7 +400,7 @@ func (s *Server) reloadProjects() []errorReport {
 			}
 			id := e.Name()
 			if prev, taken := next[id]; taken {
-				prev.conflict = fmt.Sprintf("id %s existe no projects_dir local e na fonte externa; usando o local", id)
+				prev.conflict = fmt.Sprintf("id %s exists in the local projects_dir and in the external source; using the local one", id)
 				next[id] = prev
 				conflicts = append(conflicts, id)
 				continue
@@ -2046,7 +2046,7 @@ func attachmentName(name, mime string) string {
 	}
 	ext := attachments.Ext(mime)
 	if name == "" {
-		return "imagem." + ext
+		return "image." + ext
 	}
 	if e := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), ".")); e != ext && !(ext == "jpg" && e == "jpeg") {
 		name += "." + ext
@@ -2065,7 +2065,7 @@ func (s *Server) hUploadAttachment(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			httpErr(w, http.StatusRequestEntityTooLarge, "imagem maior que 10 MB")
+			httpErr(w, http.StatusRequestEntityTooLarge, "image larger than 10 MB")
 			return
 		}
 		httpErr(w, 400, err.Error())
@@ -2073,7 +2073,7 @@ func (s *Server) hUploadAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	mime := http.DetectContentType(data)
 	if _, ok := attachments.Allowed[mime]; !ok || len(data) == 0 {
-		httpErr(w, http.StatusUnsupportedMediaType, "tipo não suportado ("+mime+"); use png, jpeg, gif ou webp")
+		httpErr(w, http.StatusUnsupportedMediaType, "unsupported type ("+mime+"); use png, jpeg, gif or webp")
 		return
 	}
 	a, err := s.store.CreateAttachment(project, attachmentName(r.URL.Query().Get("name"), mime), mime, data)

@@ -48,7 +48,7 @@ func TestEvaluateWindows(t *testing.T) {
 		}
 	}
 	st := Evaluate(Input{Caps: Caps{Max7dPct: 70}, Usage: u(10, 72), Now: now})
-	if msg := st.Message(time.UTC); msg != "cota de 7 dias configurada (70%) atingida: 72% usado, retoma em 12/12/2026 12:00 UTC" {
+	if msg := st.Message(time.UTC); msg != "configured 7-day quota (70%) reached: 72% used, resumes at 2026-12-12 12:00 UTC" {
 		t.Fatalf("msg = %q", msg)
 	}
 	if !st.SevenDay.Blocked || st.FiveHour.Blocked || st.Source != "subscription" {
@@ -114,7 +114,7 @@ func TestEvaluateBudget(t *testing.T) {
 	spent := []Spend{{now.Add(-20 * time.Hour), 8}, {now.Add(-2 * time.Hour), 10}, {now.Add(-30 * time.Hour), 50}, {now.Add(-time.Hour), 4}}
 	st := Evaluate(Input{Caps: Caps{BudgetUSDPerDay: 20}, Spent: spent, Now: now})
 	if !st.Blocked || st.Window != InBudget || st.Source != "budget" || st.Budget.Spent24h != 22 ||
-		!st.Until.Equal(now.Add(4*time.Hour)) || !strings.Contains(st.Detail, "US$ 20.00") {
+		!st.Until.Equal(now.Add(4*time.Hour)) || !strings.Contains(st.Detail, "$20.00") {
 		t.Fatalf("state = %+v budget=%+v", st, st.Budget)
 	}
 	if st := Evaluate(Input{Caps: Caps{BudgetUSDPerDay: 30}, Spent: spent, Now: now}); st.Blocked {

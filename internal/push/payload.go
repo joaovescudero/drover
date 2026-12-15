@@ -20,7 +20,7 @@ const (
 
 // Notification categories the app registers actions for.
 const (
-	CategoryApproval  = "APPROVAL"   // Aprovar / Pedir mudanças / Rejeitar
+	CategoryApproval  = "APPROVAL"   // Approve / Request changes / Reject
 	CategoryInput     = "INPUT"      // answers are typed in the app: open the run
 	CategoryRunStatus = "RUN_STATUS" // open the run
 )

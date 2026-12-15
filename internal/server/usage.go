@@ -296,7 +296,7 @@ func buildUsageReport(rows []store.UsageRow, q usageQuery, prevFrom time.Time,
 			// Calls of no run or cycle (inbox title generation): one
 			// line per project.
 			key = "i" + r.Project
-			r.TaskKey, r.TaskTitle = "Inbox", "títulos gerados por IA"
+			r.TaskKey, r.TaskTitle = "Inbox", "AI-generated titles"
 		}
 		t := tasks[key]
 		if t == nil {

@@ -248,7 +248,7 @@ type projSource interface {
 }
 
 // errAuthRefused is returned on HTTP 401/403 (never with the token).
-var errAuthRefused = errors.New("autenticação recusada pela fonte")
+var errAuthRefused = errors.New("authentication refused by the source")
 
 // sourceManager holds the source, its status and the sync coalescing.
 type sourceManager struct {

@@ -192,7 +192,7 @@ func (a *archiveSource) fetch(ctx context.Context, token string) (func(context.C
 		return nil, fmt.Errorf("download: %v", err)
 	}
 	if n > archiveMaxDownload {
-		return nil, fmt.Errorf("arquivo maior que o limite de %d MB", archiveMaxDownload>>20)
+		return nil, fmt.Errorf("archive larger than the limit of %d MB", archiveMaxDownload>>20)
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	etag, lastMod := resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
@@ -274,11 +274,11 @@ func archivePrefix(dir, path string) (string, error) {
 func safeEntryName(name string) (string, error) {
 	n := strings.ReplaceAll(name, "\\", "/")
 	if strings.HasPrefix(n, "/") || (len(n) > 1 && n[1] == ':') {
-		return "", fmt.Errorf("entrada com caminho absoluto recusada: %q", name)
+		return "", fmt.Errorf("entry with absolute path refused: %q", name)
 	}
 	for _, part := range strings.Split(n, "/") {
 		if part == ".." {
-			return "", fmt.Errorf("entrada com .. recusada: %q", name)
+			return "", fmt.Errorf("entry with .. refused: %q", name)
 		}
 	}
 	c := filepath.Clean(filepath.FromSlash(n))
@@ -286,7 +286,7 @@ func safeEntryName(name string) (string, error) {
 		return "", nil
 	}
 	if !filepath.IsLocal(c) {
-		return "", fmt.Errorf("entrada fora do diretório recusada: %q", name)
+		return "", fmt.Errorf("entry outside the directory refused: %q", name)
 	}
 	return c, nil
 }
@@ -304,18 +304,18 @@ func extractArchive(f *os.File, size int64, dst string) error {
 	case len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b:
 		gz, err := gzip.NewReader(br)
 		if err != nil {
-			return fmt.Errorf("arquivo inválido (gzip): %v", err)
+			return fmt.Errorf("invalid archive (gzip): %v", err)
 		}
 		defer gz.Close()
 		return extractTar(tar.NewReader(gz), dst)
 	case bytes.HasPrefix(magic, []byte("PK\x03\x04")) || bytes.HasPrefix(magic, []byte("PK\x05\x06")):
 		zr, err := zip.NewReader(f, size)
 		if err != nil {
-			return fmt.Errorf("arquivo inválido (zip): %v", err)
+			return fmt.Errorf("invalid archive (zip): %v", err)
 		}
 		return extractZip(zr, dst)
 	}
-	return errors.New("arquivo inválido: formato não reconhecido (esperado .tar.gz ou .zip)")
+	return errors.New("invalid archive: unrecognized format (expected .tar.gz or .zip)")
 }
 
 type extractBudget struct{ entries, bytes int64 }
@@ -323,7 +323,7 @@ type extractBudget struct{ entries, bytes int64 }
 func (b *extractBudget) entry() error {
 	b.entries++
 	if b.entries > int64(archiveMaxEntries) {
-		return fmt.Errorf("arquivo com mais de %d entradas", archiveMaxEntries)
+		return fmt.Errorf("archive with more than %d entries", archiveMaxEntries)
 	}
 	return nil
 }
@@ -343,10 +343,10 @@ func (b *extractBudget) write(dst string, r io.Reader) error {
 		err = cerr
 	}
 	if err != nil {
-		return fmt.Errorf("arquivo inválido: %v", err)
+		return fmt.Errorf("invalid archive: %v", err)
 	}
 	if b.bytes > archiveMaxExtract {
-		return fmt.Errorf("conteúdo extraído maior que o limite de %d MB", archiveMaxExtract>>20)
+		return fmt.Errorf("extracted content larger than the limit of %d MB", archiveMaxExtract>>20)
 	}
 	return nil
 }
@@ -359,7 +359,7 @@ func extractTar(tr *tar.Reader, dst string) error {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("arquivo inválido (tar): %v", err)
+			return fmt.Errorf("invalid archive (tar): %v", err)
 		}
 		if err := b.entry(); err != nil {
 			return err
@@ -410,7 +410,7 @@ func extractZip(zr *zip.Reader, dst string) error {
 		case mode&fs.ModeType == 0:
 			rc, err := zf.Open()
 			if err != nil {
-				return fmt.Errorf("arquivo inválido (zip): %v", err)
+				return fmt.Errorf("invalid archive (zip): %v", err)
 			}
 			err = b.write(filepath.Join(dst, name), rc)
 			rc.Close()

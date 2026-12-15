@@ -190,20 +190,20 @@ func Evaluate(in Input) State {
 		switch {
 		case w.Status == "rejected":
 			w.Blocked, st.Rejected = true, true
-			st.Detail = fmt.Sprintf("cota da assinatura esgotada (janela de %s)", label)
+			st.Detail = fmt.Sprintf("subscription quota exhausted (%s window)", label)
 		case w.Max > 0 && w.Known && w.Pct >= w.Max:
 			w.Blocked = true
-			st.Detail = fmt.Sprintf("cota de %s configurada (%s) atingida: %s usado", label, fmtPct(w.Max), fmt.Sprintf("%.0f%%", w.Pct))
+			st.Detail = fmt.Sprintf("configured %s quota (%s) reached: %s used", label, fmtPct(w.Max), fmt.Sprintf("%.0f%%", w.Pct))
 		default:
 			return
 		}
 		st.Blocked, st.Window, st.Until = true, name, w.ResetsAt
 	}
-	block(&st.SevenDay, SevenDay, "7 dias")
-	block(&st.FiveHour, FiveHour, "5 horas")
+	block(&st.SevenDay, SevenDay, "7-day")
+	block(&st.FiveHour, FiveHour, "5-hour")
 	if !st.Blocked && st.Budget != nil && st.Budget.Blocked {
 		st.Blocked, st.Window, st.Until = true, InBudget, st.Budget.Until
-		st.Detail = fmt.Sprintf("orçamento diário configurado (US$ %.2f) atingido: US$ %.2f nas últimas 24h", st.Budget.Max, st.Budget.Spent24h)
+		st.Detail = fmt.Sprintf("configured daily budget ($%.2f) reached: $%.2f in the last 24h", st.Budget.Max, st.Budget.Spent24h)
 	}
 	return st
 }
@@ -214,12 +214,12 @@ func (s State) Message(loc *time.Location) string {
 		return ""
 	}
 	if s.Until.IsZero() {
-		return s.Detail + ", reavaliando periodicamente"
+		return s.Detail + ", rechecking periodically"
 	}
 	if loc == nil {
 		loc = time.Local
 	}
-	return s.Detail + ", retoma em " + s.Until.In(loc).Format("02/01/2006 15:04 MST")
+	return s.Detail + ", resumes at " + s.Until.In(loc).Format("2006-01-02 15:04 MST")
 }
 
 // spent sums the costs within the budget window and, when the total is at

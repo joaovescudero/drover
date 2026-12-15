@@ -111,7 +111,7 @@ func TestPushNetworkFailureIsEnvFailure(t *testing.T) {
 	if !isEnvFailure(err) || !IsStepFailure(err) {
 		t.Errorf("err not an env failure: %v", err)
 	}
-	if !strings.Contains(err.Error(), "rede/servidor remoto") || !strings.Contains(err.Error(), "RPC failed") {
+	if !strings.Contains(err.Error(), "network/remote server") || !strings.Contains(err.Error(), "RPC failed") {
 		t.Errorf("err = %v", err)
 	}
 	if e.State.Cursor != "push" {

@@ -127,7 +127,7 @@ func TestLiveActivityDispatch(t *testing.T) {
 	checkHeaders(t, reqs[0], "5", time.Hour)
 
 	// A step change: one update, priority 5, to the run's token only.
-	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "codando"})
+	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "coding"})
 	j, reqs = e.nextLA()
 	if j.event != push.LAEventUpdate || len(reqs) != 1 || reqs[0].token != "aa01" || reqs[0].env != "sandbox" {
 		t.Fatalf("step: %s, %d requests", j.event, len(reqs))
@@ -135,7 +135,7 @@ func TestLiveActivityDispatch(t *testing.T) {
 	checkHeaders(t, reqs[0], "5", time.Hour)
 	b := laAPS(t, reqs[0])
 	cs := b.ContentState
-	if cs["step"] != "implement" || cs["status"] != "running" || cs["waiting_for"] != "" || cs["message"] != "codando" ||
+	if cs["step"] != "implement" || cs["status"] != "running" || cs["waiting_for"] != "" || cs["message"] != "coding" ||
 		cs["started_at"] != float64(run.CreatedAt.Unix()) || b.DismissalDate != 0 {
 		t.Fatalf("content-state: %s", reqs[0].raw)
 	}
@@ -144,7 +144,7 @@ func TestLiveActivityDispatch(t *testing.T) {
 	}
 
 	// The same state again (another message): no push.
-	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "ainda codando"})
+	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "still coding"})
 	e.expectNoLA()
 
 	// Waiting for approval: priority 10.

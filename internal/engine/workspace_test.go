@@ -75,7 +75,7 @@ func warnsOf(rep *memReporter, sub string) []string {
 	return out
 }
 
-// TestResumeOnOtherHostRecreatesWorkspace reproduces #155: a run prepared on
+// TestResumeOnOtherHostRecreatesWorkspace is a regression test: a run prepared on
 // one worker is retried from sync on another, where State.Dir does not exist.
 func TestResumeOnOtherHostRecreatesWorkspace(t *testing.T) {
 	origin := newOrigin(t)
@@ -184,7 +184,7 @@ func TestEnsureWorkspaceUnchanged(t *testing.T) {
 }
 
 // TestRetryAfterCleanupRecreatesWorkspace: the worker deleted the workspace
-// of a finished run (#244); a retry on the same host re-creates it from
+// of a finished run; a retry on the same host re-creates it from
 // origin at the same path.
 func TestRetryAfterCleanupRecreatesWorkspace(t *testing.T) {
 	origin := newOrigin(t)

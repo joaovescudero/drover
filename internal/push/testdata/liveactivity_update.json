@@ -7,7 +7,7 @@
       "status": "running",
       "waiting_for": "approval",
       "started_at": 1700000000,
-      "message": "Aguardando aprovação do plano"
+      "message": "Waiting for plan approval"
     }
   }
 }

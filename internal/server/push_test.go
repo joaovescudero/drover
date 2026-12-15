@@ -147,7 +147,7 @@ func (e *pushEnv) register(tok, env, bundle, kind, run string) {
 // leased creates a run and leases it to w1.
 func (e *pushEnv) leased(key string) *protocol.Run {
 	e.t.Helper()
-	run, err := e.s.store.CreateRun("acme", key, "Título "+key, "", "", protocol.StatusQueued, nil)
+	run, err := e.s.store.CreateRun("acme", key, "Title "+key, "", "", protocol.StatusQueued, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestPushDispatch(t *testing.T) {
 		aps := r.payload["aps"].(map[string]any)
 		alert := aps["alert"].(map[string]any)
 		if aps["category"] != "APPROVAL" || r.payload["event"] != "approval" || r.payload["run_id"] != run.ID ||
-			r.payload["approval_key"] != "gate#1" || alert["title"] != "Acme · A-1" || alert["body"] != "Aguardando aprovação em gate" {
+			r.payload["approval_key"] != "gate#1" || alert["title"] != "Acme · A-1" || alert["body"] != "Waiting for approval in gate" {
 			t.Fatalf("approval payload: %s", r.raw)
 		}
 		if r.header.Get("apns-collapse-id") != run.ID || r.header.Get("apns-topic") != pushBundle ||
@@ -263,7 +263,7 @@ func TestPushDispatch(t *testing.T) {
 	j, reqs = e.next()
 	if j.event != push.EventInput || len(reqs) != 2 || reqs[0].payload["approval_key"] != "ask#1" ||
 		reqs[0].payload["aps"].(map[string]any)["category"] != push.CategoryInput ||
-		reqs[0].payload["aps"].(map[string]any)["alert"].(map[string]any)["body"] != "Aguardando respostas em refine" {
+		reqs[0].payload["aps"].(map[string]any)["alert"].(map[string]any)["body"] != "Waiting for answers in refine" {
 		t.Fatalf("input: event %s, %d requests, %s", j.event, len(reqs), reqs[0].raw)
 	}
 
@@ -278,7 +278,7 @@ func TestPushDispatch(t *testing.T) {
 
 	// Failed, with a long message: RUN_STATUS, truncated to fit.
 	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusFailed, CurrentStep: "refine", ErrorStep: "build",
-		Message: strings.Repeat("erro ", 2000), FailureKind: protocol.FailureTask})
+		Message: strings.Repeat("error ", 2000), FailureKind: protocol.FailureTask})
 	j, reqs = e.next()
 	if j.event != push.EventFailed || len(reqs) != 2 {
 		t.Fatalf("failed: event %s, %d requests", j.event, len(reqs))
@@ -287,7 +287,7 @@ func TestPushDispatch(t *testing.T) {
 		aps := r.payload["aps"].(map[string]any)
 		body := aps["alert"].(map[string]any)["body"].(string)
 		if len(r.raw) > push.MaxPayload || aps["category"] != "RUN_STATUS" || r.payload["approval_key"] != nil ||
-			!strings.HasPrefix(body, "Falhou em build: erro") || !strings.HasSuffix(body, "…") {
+			!strings.HasPrefix(body, "Failed in build: error") || !strings.HasSuffix(body, "…") {
 			t.Fatalf("failed payload (%d bytes): %.300s", len(r.raw), r.raw)
 		}
 	}
@@ -302,7 +302,7 @@ func TestPushDispatch(t *testing.T) {
 		t.Fatalf("succeeded: event %s run %s, %d requests", j.event, j.run.ID, len(reqs))
 	}
 	body := reqs[0].payload["aps"].(map[string]any)["alert"].(map[string]any)["body"]
-	if body != "Concluída com sucesso\nhttps://github.com/o/r/pull/1" || reqs[0].payload["event"] != "succeeded" {
+	if body != "Completed successfully\nhttps://github.com/o/r/pull/1" || reqs[0].payload["event"] != "succeeded" {
 		t.Fatalf("succeeded payload: %s", reqs[0].raw)
 	}
 	for {

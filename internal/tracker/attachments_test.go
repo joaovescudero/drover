@@ -26,12 +26,12 @@ func localImages(t *testing.T) (string, []model.LocalAttachment) {
 		if err := os.WriteFile(p, []byte("\x89PNG-"+id), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, model.LocalAttachment{ID: id, Name: []string{"imagem-1.png", "imagem-2.png"}[i], Path: p, Mime: "image/png"})
+		out = append(out, model.LocalAttachment{ID: id, Name: []string{"image-1.png", "image-2.png"}[i], Path: p, Mime: "image/png"})
 	}
 	return dir, out
 }
 
-const imgBody = "Veja ![imagem-1.png](attachment:att_one) e ![imagem-2.png](attachment:att_two)."
+const imgBody = "See ![image-1.png](attachment:att_one) and ![image-2.png](attachment:att_two)."
 
 func TestJiraCreateUploadsAttachments(t *testing.T) {
 	var mu sync.Mutex
@@ -46,7 +46,7 @@ func TestJiraCreateUploadsAttachments(t *testing.T) {
 			var body struct{ Fields map[string]any }
 			json.NewDecoder(r.Body).Decode(&body)
 			b, _ := json.Marshal(body.Fields["description"])
-			if !strings.Contains(string(b), "![imagem-1.png](attachment:att_one)") {
+			if !strings.Contains(string(b), "![image-1.png](attachment:att_one)") {
 				t.Errorf("description lost the ref: %s", b)
 			}
 			w.Write([]byte(`{"key":"ACME-9"}`))
@@ -86,10 +86,10 @@ func TestJiraCreateUploadsAttachments(t *testing.T) {
 	if err != nil || task.Key != "ACME-9" {
 		t.Fatalf("create = %+v %v", task, err)
 	}
-	if strings.Join(uploads, ",") != "imagem-1.png=\x89PNG-att_one,imagem-2.png=\x89PNG-att_two" {
+	if strings.Join(uploads, ",") != "image-1.png=\x89PNG-att_one,image-2.png=\x89PNG-att_two" {
 		t.Fatalf("uploads = %q", uploads)
 	}
-	if len(warns) != 1 || !strings.Contains(warns[0], "imagem-2.png") {
+	if len(warns) != 1 || !strings.Contains(warns[0], "image-2.png") {
 		t.Fatalf("warns = %v", warns)
 	}
 }
@@ -164,7 +164,7 @@ func TestGitHubCreateWithGHAttach(t *testing.T) {
 		t.Fatalf("REST create should not be called: %v", created)
 	}
 	body, _ := os.ReadFile(filepath.Join(out, "body"))
-	want := "Veja ![imagem-1.png](" + atts[0].Path + ")<!-- drover:attachment:att_one --> e ![imagem-2.png](" +
+	want := "See ![image-1.png](" + atts[0].Path + ")<!-- drover:attachment:att_one --> and ![image-2.png](" +
 		atts[1].Path + ")<!-- drover:attachment:att_two -->."
 	if string(body) != want {
 		t.Fatalf("body file:\n%s\nwant:\n%s", body, want)
@@ -228,7 +228,7 @@ func TestGitHubCreateWithoutGH(t *testing.T) {
 	if err != nil || task.Key != "5" || created["body"] != imgBody {
 		t.Fatalf("task = %+v err=%v created=%v", task, err, created)
 	}
-	if len(warns) != 1 || warns[0] != "gh indisponível; imagens não anexadas na issue" {
+	if len(warns) != 1 || warns[0] != "gh unavailable; images not attached to the issue" {
 		t.Fatalf("warns = %v", warns)
 	}
 }

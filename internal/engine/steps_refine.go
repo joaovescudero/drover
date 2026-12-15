@@ -189,7 +189,7 @@ func (e *Engine) stepTaskUpdate(ctx context.Context, step config.Step, w map[str
 	desc := strings.TrimSpace(str(w, "description", ""))
 	title := strings.TrimSpace(str(w, "title", ""))
 	sync := str(w, "sync", "comment")
-	// Inbox runs stop here for the user's review of the spec (#63).
+	// Inbox runs stop here for the user's review of the spec.
 	gate := desc != "" && e.specReviewGate(step)
 	key := fmt.Sprintf("%s#%d", step.ID, st.Visits[step.ID])
 	if gate && e.resumed && st.Review != nil && st.Review.Key == key {

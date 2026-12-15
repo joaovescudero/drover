@@ -49,9 +49,9 @@ func TestCreateRunRequiresOS(t *testing.T) {
 		labels []string
 		msg    string
 	}{
-		{[]string{"os:windows"}, "label os:windows não suportada (use os:macos ou os:linux)"},
-		{[]string{"os:foo"}, "label os:foo não suportada (use os:macos ou os:linux)"},
-		{[]string{"os:macos", "os:linux"}, "labels os: conflitantes (os:macos, os:linux)"},
+		{[]string{"os:windows"}, "label os:windows not supported (use os:macos or os:linux)"},
+		{[]string{"os:foo"}, "label os:foo not supported (use os:macos or os:linux)"},
+		{[]string{"os:macos", "os:linux"}, "conflicting os: labels (os:macos, os:linux)"},
 	} {
 		key := fmt.Sprintf("BAD-%v", c.labels)
 		r, _, err := s.CreateRunIfUnseen("p", key, "t", "", "", protocol.StatusQueued, labelsJSON(key, c.labels...))
@@ -165,7 +165,7 @@ func TestRequeueForOS(t *testing.T) {
 		t.Fatalf("after requeue = %+v", got)
 	}
 	evs, _ := s.Events(r.ID, 0, 0)
-	if len(evs) != 1 || evs[0].Kind != "info" || evs[0].Message != "requer worker macOS; devolvida à fila por lin" {
+	if len(evs) != 1 || evs[0].Kind != "info" || evs[0].Message != "requires macOS worker; returned to the queue by lin" {
 		t.Fatalf("events = %+v", evs)
 	}
 	// not running anymore

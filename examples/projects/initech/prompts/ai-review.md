@@ -26,8 +26,8 @@ altogether (the repo's rules send it to a `release/*` branch), say which
 one: the fixer hands it to the workflow, which moves the branch there.
 
 Missing device/E2E evidence is a valid comment, but ask for it against this
-branch's backend run locally (`pnpm pilha` / the sandbox, local media for
-`ACERVO_PUBLIC_URL`), which the fixer can do. Never make a staging deploy, a
+branch's backend run locally (with media served locally), which the fixer
+can do. Never make a staging deploy, a
 bucket upload or other work of the developer a precondition for the evidence:
 unmerged code is not on staging.
 

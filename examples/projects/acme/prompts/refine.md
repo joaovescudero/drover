@@ -9,7 +9,7 @@ impossible.
 {{- end}}
 
 If the answers contain images (`attachment:<id>` references; the local files are
-listed under "Imagens anexadas" at the end), examine them and keep the relevant
+listed under "Attached images" at the end), examine them and keep the relevant
 `![…](attachment:<id>)` references in the spec, at the point where they apply.
 
 Update your analysis and produce the final JSON again (same format as before).
@@ -45,7 +45,7 @@ found. Do NOT modify any file in the repository.
    each concrete, with the options you see and your recommended default. Never
    ask what the code or docs already answer.
 4. Write the refined specification. If the task has images (`attachment:<id>`
-   references; the local files are listed under "Imagens anexadas" at the end),
+   references; the local files are listed under "Attached images" at the end),
    examine them and keep the relevant `![…](attachment:<id>)` references in the
    spec, at the point where they apply — implementers get the images that way.
 

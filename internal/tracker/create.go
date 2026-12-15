@@ -83,7 +83,7 @@ func (j *Jira) uploadAttachments(ctx context.Context, key string, d model.TaskDr
 		n++
 		name := a.Name
 		if name == "" {
-			name = fmt.Sprintf("imagem-%d%s", n, filepath.Ext(a.Path))
+			name = fmt.Sprintf("image-%d%s", n, filepath.Ext(a.Path))
 		}
 		err := j.api.uploadFile(ctx, j.issuePath(key)+"/attachments", "file", name, a.Mime, a.Path,
 			map[string]string{"X-Atlassian-Token": "no-check"}, nil)

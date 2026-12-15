@@ -32,7 +32,7 @@ ingest:
   refine_step: refine
 
 
-# Queues: a sub-issue of a queue labeled `needs-info` (docs/agents/triage-labels.md)
+# Queues: a sub-issue of a queue labeled `needs-info`
 # is held: it does not start, and its dependents wait, until the label goes.
 queues:
   hold_labels: [needs-info]
@@ -49,7 +49,7 @@ repos:
     repo: monorepo
     base_branch: main
     # A change with a new native dependency goes to the next release branch
-    # (ADR-0031): refine/fix_review name it in base_branch, or retarget the PR.
+    # (a repo rule): refine/fix_review name it in base_branch, or retarget the PR.
     base_branches: ["release/*"]
     token: secret:GITHUB_TOKEN   # initech-web allows GitHub Apps, but a PAT keeps all projects uniform
     setup: ["pnpm install --frozen-lockfile"]

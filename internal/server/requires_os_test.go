@@ -245,7 +245,7 @@ func TestIngestRunInvalidOSLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r.Status != protocol.StatusFailed || r.FailureKind != protocol.FailureTask ||
-		!strings.Contains(r.Message, "use os:macos ou os:linux") {
+		!strings.Contains(r.Message, "use os:macos or os:linux") {
 		t.Fatalf("run = %+v", r)
 	}
 	if l := e.lease(t, "lin", "linux", "acme"); l != nil {

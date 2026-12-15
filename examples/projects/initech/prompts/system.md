@@ -11,22 +11,16 @@ credentials for them. When a test, a capture or an E2E run needs the backend
 this branch's backend locally. Never ask the developer to deploy, seed staging
 or upload to a bucket so that you can test; that is not evidence of this
 branch anyway.
-- `cp apps/backend/.env.example .env && pnpm pilha` (docs/runbook/pilha-local.md):
-  ephemeral Postgres (Docker on Linux), migrations, backend on a free port.
-  The URL is in `.pilha/estado.json` (`baseUrl`). For a real signed-in
-  session use the sandbox instead (docs/runbook/sandbox-de-treinos.md:
-  `CONTAINER_RUNTIME=docker pnpm --filter @initech/backend sandbox:db`, then
-  `pnpm --filter @initech/backend sandbox`, then `POST /dev/sessao` for a token).
+- Start a local backend with the repo's own tooling (see its README or
+  runbook: typically an ephemeral database in Docker, migrations, and the
+  backend on a free port), and use a local dev session for a signed-in user.
 - Run it in the background for as long as you need it and stop it before
-  you finish (SIGTERM; `sandbox:db -- --stop`), so no container is left behind.
-- Media from R2 (`ACERVO_PUBLIC_URL`): serve the local files under the same
-  object keys with a static server (e.g. `python3 -m http.server` in a dir
-  laid out as `<prefix>/<key>`) and put that URL in `ACERVO_PUBLIC_URL` in the
-  `.env` the backend reads.
-- Point the app at it with `EXPO_PUBLIC_API_URL` (a bundler substitution:
-  restart Metro / rebuild the JS bundle, not the native binary). From the
+  you finish, so no container or process is left behind.
+- Media from object storage: serve local files under the same object keys
+  with a static server (e.g. `python3 -m http.server` in a dir laid out as
+  `<prefix>/<key>`) and point the backend's public media URL at it.
+- Point the app at the local backend through its API URL setting. From the
   Android emulator the host is `10.0.2.2`; a simulator on another machine
-  (NoMac) cannot reach this host's localhost: use the Android emulator here
-  for flows that need the backend.
+  cannot reach this host's localhost.
 - Only what truly needs a person (store submission, real payments, a
   physical device, production data) is the developer's.

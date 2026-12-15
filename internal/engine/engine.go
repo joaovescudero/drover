@@ -375,7 +375,7 @@ func (e *Engine) Execute(ctx context.Context) (string, error) {
 				if e.Secrets != nil {
 					msg = e.Secrets.Redact(msg)
 				}
-				err = envf("rede/servidor remoto indisponível no step %s (retentado %d vezes); a run pode ser retomada neste step: %s",
+				err = envf("network/remote server unavailable in step %s (retried %d times); the run can be resumed at this step: %s",
 					step.ID, max(step.Retries, transientRetries), msg)
 			}
 			e.Reporter.Event(step.ID, "error", err.Error())
@@ -583,11 +583,11 @@ type quotaWait struct {
 // shown as waiting_for=quota, checking the control plane for cancellation.
 // No agent slot is held meanwhile. Past quotaMaxWait in total, or after
 // quotaMaxHits consecutive exhaustions, it returns a step failure: the run
-// fails as a task failure, never as an drover error.
+// fails as a task failure, never as a drover error.
 func (e *Engine) waitQuota(ctx context.Context, step config.Step, qe *agent.QuotaError, q *quotaWait) error {
 	q.hits++
 	if q.hits > quotaMaxHits {
-		return failf("cota do Claude esgotada %d vezes seguidas; desistindo: %v", q.hits, qe)
+		return failf("Claude quota exhausted %d times in a row; giving up: %v", q.hits, qe)
 	}
 	d := quotaDefaultWait
 	if !qe.ResetsAt.IsZero() {
@@ -597,10 +597,10 @@ func (e *Engine) waitQuota(ctx context.Context, step config.Step, qe *agent.Quot
 	}
 	until := time.Now().Add(d)
 	if q.waited+d > quotaMaxWait {
-		return failf("cota do Claude esgotada; reset em %s excede o teto de espera de %s: %v",
+		return failf("Claude quota exhausted; reset at %s exceeds the maximum wait of %s: %v",
 			until.Format(time.RFC3339), quotaMaxWait, qe)
 	}
-	msg := fmt.Sprintf("cota do Claude esgotada; aguardando reset em %s", until.Format(time.RFC3339))
+	msg := fmt.Sprintf("Claude quota exhausted; waiting for reset at %s", until.Format(time.RFC3339))
 	e.Reporter.Event(step.ID, "warn", msg+" ("+qe.Error()+")")
 	e.save(protocol.StatusRunning, step.ID, "quota", msg)
 	start := time.Now()
@@ -619,7 +619,7 @@ func (e *Engine) waitQuota(ctx context.Context, step config.Step, qe *agent.Quot
 		}
 	}
 	q.waited += time.Since(start)
-	e.Reporter.Event(step.ID, "info", "cota do Claude: tentando de novo")
+	e.Reporter.Event(step.ID, "info", "Claude quota: retrying")
 	e.save(protocol.StatusRunning, step.ID, "", "")
 	return nil
 }
@@ -657,7 +657,7 @@ func (e *Engine) waitQuotaGate(ctx context.Context, step config.Step) error {
 			e.save(protocol.StatusRunning, step.ID, "quota", msg)
 		}
 	}
-	e.Reporter.Event(step.ID, "info", "cota configurada liberada: continuando")
+	e.Reporter.Event(step.ID, "info", "configured quota available again: continuing")
 	e.save(protocol.StatusRunning, step.ID, "", "")
 	return nil
 }

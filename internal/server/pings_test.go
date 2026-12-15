@@ -187,7 +187,7 @@ func TestPingManualEndpoint(t *testing.T) {
 	e := newPingEnv(t, `{enabled: false}`)
 	ctx := t.Context()
 	_, err := e.admin.Do(ctx, "POST", "/api/projects/alpha/ping", nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "nenhum worker online para este projeto") || !strings.Contains(err.Error(), "409") {
+	if err == nil || !strings.Contains(err.Error(), "no worker online for this project") || !strings.Contains(err.Error(), "409") {
 		t.Fatalf("no worker: %v", err)
 	}
 	if _, err := e.admin.Do(ctx, "POST", "/api/projects/nope/ping", nil, nil); err == nil {

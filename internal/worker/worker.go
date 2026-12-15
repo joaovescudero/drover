@@ -434,12 +434,12 @@ func (w *Worker) syncBundles(ctx context.Context, versions map[string]string, up
 // invalidBundleMsg is the error report for a bundle this worker rejected. A
 // yaml field this binary does not know, while the control plane offers a
 // different binary, almost always means the schema moved ahead of the worker
-// (#157): say so, keeping the original error. The offer is read from the
+// : say so, keeping the original error. The offer is read from the
 // heartbeat and not from the updater, which forgets it when auto_update is off.
 func (w *Worker) invalidBundleMsg(err error, update *protocol.WorkerUpdate) string {
 	self := w.upd.sha()
 	if isUnknownFieldErr(err) && self != "" && update != nil && update.SHA256 != "" && update.SHA256 != self {
-		return fmt.Sprintf("invalid bundle: worker desatualizado (versão %s); atualize o binário: %s", Version, err)
+		return fmt.Sprintf("invalid bundle: outdated worker (version %s); update the binary: %s", Version, err)
 	}
 	return "invalid bundle: " + err.Error()
 }
@@ -1050,7 +1050,7 @@ func (r *reporter) Update(u protocol.RunUpdate) error {
 }
 
 // slotWaitMessage is the run message while it waits for an agent slot.
-const slotWaitMessage = "aguardando um slot de agente livre neste host"
+const slotWaitMessage = "waiting for a free agent slot on this host"
 
 // SlotWait publishes waiting_for=slot while the run waits for a free agent
 // slot on this host (on) and restores the last engine state once the wait
@@ -1109,7 +1109,7 @@ func classify(status string, err error) failureInfo {
 		return failureInfo{}
 	}
 	fi := failureInfo{kind: protocol.FailureInternal}
-	// An exhausted agent quota is external, never an drover bug.
+	// An exhausted agent quota is external, never a drover bug.
 	var le *model.OSLabelError
 	if engine.IsStepFailure(err) || agent.IsQuota(err) || errors.As(err, &le) {
 		fi.kind = protocol.FailureTask
@@ -1184,7 +1184,7 @@ type eventSink interface {
 }
 
 // slotWaiter is an eventSink that shows a wait for a free agent slot on its
-// run (#251). The run reporter implements it; autopilot, ingest and close
+// run. The run reporter implements it; autopilot, ingest and close
 // sinks do not.
 type slotWaiter interface {
 	SlotWait(on bool)

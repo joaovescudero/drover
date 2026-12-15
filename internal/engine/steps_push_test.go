@@ -106,7 +106,7 @@ func TestPushWorkflowScopeMergesBase(t *testing.T) {
 	if err != nil || status != protocol.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, events)
 	}
-	if attempts != 2 || !strings.Contains(events, "avançou com mudanças em workflows") {
+	if attempts != 2 || !strings.Contains(events, "moved ahead with workflow changes") {
 		t.Fatalf("attempts=%d\n%s", attempts, events)
 	}
 	out := e.State.Steps["push"]
@@ -131,7 +131,7 @@ func TestPushRebaseAvoidsWorkflowRefusal(t *testing.T) {
 	if err != nil || status != protocol.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, events)
 	}
-	if attempts != 1 || strings.Contains(events, "avançou com mudanças em workflows") {
+	if attempts != 1 || strings.Contains(events, "moved ahead with workflow changes") {
 		t.Fatalf("attempts=%d\n%s", attempts, events)
 	}
 	g, _ := e.gitFor(e.State.Dir)
@@ -174,7 +174,7 @@ func TestPushWorkflowScopeConflict(t *testing.T) {
 
 func TestPushWorkflowScopeExistingBranch(t *testing.T) {
 	status, err, _, attempts, events := runPushFlowWith(t, "always", "", "ai/demo-1-add-the-feature")
-	if status != protocol.StatusFailed || !isEnvFailure(err) || !strings.Contains(err.Error(), "já existe no remoto") {
+	if status != protocol.StatusFailed || !isEnvFailure(err) || !strings.Contains(err.Error(), "already exists on the remote") {
 		t.Fatalf("status=%s err=%v\n%s", status, err, events)
 	}
 	if attempts != 1 {

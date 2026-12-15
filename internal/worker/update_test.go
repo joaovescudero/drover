@@ -55,7 +55,7 @@ func newUpdHarness(t *testing.T) *updHarness {
 		w.Write(body)
 	}))
 	t.Cleanup(ts.Close)
-	root := t.TempDir()
+	root := realTempDir(t)
 	t.Setenv("T_UPD", strings.Repeat("t", 20))
 	w, err := New(&Config{Server: ts.URL, Token: "osenv:T_UPD", Name: "w", DataDir: filepath.Join(root, "data")},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -393,4 +393,16 @@ func TestUpdateExecFailureExits(t *testing.T) {
 	if b, _ := os.ReadFile(h.exe); string(b) != "new binary" {
 		t.Fatalf("new binary not in place for the supervisor: %q", b)
 	}
+}
+
+// realTempDir is t.TempDir with symlinks resolved: the updater resolves its
+// executable's path, and on macOS the temp dir (/var/...) is a symlink to
+// /private/var/....
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }

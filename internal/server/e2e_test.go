@@ -220,7 +220,7 @@ steps:
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.TitleAgent = titleAgent("Título: \"Adicionar tema escuro ao app\".")
+	w.TitleAgent = titleAgent("Title: \"Add dark theme to the app\".")
 	go w.Run(ctx)
 
 	admin := client.New(ts.URL, adminTok)
@@ -241,7 +241,7 @@ steps:
 		admin.Do(ctx, "GET", "/api/ingest?project=inbox", nil, &list)
 		if len(list) == 1 && list[0].Status == "done" {
 			runID = list[0].RunID
-			if list[0].TaskKey != "5" || list[0].Title != "Adicionar tema escuro ao app" {
+			if list[0].TaskKey != "5" || list[0].Title != "Add dark theme to the app" {
 				t.Fatalf("task key = %s, title = %q", list[0].TaskKey, list[0].Title)
 			}
 		} else if len(list) == 1 && list[0].Status == "failed" {
@@ -253,7 +253,7 @@ steps:
 		t.Fatal("ingest did not produce a run")
 	}
 	mu.Lock()
-	if created["title"] != "Adicionar tema escuro ao app" || fmt.Sprint(created["labels"]) != "[ai-agent]" || fmt.Sprint(created["assignees"]) != "[me]" {
+	if created["title"] != "Add dark theme to the app" || fmt.Sprint(created["labels"]) != "[ai-agent]" || fmt.Sprint(created["assignees"]) != "[me]" {
 		t.Errorf("created issue = %v", created)
 	}
 	mu.Unlock()
@@ -270,7 +270,7 @@ steps:
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if d.Run.TaskTitle != "Adicionar tema escuro ao app" {
+	if d.Run.TaskTitle != "Add dark theme to the app" {
 		t.Fatalf("run task_title = %q", d.Run.TaskTitle)
 	}
 	if d.ApprovalKey != "ask#1" {

@@ -16,7 +16,7 @@ For each comment:
   `blocked` for it. Reply that the workflow merges the base and resolves
   conflicts after the review, and handle the rest of the comment.
 - If it says the PR must target another branch (e.g. a `release/*` branch,
-  ADR-0031): do not try to rebase, merge it in or retarget, and do not set
+  by the repo's rules): do not try to rebase, merge it in or retarget, and do not set
   `blocked` for it. Put the branch in `"base_branch"` in your JSON: the
   workflow replays the branch's commits on it and retargets the PR.
 - If it asks for E2E or device evidence that needs the backend, staging

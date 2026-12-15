@@ -38,7 +38,7 @@ steps:
   - {id: refine, type: agent, timeout: 50ms, with: {prompt: "refine {{.Task.Key}}"}}
 `
 
-// Reproduces #237: the agent slot was busy longer than the refine timeout and
+// Regression test: the agent slot was busy longer than the refine timeout and
 // the step failed with a raw "context deadline exceeded", reported as an
 // internal error. The wait for a slot must not consume the step timeout.
 func TestAgentStepSlotWaitDoesNotConsumeTimeout(t *testing.T) {

@@ -50,7 +50,7 @@ func bundleErrors(w *Worker) []string {
 }
 
 // A field this binary does not know, while the server offers another binary,
-// is reported as an outdated worker (#157).
+// is reported as an outdated worker.
 func TestSyncBundlesUnknownFieldOutdated(t *testing.T) {
 	unknown := map[string]string{
 		"project.yaml":  fmt.Sprintf(bundleProject, `{name: net, check: "true", future_field: [linux]}`),
@@ -70,7 +70,7 @@ func TestSyncBundlesUnknownFieldOutdated(t *testing.T) {
 		"workflow.yaml": "steps: [{id: implement, type: set}]\nfuture_field: 1\n",
 	}
 	newer := &protocol.WorkerUpdate{Version: "v2", SHA256: "other"}
-	label := "invalid bundle: worker desatualizado (versão " + Version + "); atualize o binário: "
+	label := "invalid bundle: outdated worker (version " + Version + "); update the binary: "
 
 	for _, c := range []struct {
 		name    string
@@ -102,7 +102,7 @@ func TestSyncBundlesUnknownFieldOutdated(t *testing.T) {
 			if c.labeled != strings.HasPrefix(msg, label) {
 				t.Errorf("labeled=%v: %q", c.labeled, msg)
 			}
-			if !c.labeled && strings.Contains(msg, "desatualizado") {
+			if !c.labeled && strings.Contains(msg, "outdated") {
 				t.Errorf("unexpected label: %q", msg)
 			}
 			if !c.labeled && !strings.HasPrefix(msg, "invalid bundle: ") {
@@ -127,7 +127,7 @@ func TestSyncBundlesNoUpdater(t *testing.T) {
 	w.upd = nil
 	w.syncBundles(context.Background(), map[string]string{"demo": "v1"}, &protocol.WorkerUpdate{SHA256: "other"})
 	msgs := bundleErrors(w)
-	if len(msgs) != 1 || strings.Contains(msgs[0], "desatualizado") || !strings.HasPrefix(msgs[0], "invalid bundle: project.yaml: ") {
+	if len(msgs) != 1 || strings.Contains(msgs[0], "outdated") || !strings.HasPrefix(msgs[0], "invalid bundle: project.yaml: ") {
 		t.Fatalf("got %q", msgs)
 	}
 }

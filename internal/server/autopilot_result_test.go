@@ -285,7 +285,7 @@ func TestAutopilotResultOutcomes(t *testing.T) {
 	if in1.Repo != "" || in3.Repo != "app" || in1.Source != "autopilot" {
 		t.Fatalf("repo hints: %q %q source %q", in1.Repo, in3.Repo, in1.Source)
 	}
-	wantSum := "6 sugestão(ões): 3 tarefa(s) criada(s), 1 duplicada(s), 1 bloqueada(s) por limite\nextra"
+	wantSum := "6 suggestion(s): 3 task(s) created, 1 duplicate(s), 1 blocked by limit\nextra"
 	if got.Summary != wantSum {
 		t.Fatalf("summary %q", got.Summary)
 	}
