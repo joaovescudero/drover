@@ -1,13 +1,15 @@
 name: release
 # release-please keeps a "chore(main): release X.Y.Z" PR open with the next
 # version and CHANGELOG, computed from Conventional Commits on main. Merging
-# that PR tags vX.Y.Z, creates the GitHub release and uploads the binaries.
+# that PR tags vX.Y.Z, creates the GitHub release, uploads the binaries and
+# publishes the Docker image (image.yml).
 on:
   push:
     branches: [main]
 permissions:
   contents: write
   pull-requests: write
+  packages: write
 concurrency:
   group: release
   cancel-in-progress: false
@@ -45,3 +47,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "${{ needs.release-please.outputs.tag_name }}" bin/drover-* bin/checksums.txt --clobber
+
+  image:
+    needs: [release-please, binaries]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    uses: ./.github/workflows/image.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
+    secrets: inherit

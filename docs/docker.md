@@ -14,7 +14,7 @@ and `ssh`).
 ```bash
 git clone https://github.com/joaovescudero/drover && cd drover/deploy/docker
 cp .env.example .env && chmod 600 .env
-docker compose build                                  # image drover:${VERSION:-dev}
+docker compose pull                                   # ghcr.io/joaovescudero/drover:latest
 docker compose run --rm --no-deps server token        # generate the admin token -> DROVER_ADMIN_TOKEN in .env
 docker compose run --rm --no-deps server token        # 1 per worker -> DROVER_WORKER_MAC_TOKEN in .env
 # another worker: `workers.<id>: osenv:DROVER_WORKER_<ID>_TOKEN` in server.yaml
@@ -40,8 +40,13 @@ docker compose logs -f server                         # config errors (short tok
 - **Stopping**: `docker compose stop` sends SIGTERM; the server closes SQLite
   within the `stop_grace_period` (30s).
 - **Time zone** of the logs: `TZ` in `.env`.
-- **Version**: `VERSION=$(git describe --tags --always) docker compose build`
-  (or `make docker`); check with `docker compose run --rm --no-deps server version`.
+- **Version**: compose pulls `ghcr.io/joaovescudero/drover:latest`, published by
+  CI on every release (also tagged `<version>` and `<major>.<minor>`). Pin one
+  with `DROVER_VERSION=0.1.0` in `.env`; update with `docker compose pull && docker compose up -d`.
+  Check with `docker compose run --rm --no-deps server version`.
+- **Build from source** instead of the released image:
+  `docker compose -f compose.yaml -f compose.build.yaml up -d --build`
+  (`VERSION=$(git describe --tags --always)` to stamp the version).
 - **Workers**: the image includes the workers' binaries, and online workers
   update themselves after the deploy (see
   [Worker updates](running-locally.md#worker-updates)). The image is about
@@ -61,13 +66,14 @@ header in plain text. Pick one:
 
 ### Dokploy
 
-The same `compose.yaml` runs on Dokploy (Traefik does the HTTPS):
+The same `compose.yaml` runs on Dokploy (Traefik does the HTTPS). It pulls the
+latest released image; the repo only provides the compose file and `server.yaml`.
 
 1. **Create Service → Compose**, GitHub/Git provider pointing at this repo,
    branch `main`, **Compose Path** `./deploy/docker/compose.yaml`.
 2. **Environment**: `DROVER_ADMIN_TOKEN`, `DROVER_WORKER_MAC_TOKEN`
    (generate each one with `openssl rand -hex 24` or `drover token`), `TZ`,
-   and `VERSION` if you want. Do not use files in `deploy/docker/workers/`:
+   and `DROVER_VERSION` to pin a release instead of `latest`. Do not use files in `deploy/docker/workers/`:
    Dokploy re-clones the repo on every deploy and deletes what is not in git.
 3. **Domains**: service `server`, port `7420`, HTTPS on (Let's Encrypt).
    Do not turn on the `tls` profile (Caddy) — Dokploy's Traefik already takes 80/443.
@@ -80,6 +86,14 @@ The same `compose.yaml` runs on Dokploy (Traefik does the HTTPS):
    on its own (see [Projects from an external source](project-sources.md#projects-from-an-external-source)).
 5. Deploy. Data lives in the `drover-data` volume, which survives
    redeploys. Do not increase replicas (SQLite).
+6. **Deploy on release**: turn **Autodeploy** off (a push to `main` is not a
+   release; the release PR merge would redeploy before the new image exists).
+   Instead, CI redeploys after publishing the image: create an API key in
+   Dokploy (**Settings → Profile → API/CLI**), copy the compose id from the
+   service URL (`.../services/compose/<composeId>`) and add the repo secrets
+   `DOKPLOY_URL` (e.g. `https://dokploy.example.com`), `DOKPLOY_API_KEY` and
+   `DOKPLOY_COMPOSE_ID`. Without them the image is still published; redeploy by
+   hand to pick it up.
 
 On the workers: `server: https://<domain>` and `token:` equal to
 `DROVER_WORKER_<ID>_TOKEN`; dashboard/CLI with the admin token.

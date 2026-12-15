@@ -1,0 +1,10 @@
+# Build the control plane from this checkout instead of pulling the released image:
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+services:
+  server:
+    build:
+      context: ../..
+      args:
+        VERSION: ${VERSION:-dev}
+    image: drover:${VERSION:-dev}
+    pull_policy: build

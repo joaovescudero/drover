@@ -4,11 +4,10 @@ name: drover
 
 services:
   server:
-    build:
-      context: ../..
-      args:
-        VERSION: ${VERSION:-dev}
-    image: drover:${VERSION:-dev}
+    # Released image (latest release by default; pin with DROVER_VERSION=0.1.0).
+    # Build from source instead: add -f compose.build.yaml (see docs/docker.md).
+    image: ghcr.io/joaovescudero/drover:${DROVER_VERSION:-latest}
+    pull_policy: always
     restart: unless-stopped
     env_file:
       - path: .env                     # plain VPS: cp .env.example .env
