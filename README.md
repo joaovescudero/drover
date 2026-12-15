@@ -234,6 +234,11 @@ make release    # darwin/linux amd64/arm64 binaries
 make docker     # control plane image (drover:<version>)
 ```
 
+Releases are automated: PR titles follow [Conventional Commits](https://www.conventionalcommits.org/)
+and [release-please](https://github.com/googleapis/release-please) turns them into
+version bumps, `CHANGELOG.md` and GitHub releases with the binaries attached. See
+[CONTRIBUTING.md](CONTRIBUTING.md#commit-messages-and-releases).
+
 Code: `internal/engine` (workflow), `internal/vcs` (GitHub, Bitbucket),
 `internal/tracker` (Jira, GitHub Issues), `internal/agent` (Claude Code, generic
 CLI), `internal/workspace` (isolation, git), `internal/server`,
