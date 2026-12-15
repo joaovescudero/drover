@@ -8,6 +8,7 @@
 
 ## Checklist
 
+- [ ] PR title follows Conventional Commits (`feat: ...`, `fix(scope): ...`, see CONTRIBUTING.md)
 - [ ] `gofmt`, `go vet ./...` and `go test ./...` pass
 - [ ] Docs updated (README / docs/) if config keys, CLI commands or workflow behavior changed
 - [ ] No secrets, tokens or real project configs in the diff

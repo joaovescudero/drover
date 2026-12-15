@@ -35,6 +35,35 @@ To run a local control plane and worker against your own projects, see
 - Never commit secrets, tokens or real project configs. Use the fictional
   examples (Acme, Globex, Initech) in tests and docs.
 
+## Commit messages and releases
+
+PRs are squash-merged, so the **PR title** becomes the commit on `main`. It must
+follow [Conventional Commits](https://www.conventionalcommits.org/) (CI checks
+it):
+
+```
+<type>[optional scope][!]: <description>
+```
+
+| Type | Use for | Release |
+| --- | --- | --- |
+| `feat` | new behavior | minor |
+| `fix` | bug fix | patch |
+| `perf` | performance | patch |
+| `revert` | reverting an earlier commit | patch |
+| `refactor`, `docs`, `test`, `build`, `ci`, `chore` | everything else | none |
+
+A `!` after the type/scope (`feat!: ...`) or a `BREAKING CHANGE:` footer marks a
+breaking change (major; minor while drover is below 1.0). Examples:
+`feat(worker): report battery level`, `fix(vcs): retry on GitHub 502`,
+`docs: explain projects_source`.
+
+Releases are cut by [release-please](https://github.com/googleapis/release-please).
+On every push to `main` it updates an open `chore(main): release X.Y.Z` PR with
+the next version and `CHANGELOG.md`. Merging that PR tags `vX.Y.Z`, publishes
+the GitHub release and attaches the darwin/linux amd64/arm64 binaries plus
+`checksums.txt`.
+
 ## License
 
 By contributing, you agree that your contributions are licensed under the
