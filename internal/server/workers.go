@@ -1,8 +1,10 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -102,7 +104,19 @@ func validateExtras(skills []protocol.Skill, mcp map[string]config.MCPServer, mc
 			return fmt.Errorf("skills: %q appears twice", sk.Name)
 		}
 		seen[sk.Name] = true
-		if sk.Description == "" || len(sk.Description) > 1024 || strings.ContainsAny(sk.Description, "\r\n") {
+		if len(sk.Description) > 1024 || strings.ContainsAny(sk.Description, "\r\n") {
+			return fmt.Errorf("skills.%s: description must be one line, up to 1024 chars", sk.Name)
+		}
+		if sk.Source != nil {
+			if sk.Body != "" {
+				return fmt.Errorf("skills.%s: body and source are exclusive", sk.Name)
+			}
+			if err := validateSkillSource(sk.Source); err != nil {
+				return fmt.Errorf("skills.%s: %w", sk.Name, err)
+			}
+			continue
+		}
+		if sk.Description == "" {
 			return fmt.Errorf("skills.%s: description is required (one line, up to 1024 chars)", sk.Name)
 		}
 		if strings.TrimSpace(sk.Body) == "" || len(sk.Body) > 64<<10 {
@@ -113,6 +127,56 @@ func validateExtras(skills []protocol.Skill, mcp map[string]config.MCPServer, mc
 		return fmt.Errorf("at most 50 skills and 50 MCP servers")
 	}
 	return config.ValidateMCPServers(mcpField, mcp)
+}
+
+// validateSkillSource checks an external skill entry, trimming it and
+// filling its defaults in place.
+func validateSkillSource(src *config.SkillSource) error {
+	src.Type = strings.TrimSpace(src.Type)
+	src.Run = strings.TrimSpace(src.Run)
+	src.URL = strings.TrimSpace(src.URL)
+	src.Ref = strings.TrimSpace(src.Ref)
+	src.Path = strings.TrimRight(strings.TrimSpace(src.Path), "/")
+	switch src.Type {
+	case config.SkillSourceCommand:
+		if src.Run == "" || len(src.Run) > 4<<10 {
+			return errors.New("source.run is required (up to 4 KB)")
+		}
+		if src.URL != "" || src.Ref != "" || src.Path != "" {
+			return errors.New("source.url, ref and path are for type git")
+		}
+		if src.Timeout == 0 {
+			src.Timeout = config.Duration(config.SkillSourceDefaultTimeout)
+		}
+		if d := src.Timeout.D(); d < 10*time.Second || d > 30*time.Minute {
+			return errors.New("source.timeout must be between 10s and 30m")
+		}
+	case config.SkillSourceGit:
+		if src.Run != "" || src.Timeout != 0 {
+			return errors.New("source.run and timeout are for type command")
+		}
+		if src.URL == "" {
+			return errors.New("source.url is required")
+		}
+		kind, err := (&ProjectsSourceConfig{Type: protocol.ProjectSourceGit, URL: src.URL}).urlKind()
+		if err != nil || (kind != "https" && kind != "ssh") {
+			return errors.New("source.url must be https://, ssh:// or git@host:org/repo.git, without credentials")
+		}
+		if src.Ref == "" {
+			src.Ref = "main"
+		}
+		if strings.HasPrefix(src.Ref, "-") || strings.ContainsAny(src.Ref, " \t\r\n~^:?*[\\") || strings.Contains(src.Ref, "..") {
+			return errors.New("source.ref must be a branch or tag name")
+		}
+		if filepath.IsAbs(src.Path) || strings.HasPrefix(src.Path, "/") || strings.HasPrefix(src.Path, "\\") || slices.Contains(strings.Split(strings.ReplaceAll(src.Path, "\\", "/"), "/"), "..") {
+			return errors.New("source.path must be relative, without ..")
+		}
+	case "":
+		return errors.New("source.type is required (command or git)")
+	default:
+		return fmt.Errorf("source.type %q invalid (command or git)", src.Type)
+	}
+	return nil
 }
 
 // hWorkerSettings replaces (PUT) or clears (DELETE) a worker's overrides.

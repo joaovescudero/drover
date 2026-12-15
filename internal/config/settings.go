@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -16,12 +17,66 @@ import (
 // this name in the project directory on disk is ignored.
 const SettingsFile = "project.settings.json"
 
-// Skill is a Claude Code skill installed for the agent (SKILL.md).
+// Skill is a Claude Code skill installed for the agent (SKILL.md). With
+// Source the entry is external: Name labels the entry (toggle, cache key),
+// Description is an optional note, Body is empty, and the skills installed
+// are the ones the source produces (one entry may give several).
 type Skill struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Body        string `json:"body"` // markdown instructions after the frontmatter
-	Disabled    bool   `json:"disabled,omitempty"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Body        string       `json:"body"` // markdown instructions after the frontmatter
+	Source      *SkillSource `json:"source,omitempty"`
+	Disabled    bool         `json:"disabled,omitempty"`
+}
+
+// Skill source types.
+const (
+	SkillSourceCommand = "command"
+	SkillSourceGit     = "git"
+)
+
+// SkillSource is where an external skill entry comes from: a command run by
+// the worker in an empty temp dir (e.g. `npx -y skills add o/r -a
+// claude-code -y`), or a public git repository.
+type SkillSource struct {
+	Type    string   `json:"type"`              // command | git
+	Run     string   `json:"run,omitempty"`     // command
+	Timeout Duration `json:"timeout,omitempty"` // command (default 5m)
+	URL     string   `json:"url,omitempty"`     // git
+	Ref     string   `json:"ref,omitempty"`     // git branch or tag (default main)
+	Path    string   `json:"path,omitempty"`    // git: dir that is a skill or holds skills
+}
+
+// SkillSourceDefaultTimeout bounds a command source without timeout.
+const SkillSourceDefaultTimeout = 5 * time.Minute
+
+// Label is a short description of the source for lists.
+func (s *SkillSource) Label() string {
+	switch s.Type {
+	case SkillSourceCommand:
+		r := strings.Join(strings.Fields(s.Run), " ")
+		if len(r) > 60 {
+			r = r[:57] + "…"
+		}
+		return r
+	case SkillSourceGit:
+		u := strings.TrimSuffix(strings.TrimSuffix(s.URL, "/"), ".git")
+		if i := strings.LastIndexAny(u, "/:"); i >= 0 {
+			if j := strings.LastIndexAny(u[:i], "/:"); j >= 0 {
+				u = u[j+1:]
+			}
+		}
+		ref := s.Ref
+		if ref == "" {
+			ref = "main"
+		}
+		l := "git " + u + "@" + ref
+		if s.Path != "" {
+			l += ":" + s.Path
+		}
+		return l
+	}
+	return s.Type
 }
 
 // ProjectSettings are server-side overrides of a project.yaml. A nil field

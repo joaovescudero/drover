@@ -862,7 +862,8 @@ func (w *Worker) execute(ctx context.Context, run *protocol.Run, taskRaw json.Ra
 	if err != nil {
 		return protocol.StatusFailed, err
 	}
-	runner, err := agent.New(&b.Project, layout, env, sec, w.hostExtras())
+	hostExtras := w.hostExtras()
+	runner, err := agent.New(&b.Project, layout, env, sec, hostExtras)
 	if err != nil {
 		return protocol.StatusFailed, err
 	}
@@ -903,7 +904,7 @@ func (w *Worker) execute(ctx context.Context, run *protocol.Run, taskRaw json.Ra
 	rep.Event("", "info", fmt.Sprintf("executing workflow %s (config %s) on %s", wf.Name, b.Version, w.cfg.Name))
 	eng := &engine.Engine{
 		RunID: run.ID, Worker: w.cfg.Name, Bundle: b, Project: &b.Project, Workflow: wf, State: st,
-		Layout: layout, Env: env, Secrets: sec, Tracker: tr, Agent: runner, Reporter: rep,
+		Layout: layout, Env: env, Secrets: sec, Tracker: tr, Agent: runner, Reporter: rep, HostExtras: hostExtras,
 		Attachments: w.fetcher(), NewVCS: w.NewVCS, QuotaGate: w.quotaGate(run.Project),
 	}
 	return eng.Execute(ctx)

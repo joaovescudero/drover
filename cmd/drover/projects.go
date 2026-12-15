@@ -152,11 +152,7 @@ func projectsCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, id
 	}
 	var skills []string
 	for _, s := range p.Settings.Skills {
-		n := s.Name
-		if s.Disabled {
-			n += " (off)"
-		}
-		skills = append(skills, n)
+		skills = append(skills, skillLabel(s))
 	}
 	fmt.Fprintf(tw, "skills\t\t%s\t\n", strings.Join(skills, ", "))
 	var mcp []string
@@ -165,6 +161,19 @@ func projectsCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, id
 	}
 	fmt.Fprintf(tw, "mcp_servers\t%s\t%s\t\n", strings.Join(mcp, ", "), strings.Join(sortedNames(p.Settings.MCPServers), ", "))
 	return nil
+}
+
+// skillLabel is a skill entry for lists: its name, its origin when external
+// and whether it is off.
+func skillLabel(s config.Skill) string {
+	n := s.Name
+	if s.Source != nil {
+		n += " [" + s.Source.Label() + "]"
+	}
+	if s.Disabled {
+		n += " (off)"
+	}
+	return n
 }
 
 func sortedNames[V any](m map[string]V) []string {

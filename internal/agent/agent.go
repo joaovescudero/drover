@@ -151,6 +151,9 @@ func New(p *config.Project, layout workspace.Layout, env *workspace.Env, sec *se
 	var ex Extras
 	for _, x := range extra {
 		ex.Skills = append(ex.Skills, x.Skills...)
+		if x.SkillsCache != "" {
+			ex.SkillsCache = x.SkillsCache
+		}
 		for k, v := range x.MCPServers {
 			if ex.MCPServers == nil {
 				ex.MCPServers = map[string]config.MCPServer{}
@@ -166,10 +169,7 @@ func New(p *config.Project, layout workspace.Layout, env *workspace.Env, sec *se
 	e.Unset("ANTHROPIC_API_KEY").Unset("CLAUDE_CODE_OAUTH_TOKEN").Unset("DROVER_GIT_PASS")
 	switch p.AI.Provider {
 	case "claude-code":
-		cfgDir := p.AI.ConfigDir
-		if cfgDir == "" {
-			cfgDir = layout.ClaudeDir()
-		}
+		cfgDir := claudeConfigDir(p, layout)
 		e.Set("CLAUDE_CONFIG_DIR", cfgDir)
 		if p.AI.OAuthToken != "" {
 			v, err := sec.Resolve(p.AI.OAuthToken)
@@ -198,8 +198,16 @@ func New(p *config.Project, layout workspace.Layout, env *workspace.Env, sec *se
 		if err != nil {
 			return nil, err
 		}
-		if err := installSkills(cfgDir, projectSkills(ex.Skills, p.Skills)); err != nil {
-			return nil, fmt.Errorf("install skills: %w", err)
+		// External entries come from their cache here; one not fetched yet
+		// leaves the skills as they are, for the run's first step to fetch
+		// and install them all (SyncSkills).
+		skills, err := mergeSkills(context.Background(), ex, p.Skills, ProjectSkillsCache(layout), cachedOnly, nil)
+		if err == nil {
+			if err := installSkills(cfgDir, skills); err != nil {
+				return nil, fmt.Errorf("install skills: %w", err)
+			}
+		} else if !errors.Is(err, errNotCached) {
+			return nil, err
 		}
 		return &ClaudeCode{cfg: p.AI, env: e, redact: sec.Redact, mcp: mcp, mcpDir: layout.Root}, nil
 	case "command":
@@ -208,25 +216,10 @@ func New(p *config.Project, layout workspace.Layout, env *workspace.Env, sec *se
 	return nil, fmt.Errorf("unknown ai provider %q", p.AI.Provider)
 }
 
-// projectSkills merges the host's skills with the project's (dashboard
-// settings); on a name clash the project's wins.
-func projectSkills(host []Skill, project []config.Skill) []Skill {
-	if len(project) == 0 {
-		return host
+// claudeConfigDir is the project's CLAUDE_CONFIG_DIR.
+func claudeConfigDir(p *config.Project, layout workspace.Layout) string {
+	if p.AI.ConfigDir != "" {
+		return p.AI.ConfigDir
 	}
-	own := map[string]bool{}
-	var out []Skill
-	for _, s := range project {
-		if s.Disabled || own[s.Name] {
-			continue
-		}
-		own[s.Name] = true
-		out = append(out, Skill{Name: s.Name, Description: s.Description, Body: s.Body})
-	}
-	for _, s := range host {
-		if !own[s.Name] {
-			out = append(out, s)
-		}
-	}
-	return out
+	return layout.ClaudeDir()
 }

@@ -164,6 +164,9 @@ type Engine struct {
 	Tracker  tracker.Tracker
 	Agent    agent.Runner
 	Reporter Reporter
+	// HostExtras are the worker's own skills (and their cache dir); with
+	// external skill entries the first step fetches and installs them.
+	HostExtras agent.Extras
 
 	// calls holds agent usage records not yet accepted by the control plane;
 	// save sends them with the next run update.
@@ -182,9 +185,11 @@ type Engine struct {
 	curStep  string
 	// hostSetupDone: host_setup already ensured in this Execute.
 	hostSetupDone bool
-	guarded       bool
-	resumed       bool   // the current step continues an interrupted visit
-	jump          string // jump target chosen by the current step (overrides step.next)
+	// skillsDone: external skill entries already ensured in this Execute.
+	skillsDone bool
+	guarded    bool
+	resumed    bool   // the current step continues an interrupted visit
+	jump       string // jump target chosen by the current step (overrides step.next)
 	// warnedBase: a PR base the run cannot follow, already warned about.
 	warnedBase string
 }
@@ -480,6 +485,12 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 		}
 	}
 	if err := e.ensureHostSetup(ctx, step.ID); err != nil {
+		if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
+			st.InStep = ""
+		}
+		return "", err
+	}
+	if err := e.ensureSkills(ctx, step.ID); err != nil {
 		if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
 			st.InStep = ""
 		}
