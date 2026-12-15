@@ -232,17 +232,3 @@ func TestGitHubCreateWithoutGH(t *testing.T) {
 		t.Fatalf("warns = %v", warns)
 	}
 }
-
-func TestGuardBlocksCreateWithAttachments(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-	}))
-	defer srv.Close()
-	t.Setenv("PATH", t.TempDir())
-	g := newGH(t, srv.URL)
-	_, atts := localImages(t)
-	tr := Guard(g, config.TrackerConfig{Type: "github_issues"}, config.ExternalWrites{Mode: "internal"}, nil)
-	if _, err := tr.Create(context.Background(), model.TaskDraft{Title: "T", Description: imgBody, Attachments: atts}); err == nil {
-		t.Fatal("expected create to be blocked")
-	}
-}

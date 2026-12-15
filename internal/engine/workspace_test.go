@@ -158,28 +158,24 @@ func TestResumeOtherHostBranchNotPushedNoPR(t *testing.T) {
 	}
 }
 
-func TestEnsureWorkspaceUnchanged(t *testing.T) {
-	origin := newOrigin(t)
-	fv := &fakeVCS{origin: origin}
-	e, rep, _ := setup(t, relocateFlow, nil, fv, relocateAgent())
-	if err := e.ensureWorkspace(context.Background(), "x"); err == nil || err.Error() != "workspace not prepared (add a workspace.prepare step first)" {
-		t.Fatalf("empty dir: %v", err)
+// A git step needs a prepared workspace, and a missing one can only be
+// re-created when the run knows its branch.
+func TestWorkspaceRequired(t *testing.T) {
+	e, _, _ := setup(t, "steps:\n  - {id: push, type: git.commit_push}\n", nil, &fakeVCS{origin: newOrigin(t)}, relocateAgent())
+	if status, err := e.Execute(context.Background()); status != protocol.StatusFailed || err == nil ||
+		!strings.Contains(err.Error(), "workspace not prepared (add a workspace.prepare step first)") {
+		t.Fatalf("no prepare: status=%s err=%v", status, err)
 	}
+
+	e, rep, _ := setup(t, relocateFlow, nil, &fakeVCS{origin: newOrigin(t)}, relocateAgent())
 	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
-		t.Fatalf("status=%s err=%v", status, err)
+		t.Fatalf("first run: status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
-	n := len(rep.events)
-	sessions := len(e.State.Sessions)
-	if err := e.ensureWorkspace(context.Background(), "x"); err != nil {
-		t.Fatal(err)
-	}
-	if len(rep.events) != n || len(e.State.Sessions) != sessions {
-		t.Fatalf("existing workspace triggered work: %v", rep.events[n:])
-	}
-	// without repo/branch there is nothing to re-create from
 	e.State.Dir, e.State.Branch = "/nonexistent/app", ""
-	if err := e.ensureWorkspace(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "missing on this host") {
-		t.Fatalf("err = %v", err)
+	e.State.ResetForRetry("sync")
+	if status, err := e.Execute(context.Background()); status != protocol.StatusFailed || err == nil ||
+		!strings.Contains(err.Error(), "missing on this host") {
+		t.Fatalf("no branch: status=%s err=%v", status, err)
 	}
 }
 

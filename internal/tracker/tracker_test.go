@@ -366,29 +366,6 @@ func TestGitHubGetLastComments(t *testing.T) {
 
 func itoa(i int) string { b, _ := json.Marshal(i); return string(b) }
 
-func TestParseGHActions(t *testing.T) {
-	acts, err := parseGHActions(" label:in progress , -label:todo,close,reopen, assign:@me, project:3:In Review")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kinds []string
-	for _, a := range acts {
-		kinds = append(kinds, a.kind+"="+a.arg)
-	}
-	want := "label=in progress,unlabel=todo,close=,reopen=,assign=@me,project=In Review"
-	if strings.Join(kinds, ",") != want {
-		t.Fatalf("got %v", kinds)
-	}
-	if acts[5].projN != 3 {
-		t.Fatalf("projN = %d", acts[5].projN)
-	}
-	for _, bad := range []string{"", "frobnicate", "label:", "project:x:Done", "project:3"} {
-		if _, err := parseGHActions(bad); err == nil {
-			t.Errorf("expected error for %q", bad)
-		}
-	}
-}
-
 func TestGitHubTransition(t *testing.T) {
 	var mu sync.Mutex
 	var log []string
@@ -430,10 +407,12 @@ func TestGitHubTransition(t *testing.T) {
 		}
 	}
 
-	// Unknown action: rejected before any request is made.
-	log = nil
-	if err := g.Transition(context.Background(), "5", "close,explode"); err == nil || len(log) != 0 {
-		t.Fatalf("err=%v log=%v", err, log)
+	// Malformed specs: rejected before any request is made.
+	for _, bad := range []string{"close,explode", "", "label:", "project:x:Done", "project:3"} {
+		log = nil
+		if err := g.Transition(context.Background(), "5", bad); err == nil || len(log) != 0 {
+			t.Errorf("%q: err=%v log=%v", bad, err, log)
+		}
 	}
 }
 

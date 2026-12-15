@@ -27,6 +27,8 @@ func TestIsTransientGitNetwork(t *testing.T) {
 		"git fetch: exit status 128: fatal: unable to access 'https://github.com/o/r.git/': gnutls_handshake() failed: Error in the pull function.",
 		"git fetch: exit status 128: fatal: unable to access 'https://github.com/o/r.git/': OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 104",
 		"git fetch: exit status 128: fatal: unable to access 'https://github.com/o/r.git/': OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
+		`Get "https://api.github.com/x": dial tcp: lookup api.github.com: no such host`,
+		"HTTP 503: unavailable",
 	} {
 		if !isTransient(fmt.Errorf("%s", m)) {
 			t.Errorf("not transient: %s", m)
@@ -40,6 +42,7 @@ func TestIsTransientGitNetwork(t *testing.T) {
 		"git push: exit status 1: remote: error: GH006\n! [remote rejected] HEAD -> x (pre-receive hook declined)",
 		"git push: exit status 1: ! [remote rejected] HEAD -> x (" + refusal + ")",
 		"git fetch: exit status 128: fatal: unable to access 'https://github.com/o/r.git/': SSL certificate problem: unable to get local issuer certificate",
+		"HTTP 405: merge conflict",
 	} {
 		if isTransient(fmt.Errorf("%s", m)) {
 			t.Errorf("transient: %s", m)

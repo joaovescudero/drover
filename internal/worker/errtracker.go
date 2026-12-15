@@ -46,10 +46,9 @@ type errTracker struct {
 	now    func() time.Time
 	redact func(project, msg string) string
 
-	mu      sync.Mutex
-	ops     map[string]*opState // op[:project]
-	queue   []protocol.ProcessError
-	dropped int
+	mu    sync.Mutex
+	ops   map[string]*opState // op[:project]
+	queue []protocol.ProcessError
 }
 
 func newErrTracker(log *slog.Logger, redact func(project, msg string) string) *errTracker {
@@ -145,7 +144,6 @@ func (t *errTracker) push(items ...protocol.ProcessError) {
 	t.queue = append(t.queue, items...)
 	if n := len(t.queue) - errQueueMax; n > 0 {
 		t.queue = append([]protocol.ProcessError(nil), t.queue[n:]...)
-		t.dropped += n
 		t.log.Warn("error report queue full; dropped oldest reports", "dropped", n)
 	}
 }

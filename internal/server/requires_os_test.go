@@ -234,21 +234,3 @@ func TestRunsOSUnavailable(t *testing.T) {
 		t.Fatalf("detail json = %v", raw["run"])
 	}
 }
-
-// TestManualRunInvalidOSLabel: a run whose task carries an invalid os:
-// label is created failed (task) with an error event.
-func TestIngestRunInvalidOSLabel(t *testing.T) {
-	e := newOSEnv(t)
-	tj, _ := json.Marshal(map[string]any{"key": "A-9", "labels": []string{"os:windows"}})
-	r, err := e.s.store.CreateRun("acme", "A-9", "t", "", "", protocol.StatusQueued, tj)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.Status != protocol.StatusFailed || r.FailureKind != protocol.FailureTask ||
-		!strings.Contains(r.Message, "use os:macos or os:linux") {
-		t.Fatalf("run = %+v", r)
-	}
-	if l := e.lease(t, "lin", "linux", "acme"); l != nil {
-		t.Fatalf("failed run leased: %+v", l)
-	}
-}

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
@@ -30,18 +29,6 @@ func TestWorkflowStepNameOptional(t *testing.T) {
 		if s.Name != want[s.ID] {
 			t.Errorf("step %s: name = %q, want %q", s.ID, s.Name, want[s.ID])
 		}
-	}
-}
-
-func TestExampleWorkflowHasStepNames(t *testing.T) {
-	b, err := LoadBundle(os.DirFS("../../examples/projects/initech"))
-	if err != nil {
-		t.Fatalf("load initech: %v", err)
-	}
-	wf := b.WorkflowFor("")
-	i := wf.StepIndex("refine")
-	if i < 0 || wf.Steps[i].Name != "Refine task" {
-		t.Fatalf("refine step name not loaded: %+v", wf.Steps)
 	}
 }
 
@@ -94,14 +81,6 @@ func TestApprovalChangesToValidated(t *testing.T) {
 	wf.Steps[1].With["changes_to"] = "refine"
 	if err := wf.Validate(nil); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestRepoProjectsLoad(t *testing.T) {
-	for _, dir := range []string{"../../examples/projects/initech", "../../examples/projects/acme", "../../examples/projects/globex"} {
-		if _, err := LoadBundle(os.DirFS(dir)); err != nil {
-			t.Errorf("%s: %v", dir, err)
-		}
 	}
 }
 

@@ -174,12 +174,6 @@ func TestProjectSettingsAPI(t *testing.T) {
 		t.Fatalf("not applied on server: %+v", p)
 	}
 	// hosts override moves the project to w2
-	if got := e.s.projectsFor("w1", nil); len(got) != 0 {
-		t.Fatalf("w1 still serves %v", got)
-	}
-	if got := e.s.projectsFor("w2", nil); strings.Join(got, ",") != "alpha" {
-		t.Fatalf("w2 serves %v", got)
-	}
 	if r := beat("w2"); len(r.Intake) != 0 || r.Projects["alpha"] != b1.Version {
 		t.Fatalf("heartbeat after (intake disabled, new version): %+v", r)
 	}

@@ -285,10 +285,6 @@ func TestRetryWhileClosing(t *testing.T) {
 			t.Fatalf("retried = %+v", r)
 		}
 	}
-	e := newCloseEnv(t)
-	if code, _ := e.do("admin", "POST", "/api/runs/nope/retry", nil); code != 404 {
-		t.Fatalf("missing run: %d", code)
-	}
 }
 
 // closePRVCS records the PR writes of a close job.

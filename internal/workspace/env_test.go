@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"context"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -86,19 +88,6 @@ func TestEnvCloneIsIndependent(t *testing.T) {
 	}
 }
 
-func TestEnvSetUnsetChain(t *testing.T) {
-	e := &Env{vars: map[string]string{}}
-	if got := e.Set("K", "v"); got != e {
-		t.Fatal("Set should return the receiver")
-	}
-	if got := e.Unset("K"); got != e {
-		t.Fatal("Unset should return the receiver")
-	}
-	if got := e.Get("K"); got != "" {
-		t.Errorf("K = %q after Unset, want empty", got)
-	}
-}
-
 func TestEnvListSorted(t *testing.T) {
 	e := &Env{vars: map[string]string{"ZED": "1", "ALPHA": "a=b", "MID": ""}}
 	got := e.List()
@@ -132,22 +121,42 @@ func TestNewGitDoesNotLeakCredentials(t *testing.T) {
 		t.Errorf("project env changed by NewGit: %d -> %d entries", len(before), len(after))
 	}
 
+	genv := gitProcessEnv(t, g)
 	for k, want := range map[string]string{
 		AskpassUserVar:   "user",
 		AskpassPassVar:   "pass",
 		"DROVER_ASKPASS": "1",
 	} {
-		if got := g.env.Get(k); got != want {
+		if got := genv[k]; got != want {
 			t.Errorf("git env %s = %q, want %q", k, got, want)
 		}
 	}
-	if g.env.Get("GIT_ASKPASS") == "" {
+	if genv["GIT_ASKPASS"] == "" {
 		t.Error("git env has no GIT_ASKPASS")
 	}
 	// The git env still carries the project env.
-	if got, want := g.env.Get("GIT_CONFIG_GLOBAL"), e.Get("GIT_CONFIG_GLOBAL"); got != want {
+	if got, want := genv["GIT_CONFIG_GLOBAL"], e.Get("GIT_CONFIG_GLOBAL"); got != want {
 		t.Errorf("git env GIT_CONFIG_GLOBAL = %q, want %q", got, want)
 	}
+}
+
+// gitProcessEnv returns the environment a git command run by g sees.
+func gitProcessEnv(t *testing.T, g *Git) map[string]string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	out, err := g.Run(context.Background(), "-c", "alias.dumpenv=!env", "dumpenv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]string{}
+	for _, kv := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			m[k] = v
+		}
+	}
+	return m
 }
 
 // "NAME?" in secret_env is exported when the host's secrets file has it and

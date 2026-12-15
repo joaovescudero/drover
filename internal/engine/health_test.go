@@ -175,26 +175,44 @@ func TestHealthWaitingRepairDoesNotBlockReaders(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	_, _, name, done := runHealthBlocked(t, ctx, time.Hour)
 	defer func() { cancel(); <-done }()
-	time.Sleep(200 * time.Millisecond) // run is now waiting for the write lock
-	m := healthLock(name)
-	if !m.TryRLock() {
-		t.Fatal("a waiting repair blocked new readers")
+	time.Sleep(200 * time.Millisecond) // run is now waiting to repair
+	other, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
+	other.Project.Health = []config.HealthCheck{{Name: name, Check: "true", Steps: []string{"verify"}}}
+	res := make(chan error, 1)
+	go func() {
+		status, err := other.Execute(context.Background())
+		if err == nil && status != protocol.StatusSucceeded {
+			err = fmt.Errorf("status = %s", status)
+		}
+		res <- err
+	}()
+	select {
+	case err := <-res:
+		if err != nil {
+			t.Fatalf("other run: %v\n%s", err, strings.Join(rep.snapshot(), "\n"))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a waiting repair blocked another run from taking the check")
 	}
-	m.RUnlock()
 }
 
-// Waiting for the read side (a repair in progress) is cancellable and bounded.
+// Waiting for a repair in progress (another run holds the check) is
+// cancellable and bounded by the check's wait.
 func TestHealthReadWaitRespectsCancelAndWait(t *testing.T) {
-	e, _, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	name := "net-" + t.Name()
-	h := config.HealthCheck{Name: name, Check: "true", Steps: []string{"verify"}}
 	m := healthLock(name)
 	m.Lock() // another run is repairing
 	defer m.Unlock()
+	run := func(ctx context.Context, wait time.Duration) chan error {
+		e, _, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
+		e.Project.Health = []config.HealthCheck{{Name: name, Check: "true", Steps: []string{"verify"}, Wait: config.Duration(wait)}}
+		errc := make(chan error, 1)
+		go func() { _, err := e.Execute(ctx); errc <- err }()
+		return errc
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	errc := make(chan error, 1)
-	go func() { errc <- e.ensureHealthy(ctx, "verify", h, m) }()
+	errc := run(ctx, 0)
 	time.Sleep(100 * time.Millisecond)
 	cancel()
 	select {
@@ -203,18 +221,17 @@ func TestHealthReadWaitRespectsCancelAndWait(t *testing.T) {
 			t.Fatalf("err = %v, want ErrCancelled", err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("read lock wait ignored cancel")
+		t.Fatal("wait for the repair ignored cancel")
 	}
 
-	h.Wait = config.Duration(100 * time.Millisecond)
-	go func() { errc <- e.ensureHealthy(context.Background(), "verify", h, m) }()
+	errc = run(context.Background(), 100*time.Millisecond)
 	select {
 	case err := <-errc:
 		if !isEnvFailure(err) || !strings.Contains(err.Error(), "waiting for health lock") {
 			t.Fatalf("err = %v, want environment failure", err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("read lock wait ignored the check's wait")
+	case <-time.After(2 * time.Second):
+		t.Fatal("wait for the repair ignored the check's wait")
 	}
 }
 

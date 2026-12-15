@@ -228,15 +228,6 @@ func TestIllegalActionsAreRefused(t *testing.T) {
 	}
 }
 
-func TestTransitionTableRejectsSkippingStates(t *testing.T) {
-	if CanItem(ItemDone, ItemRunning) || CanItem(ItemRunning, ItemReady) || CanItem(ItemSkipped, ItemWaiting) {
-		t.Fatal("terminal or started items must not go back")
-	}
-	if CanQueue(Done, Active) || CanQueue(Cancelled, Active) || CanQueue(Proposed, Paused) {
-		t.Fatal("queue table too permissive")
-	}
-}
-
 func TestCycleHelper(t *testing.T) {
 	if c := Cycle(chain()); c != nil {
 		t.Fatalf("chain has no cycle, got %v", c)

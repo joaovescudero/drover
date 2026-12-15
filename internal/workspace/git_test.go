@@ -286,16 +286,15 @@ func TestGitEnvUnlocalized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]bool{}
-	for _, kv := range g.env.List() {
-		got[kv] = true
-		if strings.HasPrefix(kv, "LC_ALL=") || strings.HasPrefix(kv, "LANGUAGE=") {
-			t.Errorf("git env keeps %s", kv)
+	genv := gitProcessEnv(t, g)
+	for _, k := range []string{"LC_ALL", "LANGUAGE"} {
+		if v, ok := genv[k]; ok {
+			t.Errorf("git env keeps %s=%s", k, v)
 		}
 	}
-	for _, want := range []string{"LC_MESSAGES=C", "LANG=pt_BR.UTF-8", "LC_CTYPE=pt_BR.UTF-8"} {
-		if !got[want] {
-			t.Errorf("git env lacks %s: %v", want, g.env.List())
+	for k, want := range map[string]string{"LC_MESSAGES": "C", "LANG": "pt_BR.UTF-8", "LC_CTYPE": "pt_BR.UTF-8"} {
+		if genv[k] != want {
+			t.Errorf("git env %s = %q, want %q", k, genv[k], want)
 		}
 	}
 	if env.Get("LC_ALL") != "pt_BR.UTF-8" {

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,14 @@ import (
 // Project skills and MCP servers (dashboard settings) win over the host's.
 func TestProjectExtrasWinOverHost(t *testing.T) {
 	dir := t.TempDir()
-	p := &config.Project{ID: "demo", AI: config.AIConfig{Provider: "claude-code", Binary: "claude",
+	argsFile := filepath.Join(dir, "args")
+	bin := filepath.Join(dir, "claude")
+	script := "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done > '" + argsFile + "'\n" +
+		`echo '{"type":"result","subtype":"success","session_id":"s1","result":"done","num_turns":1,"total_cost_usd":0}'` + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := &config.Project{ID: "demo", AI: config.AIConfig{Provider: "claude-code", Binary: bin,
 		MCPServers: map[string]config.MCPServer{"docs": {Command: "project-docs"}}}}
 	ps := config.ProjectSettings{
 		Skills: []config.Skill{
@@ -29,13 +37,32 @@ func TestProjectExtrasWinOverHost(t *testing.T) {
 		MCPServers: map[string]config.MCPServer{"docs": {Command: "host-docs"}, "hostmcp": {Command: "host-only"}},
 	}
 	layout := workspace.NewLayout(dir, "demo")
-	r, err := New(p, layout, &workspace.Env{}, secrets.NewStatic("demo", nil), host)
+	env := (&workspace.Env{}).Clone().Set("PATH", os.Getenv("PATH"))
+	r, err := New(p, layout, env, secrets.NewStatic("demo", nil), host)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cc := r.(*ClaudeCode)
-	if cc.mcp["docs"].Command != "panel-docs" || cc.mcp["extra"].Command != "panel-extra" || cc.mcp["hostmcp"].Command != "host-only" {
-		t.Fatalf("mcp = %+v", cc.mcp)
+	if _, err := r.Run(t.Context(), Request{Prompt: "hi", Dir: dir}, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(argsFile)
+	args := strings.Split(strings.TrimSpace(string(b)), "\n")
+	var cfgPath string
+	for i, a := range args {
+		if a == "--mcp-config" && i+1 < len(args) {
+			cfgPath = args[i+1]
+		}
+	}
+	var got struct {
+		MCPServers map[string]config.MCPServer `json:"mcpServers"`
+	}
+	raw, _ := os.ReadFile(cfgPath)
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("mcp config %q: %v", cfgPath, err)
+	}
+	m := got.MCPServers
+	if m["docs"].Command != "panel-docs" || m["extra"].Command != "panel-extra" || m["hostmcp"].Command != "host-only" {
+		t.Fatalf("mcp = %+v", m)
 	}
 	skills := filepath.Join(layout.ClaudeDir(), "skills")
 	if b, _ := os.ReadFile(filepath.Join(skills, "style", "SKILL.md")); !strings.Contains(string(b), "project body") {

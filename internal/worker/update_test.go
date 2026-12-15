@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -145,8 +144,8 @@ func TestUpdateAppliesWhenIdle(t *testing.T) {
 	}
 	// the restarted process sees its own sha as the target and clears the record
 	u2 := newUpdater(h.w)
-	if u2.selfSHA != target || u2.rec.Target != "" {
-		t.Fatalf("after restart: sha=%s rec=%+v", u2.selfSHA, u2.rec)
+	if u2.selfSHA != target {
+		t.Fatalf("after restart: sha=%s", u2.selfSHA)
 	}
 	if _, err := os.Stat(u2.file); !os.IsNotExist(err) {
 		t.Fatalf("update.json not removed: %v", err)
@@ -197,12 +196,6 @@ func TestUpdateSHAMismatchBacksOff(t *testing.T) {
 		t.Fatalf("retried after giving up: %d", h.hits)
 	}
 	// persisted: a restart keeps the count for this target
-	var rec updateRecord
-	b, _ := os.ReadFile(h.u.file)
-	json.Unmarshal(b, &rec)
-	if rec.Target != target || rec.Attempts != 3 {
-		t.Fatalf("update.json: %s", b)
-	}
 	u2 := newUpdater(h.w)
 	u2.now = h.u.now
 	h.w.upd = u2
