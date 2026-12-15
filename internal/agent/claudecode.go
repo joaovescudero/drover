@@ -18,17 +18,14 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-// agentGrace is how long a cancelled/timed-out agent's process group gets
-// after SIGTERM before SIGKILL. A var so tests can shorten it.
 var agentGrace = 10 * time.Second
 
-// ClaudeCode runs `claude -p` in headless mode with stream-json output.
 type ClaudeCode struct {
 	cfg    config.AIConfig
 	env    *workspace.Env
 	redact func(string) string
-	mcp    map[string]config.MCPServer // project MCP servers, secrets resolved
-	mcpDir string                      // where per-run --mcp-config files go
+	mcp    map[string]config.MCPServer
+	mcpDir string
 }
 
 func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) (*Result, error) {
@@ -99,7 +96,7 @@ func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) 
 	procgroup.Configure(cmd, agentGrace)
 	cmd.Dir = req.Dir
 	cmd.Env = env.List()
-	cmd.Stdin = strings.NewReader(req.Prompt) // prompt via stdin: no argv length limit, not visible in ps
+	cmd.Stdin = strings.NewReader(req.Prompt)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -110,15 +107,11 @@ func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) 
 		return nil, fmt.Errorf("start %s: %w", bin, err)
 	}
 
-	// A resumed session reports its running totals (total_cost_usd and
-	// modelUsage add up every call of the session), not this call's share.
 	res := &Result{Provider: "claude-code", Cumulative: req.SessionID != ""}
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	var lastText, resultSubtype string
-	var plain []string // tail of non-JSON stdout lines (CLI errors printed as text)
-	// resultLast: the last agent message was its result; the agent is done
-	// unless a background task wakes it again.
+	var plain []string
 	resultLast := false
 	for sc.Scan() {
 		var m streamMsg
@@ -171,13 +164,6 @@ func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) 
 	if res.Output == "" {
 		res.Output = lastText
 	}
-	// The agent already answered and only lingered until the deadline
-	// (background tasks keep the CLI alive): its result stands, the kill is
-	// not a failure. There is no earlier stop on silence: an agent that ends
-	// its turn waiting on a background gate is woken when the task finishes
-	// (initech #2182/#2183 were killed 5 min into a longer `pnpm test`).
-	// The caller checks KeptAtDeadline: a result that was only a progress
-	// note ("waiting for the build") is not an answer.
 	if resultLast && ctx.Err() == context.DeadlineExceeded {
 		waitErr = nil
 		res.KeptAtDeadline = true
@@ -208,14 +194,8 @@ func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) 
 	return res, nil
 }
 
-// maxPlainLines bounds how many non-JSON stdout lines are kept for diagnostics.
 const maxPlainLines = 20
 
-// exitDetail composes the best available explanation for a non-zero claude
-// exit: stderr tail, then the stream's error result (with subtype), then the
-// tail of non-JSON stdout lines. Empty parts are omitted; the total stays
-// bounded (~3000 chars). errOutput must be empty unless the result was an
-// error, so a successful answer is never dumped into the message.
 func exitDetail(stderr, subtype, errOutput, stdoutTail string) string {
 	var parts []string
 	if s := strings.TrimSpace(stderr); s != "" {
@@ -241,18 +221,16 @@ func exitDetail(stderr, subtype, errOutput, stdoutTail string) string {
 }
 
 type streamMsg struct {
-	Type         string  `json:"type"`
-	Subtype      string  `json:"subtype"`
-	SessionID    string  `json:"session_id"`
-	Result       string  `json:"result"`
-	IsError      bool    `json:"is_error"`
-	NumTurns     int     `json:"num_turns"`
-	TotalCostUSD float64 `json:"total_cost_usd"`
-	// result: token totals, and the same split per model with its price.
-	Usage      *tokenUsage                `json:"usage"`
-	ModelUsage map[string]modelUsageEntry `json:"modelUsage"`
-	// rate_limit_event
-	RateLimitInfo json.RawMessage `json:"rate_limit_info"`
+	Type          string                     `json:"type"`
+	Subtype       string                     `json:"subtype"`
+	SessionID     string                     `json:"session_id"`
+	Result        string                     `json:"result"`
+	IsError       bool                       `json:"is_error"`
+	NumTurns      int                        `json:"num_turns"`
+	TotalCostUSD  float64                    `json:"total_cost_usd"`
+	Usage         *tokenUsage                `json:"usage"`
+	ModelUsage    map[string]modelUsageEntry `json:"modelUsage"`
+	RateLimitInfo json.RawMessage            `json:"rate_limit_info"`
 	Message       struct {
 		Content []struct {
 			Type  string          `json:"type"`
@@ -263,9 +241,6 @@ type streamMsg struct {
 	} `json:"message"`
 }
 
-// Command runs an arbitrary agent CLI (codex, gemini, aider...). Args are
-// templated with {{.Prompt}}, {{.Model}}, {{.SessionID}}; when no arg uses
-// {{.Prompt}} the prompt is sent on stdin. Final stdout is the output.
 type Command struct {
 	cfg    config.AIConfig
 	env    *workspace.Env
@@ -376,9 +351,6 @@ type modelUsageEntry struct {
 	CostUSD                  float64 `json:"costUSD"`
 }
 
-// resultModels reads a result message's consumption: modelUsage (per model,
-// with price) when present, else the usage totals under the requested model.
-// Models are sorted by name so records are stable.
 func resultModels(m streamMsg, requested string) ([]ModelUsage, bool) {
 	if len(m.ModelUsage) > 0 {
 		names := make([]string, 0, len(m.ModelUsage))

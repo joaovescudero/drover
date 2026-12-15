@@ -1,13 +1,3 @@
-// Package queue is the state machine of task queues. A queue is a parent
-// task whose sub-tasks run one after another in the order their tracker
-// dependencies set ("blocked by"): a sub-task starts only when every task
-// blocking it is done (its PR merged) or skipped by the operator.
-//
-// The package is pure. The store loads a queue, applies an operator action
-// or Reconcile with the latest facts (tracker read, linked runs) and persists
-// what comes back. Every state change goes through one transition table, so
-// an impossible change is an error, never a silent write, and every change is
-// returned as a Change for the queue's history.
 package queue
 
 import (
@@ -19,26 +9,24 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 )
 
-// Queue states.
 const (
-	Proposed  = "proposed"  // plan read from the tracker, waiting for the operator's approval
-	Active    = "active"    // approved: free items start on their own
-	Paused    = "paused"    // operator paused: no new item starts
-	Stalled   = "stalled"   // nothing can move: every pending item waits on a failed or held one
-	Done      = "done"      // every item done or skipped
-	Cancelled = "cancelled" // rejected or cancelled by the operator
+	Proposed  = "proposed"
+	Active    = "active"
+	Paused    = "paused"
+	Stalled   = "stalled"
+	Done      = "done"
+	Cancelled = "cancelled"
 )
 
-// Item states.
 const (
-	ItemWaiting = "waiting" // a blocker is not done yet
-	ItemHeld    = "held"    // the task is not ready (a hold label such as needs-info)
-	ItemReady   = "ready"   // free to start, no run yet
-	ItemRunning = "running" // a run is active (queued, running, parked on CI/review)
-	ItemDone    = "done"    // run succeeded or task closed in the tracker
-	ItemFailed  = "failed"  // run failed or was cancelled: retry or skip
-	ItemSkipped = "skipped" // operator skipped it: its dependents are free
-	ItemRemoved = "removed" // no longer a sub-task of the parent (before it started)
+	ItemWaiting = "waiting"
+	ItemHeld    = "held"
+	ItemReady   = "ready"
+	ItemRunning = "running"
+	ItemDone    = "done"
+	ItemFailed  = "failed"
+	ItemSkipped = "skipped"
+	ItemRemoved = "removed"
 )
 
 var queueNext = map[string][]string{
@@ -58,49 +46,37 @@ var itemNext = map[string][]string{
 	ItemRemoved: {ItemWaiting},
 }
 
-// QueueTerminal reports whether a queue state is final.
 func QueueTerminal(s string) bool { return s == Done || s == Cancelled }
 
-// ItemTerminal reports whether an item no longer blocks or waits.
 func ItemTerminal(s string) bool { return s == ItemDone || s == ItemSkipped || s == ItemRemoved }
 
-// CanQueue reports whether a queue may move from one state to another.
 func CanQueue(from, to string) bool { return slices.Contains(queueNext[from], to) }
 
-// CanItem reports whether an item may move from one state to another.
 func CanItem(from, to string) bool { return slices.Contains(itemNext[from], to) }
 
-// Queue is the persisted head of a queue.
 type Queue struct {
 	ID        string
 	Project   string
 	ParentKey string
 	State     string
-	// Problem explains why the plan cannot run as is (a dependency cycle).
-	// Approval is refused while it is set.
-	Problem string
+	Problem   string
 }
 
-// Item is one sub-task of a queue with the facts last read about it.
 type Item struct {
-	Key      string
-	Position int // order of the sub-task under its parent
-	State    string
-	Task     model.Task
-	// BlockedBy are the keys blocking it: other items or tasks outside the
-	// queue. OpenExternal are those outside the queue still open in the
-	// tracker at the last read.
+	Key          string
+	Position     int
+	State        string
+	Task         model.Task
 	BlockedBy    []string
 	OpenExternal []string
-	Held         bool // has a hold label
-	Closed       bool // done in the tracker
+	Held         bool
+	Closed       bool
 	RunID        string
 }
 
-// Run is what the store knows about the run linked to an item.
 type Run struct {
 	ID     string
-	Status string // pending | queued | running | succeeded | failed | cancelled
+	Status string
 }
 
 func (r Run) active() bool {
@@ -116,17 +92,11 @@ type Change struct {
 	Reason string
 }
 
-// Facts are what Reconcile knows besides the persisted state.
 type Facts struct {
-	// Fresh is set when Children is a new read of the parent's sub-tasks
-	// (it may be empty: every sub-task was unlinked).
-	Fresh    bool
-	Children []model.Child
-	// HoldLabels put an item on hold while the task has any of them.
+	Fresh      bool
+	Children   []model.Child
 	HoldLabels []string
-	// Runs is the run to consider for each item key: the active run for the
-	// task, else the run linked before. Missing: no run.
-	Runs map[string]Run
+	Runs       map[string]Run
 }
 
 type machine struct {
@@ -168,11 +138,6 @@ func (m *machine) setItem(it *Item, to, reason string) error {
 	return nil
 }
 
-// Reconcile brings a queue in line with the facts: merges a fresh tracker
-// read (new, re-linked and unlinked sub-tasks, blockers, hold labels,
-// closed tasks), follows each item's run, frees items whose blockers are all
-// done and derives the queue state. It returns the items (new ones appended)
-// and the changes made. A terminal queue is left untouched.
 func Reconcile(q *Queue, items []*Item, f Facts) ([]*Item, []Change, error) {
 	if QueueTerminal(q.State) {
 		return items, nil, nil
@@ -235,7 +200,6 @@ func (m *machine) merge(children []model.Child, holdLabels []string) error {
 		if seen[it.Key] {
 			continue
 		}
-		// Invariant: only an item that has not started leaves the queue.
 		if it.State == ItemWaiting || it.State == ItemHeld || it.State == ItemReady {
 			if err := m.setItem(it, ItemRemoved, "no longer a sub-task of "+m.q.ParentKey); err != nil {
 				return err
@@ -256,7 +220,6 @@ func hasAny(labels, want []string) bool {
 	return false
 }
 
-// member returns the item for key when it is part of the queue (not removed).
 func (m *machine) member(key string) *Item {
 	if it := m.byKey[key]; it != nil && it.State != ItemRemoved {
 		return it
@@ -264,7 +227,6 @@ func (m *machine) member(key string) *Item {
 	return nil
 }
 
-// pendingBlockers lists the blockers of it that are not done yet.
 func (m *machine) pendingBlockers(it *Item) []string {
 	var out []string
 	for _, b := range it.BlockedBy {
@@ -279,7 +241,6 @@ func (m *machine) pendingBlockers(it *Item) []string {
 	return out
 }
 
-// step moves one item according to its run and its blockers.
 func (m *machine) step(it *Item, run Run) error {
 	if ItemTerminal(it.State) {
 		return nil
@@ -297,7 +258,6 @@ func (m *machine) step(it *Item, run Run) error {
 	case run.ID != "" && (run.Status == "failed" || run.Status == "cancelled"):
 		return m.setItem(it, ItemFailed, "run "+run.ID+" "+run.Status)
 	case it.State == ItemRunning || it.State == ItemFailed:
-		// No run to follow (should not happen): keep the state until one shows up.
 		return nil
 	}
 	if it.Held {
@@ -364,7 +324,6 @@ func (m *machine) stallReason() string {
 	return "no item can start (" + strings.Join(parts, "; ") + ")"
 }
 
-// checkCycles sets or clears q.Problem from the dependencies between items.
 func (m *machine) checkCycles() {
 	prob := ""
 	if c := m.cycle(); len(c) > 0 {
@@ -380,8 +339,6 @@ func (m *machine) checkCycles() {
 	}
 }
 
-// cycle returns one dependency cycle among the queue's items (first key
-// repeated at the end), or nil.
 func (m *machine) cycle() []string {
 	const (
 		white = iota
@@ -426,8 +383,6 @@ func (m *machine) cycle() []string {
 	return nil
 }
 
-// Cycle reports a dependency cycle among children (nil: none). Used to
-// refuse a proposal before the queue exists.
 func Cycle(children []model.Child) []string {
 	q := &Queue{}
 	m := newMachine(q, nil)
@@ -442,8 +397,6 @@ func Cycle(children []model.Child) []string {
 	return m.cycle()
 }
 
-// Startable returns the items to start now, in queue order: ready items of
-// an active queue.
 func Startable(q *Queue, items []*Item) []*Item {
 	if q.State != Active {
 		return nil
@@ -458,7 +411,6 @@ func Startable(q *Queue, items []*Item) []*Item {
 	return out
 }
 
-// Started links a run to a ready item.
 func Started(q *Queue, it *Item, runID, reason string) (Change, error) {
 	m := newMachine(q, []*Item{it})
 	if it.State != ItemReady {
@@ -476,7 +428,6 @@ func last(c []Change) Change {
 	return c[len(c)-1]
 }
 
-// Operator actions.
 const (
 	ActionApprove = "approve"
 	ActionPause   = "pause"
@@ -485,8 +436,6 @@ const (
 	ActionSkip    = "skip"
 )
 
-// Act applies an operator action. Skip needs the item key. Run Reconcile
-// afterwards to derive the consequences (free items, queue state).
 func Act(q *Queue, items []*Item, action, itemKey, reason string) ([]Change, error) {
 	m := newMachine(q, items)
 	if QueueTerminal(q.State) {

@@ -89,8 +89,6 @@ func (e *adminStatusEnv) create(status string) *protocol.Run {
 	return r
 }
 
-// TestCancelLeasedRunSetsFlag: a cancel that lands after the worker leased
-// the run keeps it running and flags it for the worker's next heartbeat.
 func TestCancelLeasedRunSetsFlag(t *testing.T) {
 	e := newAdminStatusEnv(t)
 	run := e.create(protocol.StatusQueued)
@@ -112,7 +110,6 @@ func TestCancelLeasedRunSetsFlag(t *testing.T) {
 		t.Fatalf("heartbeat cancel = %v", hb.Cancel)
 	}
 
-	// Retry on the running run: 409, nothing changes, the flag survives.
 	if code := e.post(e.adminTok, "/api/runs/"+run.ID+"/retry", protocol.RetryRequest{FromStep: "refine"}, nil); code != 409 {
 		t.Fatalf("retry running = %d", code)
 	}
@@ -123,14 +120,12 @@ func TestCancelLeasedRunSetsFlag(t *testing.T) {
 		t.Fatal("failed retry dropped the cancel flag")
 	}
 
-	// Once finished, the cancel finds a terminal run.
 	if err := e.s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusCancelled}); err != nil {
 		t.Fatal(err)
 	}
 	if code := e.admin(run.ID, "cancel"); code != 409 {
 		t.Fatalf("cancel finished = %d", code)
 	}
-	// Retry of the terminal run requeues it from the requested step and clears the flag.
 	if code := e.post(e.adminTok, "/api/runs/"+run.ID+"/retry", protocol.RetryRequest{FromStep: "refine"}, nil); code != 204 {
 		t.Fatalf("retry terminal = %d", code)
 	}
@@ -142,7 +137,6 @@ func TestCancelLeasedRunSetsFlag(t *testing.T) {
 	}
 }
 
-// TestCancelThenStartConflicts: a cancelled run is never queued by a late start.
 func TestCancelThenStartConflicts(t *testing.T) {
 	e := newAdminStatusEnv(t)
 	run := e.create(protocol.StatusPending)

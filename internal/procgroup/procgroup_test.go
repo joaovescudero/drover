@@ -15,7 +15,6 @@ import (
 	"time"
 )
 
-// waitDead polls until pid no longer exists.
 func waitDead(t *testing.T, pid int, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -72,8 +71,6 @@ func TestConfigureKillsTermIgnoringGrandchild(t *testing.T) {
 	waitDead(t, pid, grace+2*time.Second)
 }
 
-// TestKillPendingSkipsGrace: a group that ignores SIGTERM dies at once on
-// KillPending instead of after its grace period (used before exec(2)).
 func TestKillPendingSkipsGrace(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -88,7 +85,7 @@ func TestKillPendingSkipsGrace(t *testing.T) {
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
 	cancel()
-	time.Sleep(200 * time.Millisecond) // SIGTERM sent and ignored
+	time.Sleep(200 * time.Millisecond)
 	KillPending()
 	waitDead(t, pid, 3*time.Second)
 	<-done

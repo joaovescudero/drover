@@ -60,7 +60,6 @@ func TestMaterialize(t *testing.T) {
 	if st, _ := os.Stat(dir); st.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode %v", st.Mode())
 	}
-	// second time: already on disk, not fetched again
 	files, _ = Materialize(context.Background(), f, dir, []string{"att_ok"})
 	if f.calls != 2 || len(files) != 1 || files[0].Mime != "image/png" {
 		t.Fatalf("calls=%d files=%v", f.calls, files)

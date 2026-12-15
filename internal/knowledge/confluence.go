@@ -1,5 +1,3 @@
-// Package knowledge searches documentation sources (Confluence) used to
-// refine tasks before implementation.
 package knowledge
 
 import (
@@ -18,7 +16,6 @@ import (
 	"github.com/joaovescudero/drover/internal/secrets"
 )
 
-// Doc is one search hit.
 type Doc struct {
 	Title   string `json:"title"`
 	URL     string `json:"url"`
@@ -27,7 +24,6 @@ type Doc struct {
 	Body    string `json:"body"`
 }
 
-// Confluence is a Confluence Cloud client (basic auth email + API token).
 type Confluence struct {
 	base, email, token string
 	spaces             []string
@@ -52,7 +48,6 @@ func NewConfluence(c *config.ConfluenceConfig, sec *secrets.Resolver) (*Confluen
 
 var cqlEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
-// BuildCQL makes a page search restricted to the configured spaces.
 func (c *Confluence) BuildCQL(text string) string {
 	cql := fmt.Sprintf(`type=page AND siteSearch ~ "%s"`, cqlEscaper.Replace(text))
 	if len(c.spaces) > 0 {
@@ -65,8 +60,6 @@ func (c *Confluence) BuildCQL(text string) string {
 	return cql
 }
 
-// Search runs a CQL query and returns pages with plain-text bodies
-// truncated to maxChars each.
 func (c *Confluence) Search(ctx context.Context, cql string, limit, maxChars int) ([]Doc, error) {
 	if limit <= 0 {
 		limit = 5
@@ -135,7 +128,6 @@ var (
 	reLines = regexp.MustCompile(`\n{3,}`)
 )
 
-// HTMLToText converts Confluence storage format to readable text.
 func HTMLToText(s string) string {
 	s = reLi.ReplaceAllString(s, "- ")
 	s = reBlock.ReplaceAllString(s, "\n")
@@ -156,7 +148,6 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// Markdown renders docs for prompts.
 func Markdown(docs []Doc) string {
 	if len(docs) == 0 {
 		return "_No Confluence pages found._"

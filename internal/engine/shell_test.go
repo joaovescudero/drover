@@ -17,7 +17,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// readPid waits for a pid written by the step's script.
 func readPid(t *testing.T, path string) int {
 	t.Helper()
 	for i := 0; i < 250; i++ {
@@ -32,7 +31,6 @@ func readPid(t *testing.T, path string) int {
 	return 0
 }
 
-// assertDead fails if pid is still alive after a short poll.
 func assertDead(t *testing.T, pid int, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -92,7 +90,7 @@ func TestShellTimeoutKillsTermIgnoringChild(t *testing.T) {
 	e, _, _ := setup(t, shellWorkflow("1s", run), nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	start := time.Now()
 	status, _ := e.Execute(context.Background())
-	if d := time.Since(start); d > time.Second+grace+2*time.Second+time.Second { // + prepare
+	if d := time.Since(start); d > time.Second+grace+2*time.Second+time.Second {
 		t.Fatalf("step took %s", d)
 	}
 	if status != protocol.StatusFailed {
@@ -138,7 +136,6 @@ func TestShellCancelKillsBackgroundChildren(t *testing.T) {
 func TestShellDetachedChildDoesNotFailStep(t *testing.T) {
 	shortGrace(t, 300*time.Millisecond)
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	// Exits 0 but leaves a child holding the output pipe.
 	run := "sleep 5 & echo $! > " + pidFile + "; echo hi"
 	e, _, _ := setup(t, shellWorkflow("1m", run), nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	start := time.Now()

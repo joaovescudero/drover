@@ -22,14 +22,11 @@ import (
 	"github.com/joaovescudero/drover/internal/vcs"
 )
 
-// resultServer answers the result endpoint with codes[i] for the i-th POST
-// (204 once the list is exhausted); code 0 drops the connection. Any other
-// path (reporter events) gets 204. onResult runs before each answer.
 type resultServer struct {
 	mu       sync.Mutex
 	codes    []int
 	calls    int
-	bodies   [][]byte // bodies of the POSTs answered with 2xx
+	bodies   [][]byte
 	onResult func()
 	srv      *httptest.Server
 }
@@ -53,7 +50,7 @@ func newResultServer(t *testing.T, suffix string, codes ...int) *resultServer {
 			rs.bodies = append(rs.bodies, body)
 		}
 		if rs.onResult != nil {
-			rs.onResult() // under mu: tests read what it records under mu
+			rs.onResult()
 		}
 		rs.mu.Unlock()
 		if code == 0 {
@@ -150,7 +147,6 @@ func TestPostResultCancelledCtx(t *testing.T) {
 	if rs.count() != 1 {
 		t.Fatalf("calls = %d, want 1", rs.count())
 	}
-	// a cancelled ctx does not abort the attempt itself
 	rs2 := newResultServer(t, "/result")
 	w2, _ := newResultWorker(t, rs2.srv.URL)
 	if err := w2.postResult(ctx, "/api/worker/x/result", nil); err != nil || rs2.count() != 1 {
@@ -159,14 +155,11 @@ func TestPostResultCancelledCtx(t *testing.T) {
 }
 
 func TestPostResultPerAttemptTimeout(t *testing.T) {
-	// a timed-out attempt is a transport error: retried
 	if !temporaryResultErr(context.DeadlineExceeded) {
 		t.Fatal("timeout not temporary")
 	}
 }
 
-// closeWorker loads newCloseCase's project into a worker whose tracker and
-// code host are the case's fakes.
 func closeWorker(t *testing.T, rs *resultServer) (*Worker, *logBuf, *closeCase, protocol.CloseJob) {
 	cc := newCloseCase(config.ExternalWrites{}, map[string]string{"closed": "close"}, true)
 	w, lb := newResultWorker(t, rs.srv.URL)

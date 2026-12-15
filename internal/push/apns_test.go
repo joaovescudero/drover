@@ -23,7 +23,6 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// writeKey writes a fresh P-256 key as a PKCS#8 PEM (.p8) and returns it.
 func writeKey(t *testing.T) (*ecdsa.PrivateKey, string) {
 	t.Helper()
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -49,12 +48,11 @@ type seen struct {
 	body   []byte
 }
 
-// fakeAPNs is an HTTP/2 TLS server answering with reply (200 by default).
 type fakeAPNs struct {
 	*httptest.Server
 	mu    sync.Mutex
 	reqs  []seen
-	reply func(n int, r *http.Request, w http.ResponseWriter) // n: 0-based request index
+	reply func(n int, r *http.Request, w http.ResponseWriter)
 }
 
 func newFake(t *testing.T) *fakeAPNs {
@@ -213,7 +211,6 @@ func TestSendEnvironment(t *testing.T) {
 	if _, err := a.Send(context.Background(), note("staging")); err == nil {
 		t.Fatal("unknown environment accepted")
 	}
-	// Defaults are Apple's hosts.
 	b, _ := NewAPNs(Config{TeamID: "T", KeyID: "K", BundleID: "b", Key: a.cfg.Key})
 	if b.ProductionURL != "https://api.push.apple.com" || b.SandboxURL != "https://api.sandbox.push.apple.com" {
 		t.Fatalf("default URLs: %s %s", b.ProductionURL, b.SandboxURL)
@@ -247,7 +244,7 @@ func TestExpiredProviderTokenRetriesOnce(t *testing.T) {
 	a, _, c := newTestAPNs(t, f)
 	f.reply = func(n int, _ *http.Request, w http.ResponseWriter) {
 		if n == 0 {
-			c.t = c.t.Add(time.Second) // the new JWT gets another iat
+			c.t = c.t.Add(time.Second)
 			w.WriteHeader(403)
 			io.WriteString(w, `{"reason":"ExpiredProviderToken"}`)
 		}
@@ -261,7 +258,6 @@ func TestExpiredProviderTokenRetriesOnce(t *testing.T) {
 		t.Fatalf("want 2 requests with different JWTs, got %d", len(rs))
 	}
 
-	// Still expired after renewing: no loop, the 403 comes back.
 	f.reply = func(_ int, _ *http.Request, w http.ResponseWriter) {
 		c.t = c.t.Add(time.Second)
 		w.WriteHeader(403)
@@ -335,7 +331,6 @@ func TestPayload(t *testing.T) {
 	if p["approval_key"] != nil || p["aps"].(map[string]any)["category"] != "RUN_STATUS" || p["event"] != "failed" {
 		t.Fatalf("failed payload: %s", b)
 	}
-	// An ask has its own category (no decision buttons) but keeps the key.
 	b, _ = Payload(Message{Event: EventInput, RunID: "r1", ApprovalKey: "ask#1", Title: "t", Body: "x"})
 	p = nil
 	json.Unmarshal(b, &p)
@@ -373,7 +368,6 @@ func TestPayloadTruncated(t *testing.T) {
 			t.Errorf("%s: cut too much (%d bytes)", name, len(b))
 		}
 	}
-	// A huge title is cut once the body is gone.
 	b, err := Payload(Message{Event: EventSucceeded, RunID: "r1", Title: strings.Repeat("t", 5000), Body: "ok"})
 	if err != nil || len(b) > MaxPayload || !json.Valid(b) {
 		t.Fatalf("title: %d %v", len(b), err)

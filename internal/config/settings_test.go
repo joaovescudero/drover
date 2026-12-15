@@ -30,7 +30,6 @@ func TestApplyProjectSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// nil fields keep project.yaml
 	if empty := (ProjectSettings{AI: &AISettings{}}).Canonical(); empty != "" {
 		t.Fatalf("empty settings canonical = %q", empty)
 	}
@@ -69,13 +68,11 @@ func TestApplyProjectSettings(t *testing.T) {
 	if b.Version == base.Version {
 		t.Fatal("version must change with settings")
 	}
-	// Version/UpdatedAt are not part of the hash.
 	ps.Version, ps.UpdatedAt = "v2", time.Now().Add(time.Hour)
 	b2, _ := BundleFromFiles(settingsFiles(ps.Canonical()))
 	if b2.Version != b.Version {
 		t.Fatal("hash depends on version/updated_at")
 	}
-	// Removing the settings goes back to the file-only hash.
 	b3, _ := BundleFromFiles(settingsFiles(""))
 	if b3.Version != base.Version {
 		t.Fatal("version did not go back")
@@ -83,7 +80,6 @@ func TestApplyProjectSettings(t *testing.T) {
 }
 
 func TestProjectSettingsInvalid(t *testing.T) {
-	// review_spec on ingest needs a refine step in the workflow.
 	ps := ProjectSettings{Ingest: &IngestSettings{Enabled: ptr(true)}}
 	if _, err := BundleFromFiles(settingsFiles(ps.Canonical())); err == nil || !strings.Contains(err.Error(), "refine_step") {
 		t.Fatalf("err = %v", err)

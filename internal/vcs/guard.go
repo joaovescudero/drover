@@ -7,9 +7,6 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 )
 
-// Guard enforces external_writes.pr_comments on a code host. Opening,
-// merging and closing the PR are always allowed; comments and review replies that are
-// blocked go to rec instead.
 func Guard(p Provider, pol config.ExternalWrites, rec func(kind, what, content string)) Provider {
 	if pol.Allow(config.WritePRComments) {
 		return p

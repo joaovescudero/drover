@@ -8,10 +8,6 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 )
 
-// Lint renders every template of every workflow (step `with`, `when`,
-// prompt/body files, system prompt) against sample data and reports syntax
-// errors, unknown functions and unknown fields on built-in objects. Errors
-// caused only by step outputs that don't exist yet are ignored.
 func Lint(b *config.Bundle) []string {
 	var problems []string
 	p := &b.Project
@@ -68,8 +64,6 @@ func walkStrings(v any, f func(string)) {
 	}
 }
 
-// isStaticError reports errors that are bugs in the template itself rather
-// than missing runtime data.
 func isStaticError(err error) bool {
 	m := err.Error()
 	for _, s := range []string{"can't evaluate field", "function \"", "unexpected", "unterminated", "bad character", "undefined variable", "unclosed action"} {

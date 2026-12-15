@@ -26,7 +26,6 @@ func runFakeClaudeResult(t *testing.T, result string) *Result {
 	return res
 }
 
-// Per-model usage from modelUsage becomes one record per model, sorted.
 func TestClaudeCodeModelUsageRecords(t *testing.T) {
 	res := runFakeClaudeResult(t, `{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.75,`+
 		`"usage":{"input_tokens":30,"output_tokens":700,"cache_read_input_tokens":9000,"cache_creation_input_tokens":1200},`+
@@ -43,7 +42,6 @@ func TestClaudeCodeModelUsageRecords(t *testing.T) {
 	}
 }
 
-// Without modelUsage the totals go under the requested model.
 func TestClaudeCodeUsageTotalsOnly(t *testing.T) {
 	res := runFakeClaudeResult(t, `{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.2,`+
 		`"usage":{"input_tokens":5,"output_tokens":50,"cache_read_input_tokens":500,"cache_creation_input_tokens":60}}`)
@@ -53,8 +51,6 @@ func TestClaudeCodeUsageTotalsOnly(t *testing.T) {
 	}
 }
 
-// A provider that reports nothing yields one unmeasured record, never a
-// measured $0.
 func TestRecordsUnmeasured(t *testing.T) {
 	recs := (&Result{Provider: "command"}).Records("implement")
 	if len(recs) != 1 || recs[0].Measured || recs[0].Provider != "command" || recs[0].CostUSD != 0 {

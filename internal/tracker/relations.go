@@ -11,15 +11,10 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 )
 
-// Relations is implemented by trackers that can read a parent task's
-// sub-tasks and what blocks each one. Queues are built on it.
 type Relations interface {
-	// Children returns the parent task and its sub-tasks in the tracker's
-	// order, each with its blockers ("blocked by") and whether it is done.
 	Children(ctx context.Context, parentKey string) (model.Task, []model.Child, error)
 }
 
-// AsRelations returns t's Relations, looking through Guard.
 func AsRelations(t Tracker) (Relations, bool) {
 	if g, ok := t.(*guarded); ok {
 		t = g.Tracker
@@ -86,8 +81,6 @@ func (g *GitHubIssues) gqlTask(is ghGQLIssue) model.Task {
 	return ghToTask(gi)
 }
 
-// ghKey is the task key of an issue: its number in the tracker's repo,
-// owner/repo#number elsewhere.
 func (g *GitHubIssues) ghKey(nameWithOwner string, number int) string {
 	if nameWithOwner == "" || strings.EqualFold(nameWithOwner, g.cfg.Owner+"/"+g.cfg.Repo) {
 		return strconv.Itoa(number)
@@ -95,9 +88,6 @@ func (g *GitHubIssues) ghKey(nameWithOwner string, number int) string {
 	return nameWithOwner + "#" + strconv.Itoa(number)
 }
 
-// Children reads the parent's sub-issues and their "blocked by" issues
-// (GitHub issue dependencies). Sub-issues in other repositories are left
-// out: a run of this project can only work on its tracker's issues.
 func (g *GitHubIssues) Children(ctx context.Context, parentKey string) (model.Task, []model.Child, error) {
 	_, n, err := g.issuePath(parentKey)
 	if err != nil {
@@ -149,9 +139,6 @@ func (g *GitHubIssues) Children(ctx context.Context, parentKey string) (model.Ta
 	return parent, out, nil
 }
 
-// Children reads the parent's child issues (JQL `parent = KEY`) and their
-// "is blocked by" links. An issue counts as done when its status category
-// is Done.
 func (j *Jira) Children(ctx context.Context, parentKey string) (model.Task, []model.Child, error) {
 	parent, err := j.Get(ctx, parentKey)
 	if err != nil {
@@ -188,7 +175,6 @@ func (j *Jira) Children(ctx context.Context, parentKey string) (model.Task, []mo
 			}
 			ch := model.Child{Task: j.toTask(is), Closed: rel.Fields.Status.done()}
 			for _, l := range rel.Fields.IssueLinks {
-				// "X is blocked by Y": the link on X carries Y as inwardIssue.
 				if l.InwardIssue == nil || !isBlocksLink(l.Type.Name, l.Type.Inward) {
 					continue
 				}

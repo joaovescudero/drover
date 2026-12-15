@@ -9,9 +9,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// A conflicting PR gets no pull-request CI (run 261207-6d7f54e97741): with
-// on_conflict, wait_checks jumps there at once instead of waiting for
-// checks that never come; fix_ci is not involved.
 func TestWaitChecksConflictJumps(t *testing.T) {
 	flow := strings.Replace(waitChecksFlow, "with: {interval: 10ms, timeout: 300ms}",
 		"with: {interval: 10ms, timeout: 300ms, on_conflict: sync}", 1) + `
@@ -29,8 +26,6 @@ func TestWaitChecksConflictJumps(t *testing.T) {
 	}
 }
 
-// Without on_conflict a conflict is an immediate step failure (routed to
-// on_failure), not a 45-minute wait.
 func TestWaitChecksConflictFails(t *testing.T) {
 	fv := &fakeVCS{origin: newOrigin(t), conflicts: 2}
 	fixCI := 0
@@ -44,9 +39,6 @@ func TestWaitChecksConflictFails(t *testing.T) {
 	}
 }
 
-// GitHub can still report the previous head's "dirty" mergeability right
-// after a push (initech #2182/#2183). A conflict seen once and gone on the next
-// poll is not a conflict: no jump to on_conflict, CI is awaited.
 func TestWaitChecksStaleConflictIgnored(t *testing.T) {
 	flow := strings.Replace(waitChecksFlow, "with: {interval: 10ms, timeout: 300ms}",
 		"with: {interval: 10ms, timeout: 300ms, on_conflict: sync}", 1) + `
@@ -64,8 +56,6 @@ func TestWaitChecksStaleConflictIgnored(t *testing.T) {
 	}
 }
 
-// on_none: failure — CI never started (Actions startup_failure). The run
-// stops as an environment failure; no fix agent tries to "fix" missing CI.
 func TestWaitChecksNoneIsEnvFailure(t *testing.T) {
 	flow := strings.Replace(waitChecksFlow, "with: {interval: 10ms, timeout: 300ms}",
 		"with: {interval: 10ms, timeout: 300ms, appear_timeout: 30ms, on_none: failure}", 1)

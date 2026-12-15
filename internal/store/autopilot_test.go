@@ -35,7 +35,6 @@ func TestCycleClaimLeaseExpiry(t *testing.T) {
 	if c3, _ := s.ClaimCycle("other", "w2", time.Minute); c3 == nil {
 		t.Fatal("other project must be claimable")
 	}
-	// renew then expire
 	if err := s.RenewCycles("w1", []string{c.ID}, -time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +74,7 @@ func TestCycleClaimLeaseExpiry(t *testing.T) {
 		t.Fatal("2 failures in a row not detected")
 	}
 	time.Sleep(2 * time.Millisecond)
-	s.SetAutopilotPaused("p", false, "") // resume restarts the streak
+	s.SetAutopilotPaused("p", false, "")
 	if streak, _ = s.FailedStreak("p", 2); streak {
 		t.Fatal("streak must restart after resume")
 	}
@@ -115,7 +114,6 @@ func TestAutopilotTasksAndDedupe(t *testing.T) {
 	if n, _ := s.CycleOpenTasks(c.ID); n != 1 {
 		t.Fatalf("open = %d", n)
 	}
-	// ingest -> run -> finished
 	s.ClaimIngests("w", []string{"p"})
 	run, _ := s.CreateRun("p", "IN-1", "Fix flaky test", "", "app", protocol.StatusQueued, nil)
 	s.SetRunSource(run.ID, "autopilot")
@@ -138,7 +136,6 @@ func TestAutopilotTasksAndDedupe(t *testing.T) {
 	if n, _ := s.AutopilotActive("p"); n != 0 {
 		t.Fatalf("active after success = %d", n)
 	}
-	// still a duplicate inside the window, not after it
 	if dup, _ := s.FindingDuplicate("p", "flaky", "", since); !dup {
 		t.Fatal("closed finding inside window must dedupe")
 	}
@@ -170,7 +167,7 @@ func TestAutopilotStateAndUsage(t *testing.T) {
 	s.SetAutopilotRunNow("p", true)
 	now := time.Now().UTC()
 	s.SetUsage("p", &model.Usage{Pct: 40, HasPct: true, At: now})
-	s.SetUsage("p", &model.Usage{Pct: 10, HasPct: true, At: now.Add(-time.Minute)}) // older: ignored
+	s.SetUsage("p", &model.Usage{Pct: 10, HasPct: true, At: now.Add(-time.Minute)})
 	st, _ = s.GetAutopilotState("p")
 	if !st.Paused || st.PausedReason != "manual" || !st.RunNow || *st.Overrides.MaxUsagePct != 50 || st.Usage.Pct != 40 {
 		t.Fatalf("state = %+v usage=%+v", st, st.Usage)
@@ -191,7 +188,6 @@ func TestProjectCostSince(t *testing.T) {
 	}
 }
 
-// TestMigrateExistingDB opens a database created before autopilot existed.
 func TestMigrateExistingDB(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.db")
 	db, err := sql.Open("sqlite", "file:"+path)
@@ -206,7 +202,7 @@ func TestMigrateExistingDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	for i := 0; i < 2; i++ { // idempotent
+	for i := 0; i < 2; i++ {
 		s, err := Open(path)
 		if err != nil {
 			t.Fatalf("open #%d: %v", i, err)

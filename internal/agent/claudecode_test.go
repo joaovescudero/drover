@@ -35,7 +35,6 @@ func TestClaudeCodeAddDirs(t *testing.T) {
 	}
 }
 
-// runFakeClaude runs ClaudeCode.Run against a fake `claude` shell script body.
 func runFakeClaude(t *testing.T, body string, redact func(string) string) error {
 	t.Helper()
 	dir := t.TempDir()
@@ -130,9 +129,6 @@ func TestClaudeCodeReportedErrorRedacts(t *testing.T) {
 	}
 }
 
-// TestClaudeCodeQuotaRejected is a regression test: the CLI reports a rejected
-// rate_limit_event, then a "success" result with is_error and the limit
-// message, and exits 1.
 func TestClaudeCodeQuotaRejected(t *testing.T) {
 	err := runFakeClaude(t, `echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796403000,"rateLimitType":"five_hour"}}'
 echo '{"type":"result","subtype":"success","is_error":true,"result":"You'"'"'ve hit your 5-hour limit · resets 1:50pm (America/Sao_Paulo)"}'
@@ -174,8 +170,6 @@ exit 1`, nil); err == nil || IsQuota(err) {
 	}
 }
 
-// An agent running past req.Timeout fails with ErrTimeout, so the
-// engine reports it as a failure of the task.
 func TestAgentTimeoutErr(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "claude")
@@ -196,7 +190,6 @@ func TestAgentTimeoutErr(t *testing.T) {
 	}
 }
 
-// fakeClaudeRunner builds a ClaudeCode around a fake `claude` script.
 func fakeClaudeRunner(t *testing.T, body string) (*ClaudeCode, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -213,9 +206,6 @@ const lingerAfterResult = `echo '{"type":"assistant","message":{"content":[{"typ
 echo '{"type":"result","subtype":"success","result":"blocked: no simulator","num_turns":3,"total_cost_usd":1.5}'
 exec sleep 30`
 
-// An agent that ends its turn waiting on a background task is silent until
-// the task finishes and the CLI wakes it; the runner must not stop it in
-// between, and the final result is the one returned (initech #2182/#2183).
 func TestClaudeCodeWaitsForWokenAgent(t *testing.T) {
 	c, dir := fakeClaudeRunner(t, `echo '{"type":"result","subtype":"success","result":"waiting for the gate"}'
 sleep 1
@@ -230,7 +220,6 @@ echo '{"type":"result","subtype":"success","result":"{\\"status\\":\\"done\\"}",
 	}
 }
 
-// The step timeout hitting an agent that already answered keeps the answer.
 func TestClaudeCodeTimeoutAfterResultKeepsResult(t *testing.T) {
 	c, dir := fakeClaudeRunner(t, lingerAfterResult)
 	res, err := c.Run(context.Background(), Request{Prompt: "hi", Dir: dir, Timeout: 300 * time.Millisecond}, nil)
@@ -242,8 +231,6 @@ func TestClaudeCodeTimeoutAfterResultKeepsResult(t *testing.T) {
 	}
 }
 
-// An agent woken again after a result (new assistant output) that then runs
-// out of time is still a timeout.
 func TestClaudeCodeTimeoutAfterResumedWork(t *testing.T) {
 	c, dir := fakeClaudeRunner(t, `echo '{"type":"result","subtype":"success","result":"first"}'
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"tests finished, fixing"}]}}'

@@ -16,14 +16,11 @@ import (
 )
 
 const (
-	cycleLease      = 2 * time.Minute // autopilot cycle lease, renewed by heartbeats
-	failPauseAfter  = 3               // consecutive failed cycles before automatic pause
-	usageStaleAfter = 5 * time.Hour   // a reading without resetsAt is trusted this long
+	cycleLease      = 2 * time.Minute
+	failPauseAfter  = 3
+	usageStaleAfter = 5 * time.Hour
 )
 
-// ------------------------------------------------------------------ guards
-
-// quotaState is the outcome of the quota guard.
 type quotaState struct {
 	ok       bool
 	reason   string // quota | quota_unknown
@@ -35,10 +32,6 @@ type quotaState struct {
 
 func blockingStatus(s string) bool { return s == "rejected" || s == "allowed_warning" }
 
-// checkQuota compares the latest usage reading (and/or the USD budget) with
-// the limits. A reading is valid until its window resets; after that it
-// counts as 0% until a new one arrives. Without a % reading and without a
-// budget the quota is unknown and the autopilot must not run.
 func checkQuota(lim config.AutopilotLimits, u *model.Usage, costToday float64, now time.Time) quotaState {
 	q := quotaState{ok: true, source: "unknown"}
 	known := false
@@ -84,15 +77,9 @@ func checkQuota(lim config.AutopilotLimits, u *model.Usage, costToday float64, n
 	return q
 }
 
-// withCaps adds the subscription's ai.quota (sq, evaluated on the
-// subscription's merged reading and the whole subscription's spend) to the
-// autopilot quota guard: the autopilot's own limits (max_usage_pct and its
-// budget on the project's cost) still apply, and a subscription held back
-// by its window caps or its fallback budget also blocks the cycle.
 func withCaps(lim config.AutopilotLimits, sq quota.State, u *model.Usage, costToday float64, now time.Time) quotaState {
 	q := checkQuota(lim, u, costToday, now)
 	if q.reason == protocol.ReasonQuotaUnknown && sq.Budget != nil && sq.Budget.Active {
-		// no % and no autopilot budget, but ai.quota.budget_usd_per_day is a known quota
 		q = quotaState{ok: true, source: "budget"}
 	}
 	if q.ok && sq.Blocked {
@@ -101,13 +88,10 @@ func withCaps(lim config.AutopilotLimits, sq quota.State, u *model.Usage, costTo
 	return q
 }
 
-// guardReasons are recorded as skipped cycles; the others are just states.
 func recordable(reason string) bool {
 	return reason == protocol.ReasonQuota || reason == protocol.ReasonQuotaUnknown || reason == protocol.ReasonTaskLimit
 }
 
-// autopilotStatus evaluates whether a project is due for a cycle. It does
-// not change any state.
 func (s *Server) autopilotStatus(p *config.Project) (protocol.AutopilotStatus, error) {
 	a := p.Autopilot
 	now := time.Now()
@@ -183,7 +167,6 @@ func (s *Server) autopilotStatus(p *config.Project) (protocol.AutopilotStatus, e
 	return out, nil
 }
 
-// guards applies the quota and task limits.
 func guards(lim config.AutopilotLimits, q quotaState, active, today int) (string, string, time.Time) {
 	if !q.ok {
 		return q.reason, q.detail, q.resetsAt
@@ -197,8 +180,6 @@ func guards(lim config.AutopilotLimits, q quotaState, active, today int) (string
 	return "", "", time.Time{}
 }
 
-// limitReader is the subset of the store recheck needs; *store.Store and
-// *store.CycleTx both implement it.
 type limitReader interface {
 	GetAutopilotState(project string) (*store.AutopilotState, error)
 	ProjectCostSince(project string, t time.Time) (float64, error)
@@ -206,7 +187,6 @@ type limitReader interface {
 	AutopilotCreatedSince(project string, t time.Time) (int, error)
 }
 
-// recheck re-evaluates quota and task limits right before creating a task.
 func recheck(db limitReader, p *config.Project, lim config.AutopilotLimits, sq quota.State) (string, string) {
 	now := time.Now()
 	st, err := db.GetAutopilotState(p.ID)
@@ -220,8 +200,6 @@ func recheck(db limitReader, p *config.Project, lim config.AutopilotLimits, sq q
 	return reason, detail
 }
 
-// heartbeatAutopilot decides which owned projects are due and which need a
-// usage probe; guard blocks are recorded as skipped cycles.
 func (s *Server) heartbeatAutopilot(owned []string, resp *protocol.HeartbeatResponse) {
 	for _, p := range owned {
 		b, ok := s.bundle(p)
@@ -245,8 +223,6 @@ func (s *Server) heartbeatAutopilot(owned []string, resp *protocol.HeartbeatResp
 		}
 	}
 }
-
-// ------------------------------------------------------------------ worker API
 
 func (s *Server) hAutopilotClaim(w http.ResponseWriter, r *http.Request) {
 	id, p := workerID(r), r.PathValue("project")
@@ -286,7 +262,6 @@ func (s *Server) hAutopilotClaim(w http.ResponseWriter, r *http.Request) {
 
 var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)
 
-// normTitle lowercases, strips accents and punctuation (dedupe key).
 func normTitle(s string) string {
 	s = strings.ToLower(s)
 	s = strings.NewReplacer("á", "a", "à", "a", "ã", "a", "â", "a", "é", "e", "ê", "e", "í", "i",
@@ -365,14 +340,10 @@ func (s *Server) hAutopilotResult(w http.ResponseWriter, r *http.Request) {
 	p := &b.Project
 	st, _ := s.store.GetAutopilotState(p.ID)
 	lim, _ := p.Autopilot.Limits().Merge(st.Overrides)
-	sq := s.subscriptionQuota(p.SubscriptionID(), time.Now(), false) // before the tx: it reads the store
+	sq := s.subscriptionQuota(p.SubscriptionID(), time.Now(), false)
 	since := time.Now().Add(-p.Autopilot.DedupeWindow.D())
 	labels := mergeLabels(p.Tracker.Create.Labels, p.Autopilot.Labels)
 	var created, dups, blocked int
-	// One transaction claims the cycle, creates the ingests/findings and
-	// finishes it: a stale, concurrent or retried POST creates nothing (409),
-	// and any error rolls everything back (500, safe to retry). fn must only
-	// use tx — a s.store call here would deadlock on the single connection.
 	err = s.store.CompleteCycle(c.ID, c.WorkerID, res.CostUSD, func(tx *store.CycleTx) (string, []protocol.AutopilotFinding, error) {
 		findings := append([]protocol.AutopilotFinding(nil), res.Findings...)
 		created, dups, blocked = 0, 0, 0
@@ -446,7 +417,6 @@ func (s *Server) hAutopilotResult(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-// maybeAutoPause pauses the loop after failPauseAfter failed cycles in a row.
 func (s *Server) maybeAutoPause(project, lastErr string) {
 	if streak, _ := s.store.FailedStreak(project, failPauseAfter); streak {
 		s.log.Warn("autopilot paused after repeated failures", "project", project)
@@ -469,8 +439,6 @@ func autopilotBriefing(f *protocol.AutopilotFinding, cycleID string) string {
 			return " · " + strings.Join(meta, " · ")
 		}() + "._"
 }
-
-// ------------------------------------------------------------------ admin API
 
 func (s *Server) hAutopilotList(w http.ResponseWriter, r *http.Request) {
 	want := r.URL.Query().Get("project")

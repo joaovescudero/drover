@@ -18,7 +18,6 @@ import (
 	"github.com/joaovescudero/drover/internal/tracker"
 )
 
-// listTracker is a fakeTracker whose ListReady returns fixed tasks.
 type listTracker struct {
 	fakeTracker
 	tasks []model.Task
@@ -26,7 +25,6 @@ type listTracker struct {
 
 func (l *listTracker) ListReady(context.Context) ([]model.Task, error) { return l.tasks, nil }
 
-// writeSecrets writes <dataDir>/secrets/<project>.env with the given mode.
 func writeSecrets(t *testing.T, dataDir, project, body string, mode os.FileMode) {
 	t.Helper()
 	dir := filepath.Join(dataDir, "secrets")
@@ -42,14 +40,11 @@ func writeSecrets(t *testing.T, dataDir, project, body string, mode os.FileMode)
 	}
 }
 
-// missingSecretBundle declares a secret_env key the secrets file lacks.
 func missingSecretBundle() *config.Bundle {
 	return &config.Bundle{Project: config.Project{ID: "acme", SecretEnv: []string{"MISSING_KEY"},
 		Tracker: config.TrackerConfig{Type: "github_issues"}}}
 }
 
-// Intake only needs the tracker's secrets: a secret_env entry (exported to
-// shell/agent steps only) missing from the secrets file must not break it.
 func TestPollTrackerIgnoresMissingSecretEnv(t *testing.T) {
 	var mu sync.Mutex
 	var got protocol.IntakeRequest
@@ -87,13 +82,11 @@ func TestPollTrackerIgnoresMissingSecretEnv(t *testing.T) {
 		t.Fatalf("tracker secrets: %q %v", v, ok)
 	}
 
-	// Paths that build the subprocess env still refuse the missing key.
 	if _, _, _, err := w.projectDeps(b); err == nil || !strings.Contains(err.Error(), `secret_env "MISSING_KEY" not in project secrets file`) {
 		t.Fatalf("projectDeps err = %v", err)
 	}
 }
 
-// Real secrets file errors still fail the intake.
 func TestPollTrackerSecretsLoadError(t *testing.T) {
 	w, _ := newResultWorker(t, "http://unused.invalid")
 	writeSecrets(t, w.cfg.DataDir, "acme", "TRACKER_TOKEN=x\n", 0o644)

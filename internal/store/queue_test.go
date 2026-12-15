@@ -38,9 +38,6 @@ func finishRun(t *testing.T, s *Store, runID, status string) {
 	}
 }
 
-// End to end through the store: adopt, read the plan, approve, start the
-// first free items as queued runs, advance on merge, stall on failure, free
-// dependents only on skip.
 func TestQueueLifecycle(t *testing.T) {
 	s := openTest(t)
 	cfg := QueueConfig{HoldLabels: []string{"needs-info"}, Route: func(model.Task) string { return "mono" }}
@@ -91,7 +88,6 @@ func TestQueueLifecycle(t *testing.T) {
 		t.Fatalf("refs = %+v", refs[r1.ID])
 	}
 
-	// 1 merges: 2 starts. 3 fails: the queue keeps going while 2 runs.
 	finishRun(t, s, runOf["1"], protocol.StatusSucceeded)
 	finishRun(t, s, runOf["3"], protocol.StatusFailed)
 	if err := s.AdvanceQueue(q.ID, cfg); err != nil {
@@ -112,7 +108,6 @@ func TestQueueLifecycle(t *testing.T) {
 	if st := itemStates(t, s, q.ID); st["queue"] != "stalled" {
 		t.Fatalf("failed + held must stall: %v", st)
 	}
-	// Retrying the failed run moves the item back to running.
 	if _, err := s.RetryRun(runOf["3"], ""); err != nil {
 		t.Fatal(err)
 	}
@@ -141,8 +136,6 @@ func TestQueueLifecycle(t *testing.T) {
 	}
 }
 
-// A run already active for a sub-task when the queue is adopted is linked,
-// not duplicated.
 func TestQueueAdoptLinksActiveRun(t *testing.T) {
 	s := openTest(t)
 	cfg := QueueConfig{}
@@ -164,7 +157,7 @@ func TestQueueAdoptLinksActiveRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs, _ := s.ListRuns("initech", "", 0)
-	if len(runs) != 2 { // existing run for 2 + the new one for 1
+	if len(runs) != 2 {
 		t.Fatalf("runs = %d", len(runs))
 	}
 }

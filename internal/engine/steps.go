@@ -21,8 +21,6 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-// Marker is appended to every comment the orchestrator posts so its own
-// comments are never mistaken for reviewer feedback.
 const Marker = "<!-- drover -->"
 
 func (e *Engine) dispatch(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
@@ -86,8 +84,6 @@ func (e *Engine) dispatch(ctx context.Context, step config.Step, w map[string]an
 	return nil, fmt.Errorf("unknown step type %q", step.Type)
 }
 
-// ---------------------------------------------------------------- workspace
-
 func (e *Engine) stepPrepare(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
 	st := e.State
 	if r := str(w, "repo", ""); r != "" {
@@ -142,12 +138,6 @@ func (e *Engine) gitFor(dir string) (*workspace.Git, error) {
 	return g, nil
 }
 
-// abortStuckRebase ends a rebase or cherry-pick left half done in the
-// checkout, putting the branch back where it was. Agents must not rewrite
-// history, but one can still start a rebase (`git -C <dir> rebase` slips past
-// a "Bash(git rebase:*)" deny rule) and then be denied --continue/--abort:
-// every later step then ran on a detached HEAD and the push failed (initech
-// #2188). The base is brought in by git.sync_base (merge) instead.
 func (e *Engine) abortStuckRebase(ctx context.Context, stepID string) {
 	if e.State.Dir == "" {
 		return
@@ -177,7 +167,6 @@ func (e *Engine) abortStuckRebase(ctx context.Context, stepID string) {
 	}
 }
 
-// workDir is the checkout root, or a subdir (monorepo) relative to it.
 func (e *Engine) workDir(sub string) string {
 	if sub == "" {
 		if r, ok := e.Project.Repo(e.State.Repo); ok {
@@ -190,12 +179,6 @@ func (e *Engine) workDir(sub string) string {
 	return filepath.Join(e.State.Dir, sub)
 }
 
-// materialize clones the run's repo into this host's run dir, checks out the
-// work branch (from origin/<branch> when pushed, else from base) and runs the
-// repo setup commands. State.Dir points to the checkout once it is ready.
-// beforeCheckout, when set, runs after the fetch with whether origin/<branch>
-// exists and may veto the checkout. setupOut is the output of a failed setup
-// command.
 func (e *Engine) materialize(ctx context.Context, stepID, base string, setup bool, timeout time.Duration, beforeCheckout func(remoteBranch bool) error) (dir, setupOut string, err error) {
 	st := e.State
 	prov, repo, err := e.vcs()
@@ -226,9 +209,6 @@ func (e *Engine) materialize(ctx context.Context, stepID, base string, setup boo
 			e.Reporter.Event(stepID, "info", "setup: "+c)
 			if out, err := e.sh(ctx, e.workDir(""), c, nil, timeout); err != nil {
 				e.Reporter.Event(stepID, "warn", tailStr(out, 3000))
-				// The project's own setup command exiting non-zero (or running
-				// past the step timeout) is a failure of the project/host, not
-				// of drover: report it as an expected step failure.
 				var ee *exec.ExitError
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) || (ctx.Err() == nil && errors.As(err, &ee)) {
 					return dir, out, failf("setup %q: %v%s", c, err, lastLineSuffix(out, 200))
@@ -240,11 +220,6 @@ func (e *Engine) materialize(ctx context.Context, stepID, base string, setup boo
 	return dir, "", nil
 }
 
-// ensureWorkspace checks the run's checkout exists on this host. A run
-// resumed on another worker (or whose dir was deleted) gets it re-created
-// here from the remote: the branch and PR live on origin and are the run's
-// source of truth. Agent sessions are local to the old host, so they are
-// dropped and session: continue steps start a new one.
 func (e *Engine) ensureWorkspace(ctx context.Context, stepID string) error {
 	st := e.State
 	if st.Dir == "" {
@@ -279,8 +254,6 @@ func (e *Engine) ensureWorkspace(ctx context.Context, stepID string) error {
 	st.Dir = ""
 	_, _, err = e.materialize(ctx, stepID, e.runBase(nil, repo.BaseBranch), true, 0, check)
 	if st.Dir == "" {
-		// The checkout never happened: keep pointing at the old path, and
-		// drop a clone made here so it is not mistaken for the workspace.
 		st.Dir = old
 		if os.IsNotExist(existed) {
 			_ = os.RemoveAll(dir)
@@ -293,11 +266,6 @@ func (e *Engine) ensureWorkspace(ctx context.Context, stepID string) error {
 	return err
 }
 
-// ---------------------------------------------------------------- agent
-
-// resolveAttachments downloads the images referenced in a prompt
-// (`attachment:<id>`) to a per-run dir outside the git checkout and appends
-// their local paths so the agent can open them. The original text is kept.
 func (e *Engine) resolveAttachments(ctx context.Context, stepID, prompt string) (string, []string) {
 	ids := attachments.IDs(prompt)
 	if len(ids) == 0 {
@@ -342,9 +310,6 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 	if strings.TrimSpace(tmpl) == "" {
 		return nil, fmt.Errorf("agent step needs prompt or prompt_file")
 	}
-	// The PR body is not persisted and agents cannot read the PR themselves
-	// (gh pr is usually disallowed): fetch it now for prompts that show it,
-	// so a reviewer judges the description that is actually on the PR.
 	if e.State.PR != nil && strings.Contains(tmpl, ".PR.Body") {
 		if err := e.refreshPR(ctx); err != nil {
 			e.Reporter.Event(step.ID, "warn", "could not read the PR description for the prompt: "+err.Error())
@@ -374,8 +339,6 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 	default:
 		return nil, fmt.Errorf("session must be new or continue")
 	}
-	// "Request changes" on the spec: the feedback goes to this step's prompt
-	// and the previous session continues, whatever the template says.
 	feedback := e.State.SpecFeedback != "" && e.State.FeedbackStep == step.ID
 	if feedback {
 		prompt = specFeedbackPrompt(prompt, e.State.SpecFeedback)
@@ -391,7 +354,7 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 	}
 	res, err := e.Agent.Run(ctx, req, func(ev agent.Event) {
 		if ev.Kind == "usage" {
-			return // quota readings are collected by the worker, not logged
+			return
 		}
 		kind := "agent"
 		if ev.Kind == "tool" {
@@ -411,8 +374,6 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 			"turns": res.Turns, "duration": res.Duration}
 	}
 	if errors.Is(err, agent.ErrTimeout) {
-		// Running out of the step's time is a failure of the work,
-		// like a shell step timing out, not a drover error.
 		return out, failf("%v", err)
 	}
 	if err != nil {
@@ -424,11 +385,6 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 	if str(w, "output", "text") == "json" {
 		parsed, perr := extractJSON(res.Output)
 		if perr != nil && res.KeptAtDeadline {
-			// The deadline stopped an agent that had ended its turn waiting on
-			// background work (a build, a poller): its last message is a
-			// progress note, not the answer, and its background tasks died with
-			// it. Asking it to "resend the JSON" only gets a blocked answer that
-			// hides the timeout (initech #2186/#2187), so this is a timeout.
 			last := []rune(strings.TrimSpace(res.Output))
 			if len(last) > 300 {
 				last = append(last[:300], '…')
@@ -437,7 +393,6 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 				agent.ErrTimeout, string(last))
 		}
 		if perr != nil && res.SessionID != "" {
-			// One cheap repair turn in the same session instead of losing the work.
 			e.Reporter.Event(step.ID, "warn", "invalid JSON in agent output ("+perr.Error()+"); asking the agent to resend it")
 			fix := req
 			fix.SessionID = res.SessionID
@@ -450,7 +405,7 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 				e.State.CostUSD += res2.CostUSD
 			}
 			if agent.IsQuota(err2) {
-				return out, err2 // waited and retried by runStep, not a JSON error
+				return out, err2
 			}
 			if err2 == nil {
 				if res2.SessionID != "" {
@@ -466,9 +421,6 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 			out[k] = v
 		}
 	}
-	// An agent step with set_base may name the branch the run should be
-	// based on (`base_branch` in its JSON), e.g. a refinement that finds the
-	// change must go to a release branch.
 	if bl(w, "set_base", false) {
 		if b := strings.TrimSpace(str(out, "base_branch", "")); b != "" {
 			if err := e.moveToBase(ctx, step.ID, b); err != nil {
@@ -476,13 +428,9 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 			}
 		}
 	}
-	// Agents may signal they cannot proceed (missing info, ambiguous task).
 	if blocked, ok := out["blocked"].(bool); ok && blocked {
 		return out, blockedf("agent reported blocked: %v", out["reason"])
 	}
-	// Agents may finish without touching the repository (tracker-only work,
-	// already done on the base). Routed with on_no_code only after checking
-	// the claim, so an agent that did nothing cannot pass for a success.
 	if noCode, ok := out["no_code"].(bool); ok && noCode && step.OnNoCode != "" {
 		if err := e.checkNoCode(ctx, out); err != nil {
 			return out, err
@@ -493,8 +441,6 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w map[string]a
 	return out, nil
 }
 
-// checkNoCode verifies an agent's no_code claim: a reason is given and the
-// branch is identical to the base (no uncommitted files, no commits ahead).
 func (e *Engine) checkNoCode(ctx context.Context, out map[string]any) error {
 	if strings.TrimSpace(str(out, "reason", "")) == "" {
 		return failf("agent reported no_code without a reason")
@@ -527,8 +473,6 @@ func (e *Engine) checkNoCode(ctx context.Context, out map[string]any) error {
 	return nil
 }
 
-// ---------------------------------------------------------------- shell
-
 func (e *Engine) stepShell(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
 	if err := e.ensureWorkspace(ctx, step.ID); err != nil {
 		return nil, err
@@ -553,15 +497,8 @@ func (e *Engine) stepShell(ctx context.Context, step config.Step, w map[string]a
 	return res, nil
 }
 
-// shellGrace is how long a cancelled/timed-out shell command's process
-// group gets after SIGTERM before it is SIGKILLed (and Wait stops waiting
-// for the output pipes). A var so tests can shorten it.
 var shellGrace = 10 * time.Second
 
-// sh runs script with bash in its own process group: on timeout or cancel
-// the whole tree is terminated, so leftover children (`cmd &`, test runner
-// workers) can't keep the step running. timeout is the step's timeout, used
-// only for the output note (0 = unknown).
 func (e *Engine) sh(ctx context.Context, dir, script string, extra map[string]string, timeout time.Duration) (string, error) {
 	env := e.Env.Clone()
 	for k, v := range extra {
@@ -585,15 +522,11 @@ func (e *Engine) sh(ctx context.Context, dir, script string, extra map[string]st
 	case errors.Is(ctx.Err(), context.Canceled):
 		b.WriteString("\n[drover: cancelled]")
 	case errors.Is(err, exec.ErrWaitDelay):
-		// The script exited 0 but a background child kept the output open:
-		// that's success, we just stop waiting for it.
 		b.WriteString("\n[drover: background processes still held output; stopped waiting]")
 		err = nil
 	}
 	return e.Secrets.Redact(b.String()), err
 }
-
-// ---------------------------------------------------------------- git
 
 func (e *Engine) stepCommitPush(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
 	if err := e.ensureWorkspace(ctx, step.ID); err != nil {
@@ -663,10 +596,6 @@ func (e *Engine) stepCommitPush(ctx context.Context, step config.Step, w map[str
 	return map[string]any{"pushed": true, "sha": sha, "commits": n}, nil
 }
 
-// runBase is the branch this run's work is based on: the base the run moved
-// to (State.Base), else the step's own `with.base`, else the `base` the
-// workspace.prepare step checked out (which may override the repo's), else
-// the repo's base_branch.
 func (e *Engine) runBase(w map[string]any, repoBase string) string {
 	if e.State.Base != "" {
 		return e.State.Base
@@ -687,19 +616,9 @@ func (e *Engine) runBase(w map[string]any, repoBase string) string {
 	return repoBase
 }
 
-// rebaseBeforeFirstPush replays the branch on the current origin/<base>
-// when the branch is not on origin yet. The base may have moved while the
-// agent worked; pushing a stale branch makes the PR diff revert those
-// commits (GitHub then refuses tokens without the `workflow` scope when
-// one of them touched .github/workflows) and starts the PR out of date.
-//
-// Only the first push is rebased: once the branch is on origin, rewriting
-// it would need a force push, and git.sync_base (merge) keeps it current.
-// A conflicting rebase is aborted and the branch is pushed as it is, so
-// the PR's conflict handling (sync_base + agent) takes over.
 func (e *Engine) rebaseBeforeFirstPush(ctx context.Context, stepID string, g *workspace.Git, base string) error {
 	if _, err := g.Run(ctx, "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+e.State.Branch); err == nil {
-		return nil // already pushed
+		return nil
 	} else if ee := (*exec.ExitError)(nil); !errors.As(err, &ee) || ee.ExitCode() != 2 {
 		return err // 2 = no such ref; anything else is a remote/network error
 	}
@@ -708,7 +627,7 @@ func (e *Engine) rebaseBeforeFirstPush(ctx context.Context, stepID string, g *wo
 	}
 	ref := "origin/" + base
 	if _, err := g.Run(ctx, "merge-base", "--is-ancestor", ref, "HEAD"); err == nil {
-		return nil // already on top of the base
+		return nil
 	}
 	before, _ := g.HeadSHA(ctx)
 	if _, err := g.Run(ctx, "rebase", ref); err != nil {
@@ -721,13 +640,9 @@ func (e *Engine) rebaseBeforeFirstPush(ctx context.Context, stepID string, g *wo
 	return nil
 }
 
-// ---------------------------------------------------------------- approval
-
 func (e *Engine) stepApproval(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
 	key := fmt.Sprintf("%s#%d", step.ID, e.State.Visits[step.ID])
 	msg := str(w, "message", "Approval required")
-	// changes_to: step that receives the feedback of "request changes"
-	// (without it, requesting changes rejects like before).
 	changesTo := str(w, "changes_to", "")
 	d, err := e.waitDecision(ctx, step.ID, key, msg, changesTo != "")
 	if err != nil {
@@ -735,8 +650,6 @@ func (e *Engine) stepApproval(ctx context.Context, step config.Step, w map[strin
 	}
 	return e.applyDecision(step, d, nil, changesTo, e.followsSpecUpdate(step.ID))
 }
-
-// ---------------------------------------------------------------- PR
 
 func (e *Engine) stepOpenPR(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
 	p, repo, err := e.vcs()
@@ -795,16 +708,6 @@ func (e *Engine) refreshPR(ctx context.Context) error {
 	return nil
 }
 
-// stepWaitChecks polls CI until all checks finish for the last pushed commit.
-//
-//	with: timeout (60m), interval (30s), appear_timeout (5m): how long to wait
-//	for checks to show up before treating the repo as having none,
-//	on_none: success|failure (success); failure stops the run as an
-//	environment problem (CI never started: Actions outage, startup_failure,
-//	workflow not triggered), never routed to on_failure fix agents,
-//	on_conflict: step id to jump to when the host reports merge conflicts
-//	with the base (CI does not run on a conflicting PR); without it, a
-//	conflict is a step failure right away instead of a wait for checks.
 func (e *Engine) stepWaitChecks(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
 	p, _, err := e.vcs()
 	if err != nil {
@@ -817,20 +720,12 @@ func (e *Engine) stepWaitChecks(ctx context.Context, step config.Step, w map[str
 	e.save("running", step.ID, "checks", "waiting for CI")
 	lastState := ""
 	var lastErr error
-	// GitHub computes mergeability asynchronously: right after a push it can
-	// still report the previous head's "dirty" state. A conflict only counts
-	// for the pushed head and when two polls in a row see it (initech #2182/#2183:
-	// a stale conflict 1s after push_sync sent the run to sync, which was up
-	// to date, and the loop burned max_visits in seconds).
 	conflictSeen := 0
 	for {
-		// A transient PR refresh failure (DNS, 5xx) is treated like a failed
-		// Checks call: warn and poll again until the timeout.
 		if err := e.refreshPR(ctx); err != nil {
 			if e.State.PR == nil || !isTransient(err) {
 				return nil, err
 			}
-			// network blip (host asleep, DNS, GitHub 5xx): keep polling
 			e.Reporter.Event(step.ID, "warn", "checks: refresh PR: "+err.Error())
 			lastErr = err
 		} else if pr := e.State.PR; pr.Merged || pr.State == "closed" {
@@ -838,12 +733,11 @@ func (e *Engine) stepWaitChecks(ctx context.Context, step config.Step, w map[str
 		} else if moved, err := e.followPRBase(ctx, step.ID); err != nil {
 			return nil, err
 		} else if moved {
-			// pushed the branch on its new base: CI starts over on that head
 			start, lastState, conflictSeen = time.Now(), "", 0
 		} else if stale := e.State.LastPushSHA != "" && !strings.HasPrefix(e.State.LastPushSHA, pr.HeadSHA) && !strings.HasPrefix(pr.HeadSHA, e.State.LastPushSHA); stale {
-			conflictSeen = 0 // the host has not seen the push yet: poll again
+			conflictSeen = 0
 		} else if pr.Conflicts && conflictSeen == 0 {
-			conflictSeen = 1 // maybe stale mergeability: confirm on the next poll
+			conflictSeen = 1
 		} else if pr.Conflicts {
 			out := map[string]any{"state": "conflicts", "conflicts": true}
 			msg := fmt.Sprintf("PR has merge conflicts with %s: CI does not run until they are resolved", pr.Base)
@@ -1087,16 +981,6 @@ func (e *Engine) stepReplyComments(ctx context.Context, step config.Step, w map[
 	return map[string]any{"replied": n}, nil
 }
 
-// stepMerge merges the PR once its checks are green.
-//
-//	with: method (squash), require_checks (true): refuse to merge unless the
-//	checks are success (or none), on_checks: step id to jump to (normally the
-//	vcs.wait_checks step) when the checks are not green (pending or failure)
-//	or the host refuses the merge because the PR head moved since it was
-//	read (GitHub 409 "Head branch was modified") or still expects a required
-//	check that has not reported (GitHub 405); the run then waits for CI
-//	again instead of failing. Without it, both are step failures
-//	(on_failure). Merge conflicts always go to on_failure with conflicts=true.
 func (e *Engine) stepMerge(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
 	p, _, err := e.vcs()
 	if err != nil {
@@ -1129,19 +1013,14 @@ func (e *Engine) stepMerge(ctx context.Context, step config.Step, w map[string]a
 	}
 	if err := p.Merge(ctx, e.State.PR, str(w, "method", "squash")); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "conflict") {
-			// expected: base moved; on_failure can route to git.sync_base
 			return map[string]any{"conflicts": true}, failf("PR has merge conflicts with the base branch: %v", err)
 		}
 		if onChecks != "" && isHeadMoved(err) {
-			// the head changed between the checks read and the merge: its CI
-			// has to run (and pass) before merging again
 			e.Reporter.Event(step.ID, "info", "PR head changed before the merge ("+err.Error()+") — going to "+onChecks)
 			e.jump = onChecks
 			return map[string]any{"head_moved": true}, nil
 		}
 		if onChecks != "" && isChecksExpected(err) {
-			// no checks reported yet (a push moments ago) but the branch
-			// rules require one: wait for CI instead of failing (initech #2182)
 			e.Reporter.Event(step.ID, "info", "the host still expects required checks ("+err.Error()+") — going to "+onChecks)
 			e.jump = onChecks
 			return map[string]any{"checks": "expected"}, nil
@@ -1152,18 +1031,10 @@ func (e *Engine) stepMerge(ctx context.Context, step config.Step, w map[string]a
 	return map[string]any{"merged": true}, nil
 }
 
-// ---------------------------------------------------------------- helpers
-
-// isHeadMoved reports whether a merge was refused because the PR head
-// changed since it was read (GitHub: 409 "Head branch was modified"). A
-// moved base ("Base branch was modified") is not a head move.
 func isHeadMoved(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "head branch was modified")
 }
 
-// isChecksExpected reports whether a merge was refused because a required
-// status check has not reported yet (GitHub 405 "Required status check
-// \"ci\" is expected").
 func isChecksExpected(err error) bool {
 	if err == nil {
 		return false
@@ -1236,9 +1107,6 @@ func tailStr(s string, n int) string {
 	return "…" + s[len(s)-n:]
 }
 
-// lastLineSuffix returns ": <last non-empty line of out>" (skipping the
-// "[drover: …]" notes sh appends), truncated to n bytes, or "" when
-// there is none.
 func lastLineSuffix(out string, n int) string {
 	lines := strings.Split(out, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -1261,9 +1129,6 @@ func short(sha string) string {
 	return sha
 }
 
-// callShare turns the running totals a resumed session reports into this
-// call's share, and keeps the session's new totals for its next call.
-// resumed is the session the call continued ("" for a new one).
 func (e *Engine) callShare(resumed string, res *agent.Result) {
 	total := res.Total()
 	if prev, ok := e.State.SessionTotals[resumed]; ok && resumed != "" {

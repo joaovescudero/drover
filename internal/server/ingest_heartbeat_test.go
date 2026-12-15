@@ -19,10 +19,6 @@ import (
 	"github.com/joaovescudero/drover/internal/worker"
 )
 
-// TestSlowIngestKeepsHeartbeat: while the tracker blocks the creation of an
-// ingest's task for many heartbeat intervals, the worker keeps heartbeating,
-// its active run keeps its lease, no second ingest pass starts, and the
-// in-flight ingest stays fresh so another worker cannot take it over.
 func TestSlowIngestKeepsHeartbeat(t *testing.T) {
 	const interval = 100 * time.Millisecond
 	release := make(chan struct{})
@@ -105,7 +101,6 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 	wk.TitleAgent = titleAgent("")
 	go wk.Run(ctx)
 
-	// An active run on the worker, parked at an approval gate.
 	admin := client.New(ts.URL, adminTok)
 	var run protocol.Run
 	if _, err := admin.Do(ctx, "POST", "/api/runs", protocol.CreateRunRequest{Project: "inbox", TaskKey: "1", Start: true}, &run); err != nil {

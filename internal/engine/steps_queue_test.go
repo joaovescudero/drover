@@ -9,7 +9,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// relTracker is a fakeTracker that can read sub-tasks.
 type relTracker struct {
 	fakeTracker
 	kids []model.Child
@@ -19,7 +18,6 @@ func (t *relTracker) Children(_ context.Context, key string) (model.Task, []mode
 	return model.Task{Key: key, Title: "Parent"}, t.kids, nil
 }
 
-// queueReporter is a memReporter that records proposed queues.
 type queueReporter struct {
 	*memReporter
 	proposed []protocol.QueueSnapshot

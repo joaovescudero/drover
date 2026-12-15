@@ -196,7 +196,6 @@ func TestReplaceDevice(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Same run: the old token goes, its created_at stays.
 	ok, err := s.ReplaceDevice(dev("A2", la, "r1"), "A1", time.UnixMilli(5000))
 	if err != nil || !ok {
 		t.Fatalf("replace: %v %v", ok, err)
@@ -207,7 +206,6 @@ func TestReplaceDevice(t *testing.T) {
 	if d, _ := deviceByToken(t, s, "a2"); d.CreatedAt.UnixMilli() != 1000 || d.LastRegisteredAt.UnixMilli() != 5000 {
 		t.Errorf("a2: %+v", d)
 	}
-	// Another run's token, or a token of another kind, is not touched.
 	for _, prev := range []string{"b1", "c1", "zz"} {
 		ok, err := s.ReplaceDevice(dev("a3", la, "r1"), prev, time.UnixMilli(6000))
 		if err != nil || ok {
@@ -220,7 +218,6 @@ func TestReplaceDevice(t *testing.T) {
 	if d, _ := deviceByToken(t, s, "a3"); d.CreatedAt.UnixMilli() != 6000 {
 		t.Errorf("a3 created_at %d", d.CreatedAt.UnixMilli())
 	}
-	// Replacing into an existing token keeps the older created_at.
 	if _, err := s.ReplaceDevice(dev("a3", la, "r1"), "a2", time.UnixMilli(7000)); err != nil {
 		t.Fatal(err)
 	}

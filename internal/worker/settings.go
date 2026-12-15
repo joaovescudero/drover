@@ -10,9 +10,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// slotSem bounds concurrently executing agents. Unlike a buffered channel
-// its limit can change at runtime (server settings): lowering it lets busy
-// agents finish and holds new ones until the count drops below the limit.
 type slotSem struct {
 	mu          sync.Mutex
 	used, limit int
@@ -49,7 +46,6 @@ func (s *slotSem) acquire(ctx context.Context) error {
 	}
 }
 
-// broadcast wakes every waiter; callers hold s.mu.
 func (s *slotSem) broadcast() {
 	close(s.wake)
 	s.wake = make(chan struct{})
@@ -77,7 +73,6 @@ func (s *slotSem) busy() int {
 	return s.used
 }
 
-// capacity is how many runs this host holds at once (settings > worker.yaml).
 func (w *Worker) capacity() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -87,7 +82,6 @@ func (w *Worker) capacity() int {
 	return w.cfg.Capacity
 }
 
-// projectFilter is the projects this host is willing to serve (empty = all).
 func (w *Worker) projectFilter() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -115,7 +109,6 @@ func (w *Worker) agentSlots() int {
 	return w.cfg.AgentSlots
 }
 
-// applySettings takes the server's overrides (nil: none) from a heartbeat.
 func (w *Worker) applySettings(ws *protocol.WorkerSettings) {
 	if ws == nil {
 		ws = &protocol.WorkerSettings{}
@@ -130,7 +123,6 @@ func (w *Worker) applySettings(ws *protocol.WorkerSettings) {
 	}
 }
 
-// baseConfig is worker.yaml alone; effectiveConfig adds the server settings.
 func (w *Worker) baseConfig() *protocol.WorkerConfig {
 	return &protocol.WorkerConfig{Capacity: w.cfg.Capacity, AgentSlots: w.cfg.AgentSlots,
 		KeepAwake: w.cfg.KeepAwake == nil || *w.cfg.KeepAwake, AutoUpdate: w.cfg.AutoUpdate == nil || *w.cfg.AutoUpdate,
@@ -152,7 +144,6 @@ func (w *Worker) effectiveConfig() *protocol.WorkerConfig {
 	return c
 }
 
-// hostExtras are the skills and MCP servers this host adds to every run.
 func (w *Worker) hostExtras() agent.Extras {
 	w.mu.Lock()
 	defer w.mu.Unlock()

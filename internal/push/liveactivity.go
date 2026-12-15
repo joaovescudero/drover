@@ -5,31 +5,24 @@ import (
 	"time"
 )
 
-// Live Activity events (aps.event).
 const (
 	LAEventUpdate = "update"
 	LAEventEnd    = "end"
 )
 
-// MaxLAMessage bounds the message shown by the Live Activity (bytes, cut
-// at a rune boundary with "…").
 const MaxLAMessage = 200
 
-// LAEvent is one Live Activity push of a run.
 type LAEvent struct {
-	Event      string    // LAEventUpdate | LAEventEnd
-	Timestamp  time.Time // aps.timestamp: the activity drops pushes older than the last one
+	Event      string
+	Timestamp  time.Time
 	Step       string
 	Status     string
 	WaitingFor string
-	StartedAt  time.Time // run.created_at
+	StartedAt  time.Time
 	Message    string
-	Dismissal  time.Time // end only: when the activity leaves the Lock Screen
+	Dismissal  time.Time
 }
 
-// laContentState is the ContentState of the app's RunActivityAttributes.
-// The keys must be exactly the CodingKeys of RunActivityContent (Swift):
-// iOS silently drops a push it cannot decode. Dates are Unix seconds.
 type laContentState struct {
 	Step       string `json:"step"`
 	Status     string `json:"status"`
@@ -49,9 +42,6 @@ type laPayload struct {
 	APS laAPS `json:"aps"`
 }
 
-// LiveActivityPayload builds the JSON of a liveactivity push. The message
-// is cut to MaxLAMessage; if the payload still exceeds MaxPayload, the
-// message and then the step are cut further (rune boundary, "…").
 func LiveActivityPayload(ev LAEvent) ([]byte, error) {
 	switch ev.Event {
 	case LAEventUpdate, LAEventEnd:

@@ -35,7 +35,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// localVCS clones from a local bare repository.
 type localVCS struct {
 	vcs.Provider
 	url string
@@ -59,8 +58,6 @@ func gitInit(t *testing.T, dir string) string {
 	return bare
 }
 
-// fakeClaude writes a `claude` stand-in that records the prompt and prints
-// stream-json with a rate_limit_event (format of the real CLI) and a result.
 func fakeClaude(t *testing.T, dir string) string {
 	t.Helper()
 	bin := filepath.Join(dir, "claude")
@@ -102,11 +99,6 @@ func readPrompts(dir string) string {
 	return b.String()
 }
 
-// TestAutopilotE2E: control plane + worker + fake agent/tracker/repo.
-// cycle → 2 internal (IN-) tasks whose runs follow auto_start → next cycle
-// only after they finish → repeated findings create nothing → idle → run now
-// blocked by quota (85% ≥ 80%) → override raises the limit without restart →
-// pause blocks; the app is started, probed by e2e and killed.
 func TestAutopilotE2E(t *testing.T) {
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -214,7 +206,6 @@ steps:
 		return out
 	}
 
-	// ---- cycle 1: first reading comes from a usage probe, then 2 tasks
 	st := waitFor("cycle 1 tasks finished", func(st protocol.AutopilotStatus) bool {
 		done := cycles(st, protocol.CycleDone)
 		if len(done) != 1 || len(done[0].Tasks) != 2 {
@@ -265,8 +256,6 @@ steps:
 			t.Errorf("prompt missing %q:\n%s", want, prompt)
 		}
 	}
-	// the app process group was killed at the end of the cycle; the kill is
-	// asynchronous, so give the port a few seconds to close
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		c, err := net.DialTimeout("tcp", appAddr, 300*time.Millisecond)
 		if err != nil {
@@ -283,7 +272,6 @@ steps:
 		t.Errorf("push not disabled in %s: %s %v", ws, out, err)
 	}
 
-	// ---- cycle 2: only after cycle 1 runs finished; same findings -> duplicates
 	setRate(t, fake, 0.85)
 	st = waitFor("cycle 2 done", func(st protocol.AutopilotStatus) bool { return len(cycles(st, protocol.CycleDone)) == 2 })
 	c2 := cycles(st, protocol.CycleDone)[0]
@@ -301,7 +289,6 @@ steps:
 		t.Errorf("next_at = %v", st.NextAt)
 	}
 
-	// ---- run now, but the quota reading (85%) is over the 80% limit
 	if _, err := admin.Do(ctx, "POST", "/api/autopilot/auto/run", nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +300,6 @@ steps:
 		t.Errorf("quota status = pct %v next %v", st.UsagePct, st.NextAt)
 	}
 
-	// ---- override from the API raises the limit: no restart needed
 	if _, err := admin.Do(ctx, "PUT", "/api/autopilot/auto/limits", map[string]any{"max_usage_pct": 150}, nil); err == nil {
 		t.Error("invalid override accepted")
 	}
@@ -331,7 +317,6 @@ steps:
 		t.Errorf("reset limits = %+v %v", st.Limits, st.Sources)
 	}
 
-	// ---- pause blocks everything, including run now
 	if _, err := admin.Do(ctx, "POST", "/api/autopilot/auto/pause", nil, nil); err != nil {
 		t.Fatal(err)
 	}

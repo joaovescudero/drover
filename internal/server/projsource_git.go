@@ -16,27 +16,23 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-// gitSource keeps a shallow checkout of one ref in <base>/git. A new commit
-// is fetched outside reloadMu and applied with reset --hard + clean under it.
 type gitSource struct {
 	url, ref, path string
-	base           string // <data_dir>/projects-source
-	dir            string // <base>/git (the checkout)
-	home           string // HOME of the git processes
+	base           string
+	dir            string
+	home           string
 	sshKey, known  string
 	user           string
-	askpass        string // this binary (GIT_ASKPASS helper mode)
+	askpass        string
 	mask           func(string) string
 
-	head   string // full sha checked out ("" = no usable checkout)
-	broken bool   // the next sync clones again
-	fails  int    // consecutive fetch failures of the current checkout
+	head   string
+	broken bool
+	fails  int
 }
 
-// maxFetchFails is how many fetches in a row may fail before cloning again.
 const maxFetchFails = 3
 
-// gitState is <base>/git.json: what the checkout was cloned from.
 type gitState struct {
 	URL string `json:"url"`
 	Ref string `json:"ref"`
@@ -72,8 +68,6 @@ func (g *gitSource) version() string {
 	return g.head
 }
 
-// env builds the git environment from scratch: no system/global config, no
-// prompt, the token only through the askpass helper's variables.
 func (g *gitSource) env(token string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -83,8 +77,6 @@ func (g *gitSource) env(token string) []string {
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
-		// Symlinks are checked out as plain files with the target path:
-		// a commit must never make the bundle read a server file.
 		"GIT_CONFIG_COUNT=1",
 		"GIT_CONFIG_KEY_0=core.symlinks",
 		"GIT_CONFIG_VALUE_0=false",
@@ -102,13 +94,10 @@ func (g *gitSource) env(token string) []string {
 	return env
 }
 
-// command builds a git command (argv never carries the token).
 func (g *gitSource) command(ctx context.Context, dir, token string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = g.env(token)
-	// A killed git can leave ssh/remote helpers holding the output pipes:
-	// don't wait for them past the timeout.
 	cmd.WaitDelay = 2 * time.Second
 	return cmd
 }
@@ -132,8 +121,6 @@ func (g *gitSource) run(ctx context.Context, dir, token string, args ...string) 
 
 func (g *gitSource) stateFile() string { return filepath.Join(g.base, "git.json") }
 
-// load accepts the checkout left by a previous run when it was cloned from
-// the same url and ref and still resolves HEAD.
 func (g *gitSource) load() {
 	g.head = ""
 	b, err := os.ReadFile(g.stateFile())
@@ -159,7 +146,6 @@ func (g *gitSource) load() {
 	g.head = head
 }
 
-// usable reports whether the checkout can be fetched into (else: clone).
 func (g *gitSource) usable(ctx context.Context) bool {
 	if g.head == "" || g.broken {
 		return false
@@ -171,7 +157,6 @@ func (g *gitSource) usable(ctx context.Context) bool {
 	return err == nil
 }
 
-// checkPath fails when the source path is not a directory in commit sha.
 func (g *gitSource) checkPath(ctx context.Context, dir, sha string) error {
 	if g.path == "." {
 		return nil
@@ -203,9 +188,6 @@ func (g *gitSource) fetch(ctx context.Context, token string) (func(context.Conte
 		sha, err = g.run(ctx, g.dir, "", "rev-parse", "--verify", "FETCH_HEAD^{commit}")
 	}
 	if err != nil {
-		// A damaged checkout can resolve HEAD and still never fetch. Cloning
-		// again is safe even if the cause is elsewhere (network, auth): the
-		// current checkout is only replaced by a successful clone.
 		if g.fails++; g.fails >= maxFetchFails {
 			g.broken = true
 		}
@@ -232,7 +214,6 @@ func (g *gitSource) fetch(ctx context.Context, token string) (func(context.Conte
 	}, nil
 }
 
-// clone makes a new shallow checkout in a temp dir; apply swaps it in.
 func (g *gitSource) clone(ctx context.Context, token string) (func(context.Context) (bool, error), error) {
 	tmp, err := os.MkdirTemp(g.base, "git-tmp-")
 	if err != nil {

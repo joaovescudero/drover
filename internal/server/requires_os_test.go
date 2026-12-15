@@ -21,7 +21,6 @@ type osEnv struct {
 	toks map[string]string
 }
 
-// newOSEnv: acme is served by lin, mac and old; beta only by lin and mac2.
 func newOSEnv(t *testing.T) *osEnv {
 	t.Helper()
 	root := t.TempDir()
@@ -103,9 +102,6 @@ func (e *osEnv) create(t *testing.T, project, key string, labels ...string) *pro
 	return r
 }
 
-// TestLeaseByOS: the worker's OS from the lease request filters runs with
-// an os: label; a worker without OS only gets runs without requirement;
-// hosts: and os: combine.
 func TestLeaseByOS(t *testing.T) {
 	e := newOSEnv(t)
 	mac := e.create(t, "acme", "A-1", "os:macos")
@@ -122,7 +118,6 @@ func TestLeaseByOS(t *testing.T) {
 	if r := e.lease(t, "mac", "darwin", "acme"); r == nil || r.ID != mac.ID || r.RequiresOS != "darwin" {
 		t.Fatalf("darwin worker: %+v", r)
 	}
-	// hosts: beta is not served by mac; lin is linux: only mac2 takes it.
 	beta := e.create(t, "beta", "B-1", "os:darwin")
 	if r := e.lease(t, "mac", "darwin", "acme", "beta"); r != nil {
 		t.Fatalf("mac (not in hosts) leased %+v", r)
@@ -135,8 +130,6 @@ func TestLeaseByOS(t *testing.T) {
 	}
 }
 
-// TestRequeueOSEndpoint: only the leasing worker of a running run, with a
-// valid OS, may give it back to the queue.
 func TestRequeueOSEndpoint(t *testing.T) {
 	e := newOSEnv(t)
 	r := e.create(t, "acme", "A-1")
@@ -183,8 +176,6 @@ func TestRequeueOSEndpoint(t *testing.T) {
 	}
 }
 
-// TestRunsOSUnavailable: GET /api/runs and /api/runs/{id} expose
-// requires_os and flag queued runs no online worker of that OS can take.
 func TestRunsOSUnavailable(t *testing.T) {
 	e := newOSEnv(t)
 	mac := e.create(t, "acme", "A-1", "os:macos")
@@ -197,7 +188,7 @@ func TestRunsOSUnavailable(t *testing.T) {
 		}
 	}
 	beat("lin", "linux")
-	beat("mac", "darwin") // serves acme only
+	beat("mac", "darwin")
 	list := func() map[string]protocol.Run {
 		var runs []protocol.Run
 		if code := e.do(t, "admin", "GET", "/api/runs", nil, &runs); code != 200 {

@@ -18,7 +18,7 @@ type fakeTracker struct {
 	err         error
 	commentErr  error
 	transErr    error
-	commentN    int // calls, failed ones included
+	commentN    int
 	transN      int
 	createN     int
 }
@@ -56,15 +56,15 @@ func (f *fakeTracker) Create(_ context.Context, d model.TaskDraft) (model.Task, 
 func (f *fakeTracker) Update(context.Context, string, model.TaskUpdate) error { return nil }
 
 type fakePR struct {
-	vcs.Provider // unused methods panic
-	state        string
-	merged       bool
-	gotID        string
-	comments     []string
-	closed       bool
-	closeErr     error
-	commentErr   error
-	closeN       int
+	vcs.Provider
+	state      string
+	merged     bool
+	gotID      string
+	comments   []string
+	closed     bool
+	closeErr   error
+	commentErr error
+	closeN     int
 }
 
 func (f *fakePR) GetPR(_ context.Context, id string) (*model.PullRequest, error) {
@@ -151,7 +151,6 @@ func TestCloserBlockedWritesBecomeNotes(t *testing.T) {
 		!strings.HasPrefix(cc.notes[1], config.WriteTaskStatus+"|") || !strings.HasPrefix(cc.notes[2], config.WritePRComments+"|") {
 		t.Fatalf("notes = %v", cc.notes)
 	}
-	// closing the PR is always allowed (like opening/merging it)
 	if !cc.pr.closed {
 		t.Fatal("PR not closed")
 	}
@@ -212,9 +211,6 @@ func TestCloserInternalTask(t *testing.T) {
 	}
 }
 
-// TestCloserRetrySkipsDoneSteps: attempt 1 posts both comments and the
-// transition but fails to close the PR; attempt 2 (carrying the done steps)
-// only closes the PR.
 func TestCloserRetrySkipsDoneSteps(t *testing.T) {
 	trans := map[string]string{"closed": "close"}
 	cc := newCloseCase(config.ExternalWrites{}, trans, true)
@@ -264,8 +260,6 @@ func TestCloserRetryCommentOnly(t *testing.T) {
 	}
 }
 
-// TestCloserRetryPRClosedMeanwhile: the PR comment was posted, then someone
-// closed the PR by hand; the retry neither comments nor closes it.
 func TestCloserRetryPRClosedMeanwhile(t *testing.T) {
 	cc := newCloseCase(config.ExternalWrites{}, nil, true)
 	cc.c.job.Done = []string{protocol.CloseStepTaskComment, protocol.CloseStepPRComment}
@@ -281,8 +275,6 @@ func TestCloserRetryPRClosedMeanwhile(t *testing.T) {
 	}
 }
 
-// TestCloserBlockedWritesCountAsDone: a write kept internal is not appended
-// again as a note on retry.
 func TestCloserBlockedWritesCountAsDone(t *testing.T) {
 	cc := newCloseCase(config.ExternalWrites{Mode: "internal"}, map[string]string{"closed": "close"}, true)
 	cc.pr.closeErr = errors.New("github 502")

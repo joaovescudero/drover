@@ -13,10 +13,6 @@ import (
 	"github.com/joaovescudero/drover/internal/secrets"
 )
 
-// newTestEnv builds a project env from scratch inside t.TempDir(): its own
-// GIT_CONFIG_GLOBAL (author identity, defaultBranch=main, no credential
-// helper), GIT_CONFIG_NOSYSTEM=1 and GIT_TERMINAL_PROMPT=0, so the host's
-// git configuration never leaks into the tests.
 func newTestEnv(t *testing.T) *Env {
 	t.Helper()
 	dir := t.TempDir()
@@ -81,7 +77,6 @@ func TestEnvCloneIsIndependent(t *testing.T) {
 		t.Errorf("clone List = %v, want %v", c.List(), want)
 	}
 
-	// Mutating the original must not affect the clone either.
 	e.Set("Z", "z")
 	if got := c.Get("Z"); got != "" {
 		t.Errorf("clone Z = %q, want empty", got)
@@ -134,13 +129,11 @@ func TestNewGitDoesNotLeakCredentials(t *testing.T) {
 	if genv["GIT_ASKPASS"] == "" {
 		t.Error("git env has no GIT_ASKPASS")
 	}
-	// The git env still carries the project env.
 	if got, want := genv["GIT_CONFIG_GLOBAL"], e.Get("GIT_CONFIG_GLOBAL"); got != want {
 		t.Errorf("git env GIT_CONFIG_GLOBAL = %q, want %q", got, want)
 	}
 }
 
-// gitProcessEnv returns the environment a git command run by g sees.
 func gitProcessEnv(t *testing.T, g *Git) map[string]string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -159,8 +152,6 @@ func gitProcessEnv(t *testing.T, g *Git) map[string]string {
 	return m
 }
 
-// "NAME?" in secret_env is exported when the host's secrets file has it and
-// skipped otherwise; a plain name that is missing still fails.
 func TestNewEnvOptionalSecretEnv(t *testing.T) {
 	l := NewLayout(t.TempDir(), "p")
 	p := &config.Project{ID: "p", SecretEnv: []string{"HAVE", "HAVE_OPT?", "MISSING_OPT?"}}

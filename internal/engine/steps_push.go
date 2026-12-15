@@ -9,10 +9,6 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-// isWorkflowScopeRefusal reports whether a git push error is GitHub refusing
-// to create/update a file under .github/workflows/ because the token lacks
-// the `workflow` scope (OAuth App / PAT) or the workflows permission
-// (GitHub App / fine-grained token).
 func isWorkflowScopeRefusal(msg string) bool {
 	m := strings.ToLower(msg)
 	return strings.Contains(m, "refusing to allow") && strings.Contains(m, "workflow") &&
@@ -21,15 +17,6 @@ func isWorkflowScopeRefusal(msg string) bool {
 
 var workflowFileRe = regexp.MustCompile("(?i)update workflow\\s+`?([^`\\s)]*/[^`\\s)]+)")
 
-// pushAfterBaseMerge handles a push refused for the workflow scope. When the
-// branch is new on origin, the refusal usually means the base advanced with
-// changes to .github/workflows/ since the branch was cut: GitHub compares the
-// new ref with the default branch, sees the old workflow file as a change and
-// refuses it. Merging origin/<base> and pushing once more fixes that. If the
-// branch already exists, there is nothing to merge, the merge conflicts or
-// the retry is refused again, it returns an environment failure (the token
-// needs the workflow scope). On success it returns the number of commits
-// pushed.
 func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *workspace.Git, base string, args []string, pushErr error) (int, error) {
 	why := "the branch already exists on the remote"
 	if _, err := g.Run(ctx, "ls-remote", "--exit-code", "--heads", "origin", e.State.Branch); err != nil {
@@ -66,10 +53,6 @@ func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *works
 		e.State.Branch, file, why)))
 }
 
-// mergeBase fetches origin/<base> and merges it into HEAD when HEAD doesn't
-// contain it yet (no fast-forward, like git.sync_base). On a failed merge it
-// aborts, leaving the working tree as before. merged is false when HEAD
-// already contains the base.
 func mergeBase(ctx context.Context, g *workspace.Git, base string) (merged bool, err error) {
 	if _, err := g.Run(ctx, "fetch", "origin", base); err != nil {
 		return false, err

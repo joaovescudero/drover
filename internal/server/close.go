@@ -13,10 +13,6 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// hClose closes a failed run: it stops asking for attention right away and a
-// worker of the project then comments on the task, applies the `closed`
-// transition and closes the PR (external_writes permitting). Calling it again
-// on a closed run whose external part failed retries only that part.
 func (s *Server) hClose(w http.ResponseWriter, r *http.Request) {
 	var req protocol.CloseRequest
 	if err := decode(r, &req); err != nil && !errors.Is(err, io.EOF) {
@@ -71,15 +67,12 @@ func (s *Server) closeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNotFound):
 		httpErr(w, 404, "run not found")
 	case errors.Is(err, store.ErrNotClosable):
-		// Lost a race (another close, or a retry): report the current state.
 		httpErr(w, 409, "run already closed or no longer failed")
 	default:
 		httpErr(w, 500, err.Error())
 	}
 }
 
-// taskExternal reports whether the run's task lives in an external tracker
-// (so closing it has something to write there).
 func (s *Server) taskExternal(run *protocol.Run) bool {
 	b, ok := s.bundle(run.Project)
 	if !ok || b.Project.Tracker.Type == "" || b.Project.Tracker.Type == "none" {
@@ -102,7 +95,6 @@ func (s *Server) taskExternal(run *protocol.Run) bool {
 	return true
 }
 
-// hClaimCloses hands the close jobs of the projects this worker owns.
 func (s *Server) hClaimCloses(w http.ResponseWriter, r *http.Request) {
 	id := workerID(r)
 	list, err := s.store.ClaimCloses(id, s.ownedProjects(id, s.projectsFor(id, nil)))
@@ -116,8 +108,6 @@ func (s *Server) hClaimCloses(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, list)
 }
 
-// hCloseResult records the outcome of a close job. Only the worker holding it
-// may report; a run retried after the lease expired (close cleared) gets 409.
 func (s *Server) hCloseResult(w http.ResponseWriter, r *http.Request) {
 	var res protocol.CloseResult
 	if err := decode(r, &res); err != nil {

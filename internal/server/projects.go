@@ -10,8 +10,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// validateProjectSettings checks dashboard/CLI input on its own (ranges,
-// hosts, skills, MCP); the caller then builds the effective bundle.
 func (s *Server) validateProjectSettings(ps *protocol.ProjectSettings) error {
 	ps.Normalize()
 	if ps.Hosts != nil {
@@ -74,16 +72,12 @@ func (s *Server) validateProjectSettings(ps *protocol.ProjectSettings) error {
 	return validateExtras(ps.Skills, ps.MCPServers, "mcp_servers")
 }
 
-// hProjectSettings replaces (PUT) or clears (DELETE) a project's overrides
-// of its project.yaml. The server applies them at once; workers get them in
-// the bundle on their next heartbeat.
 func (s *Server) hProjectSettings(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.mu.RLock()
 	ent, ok := s.projects[id]
 	s.mu.RUnlock()
 	if r.Method == http.MethodDelete {
-		// Orphaned settings (project gone from disk) can still be cleared.
 		if _, err := s.store.SetProjectSettings(id, protocol.ProjectSettings{}); err != nil {
 			httpErr(w, 500, err.Error())
 			return

@@ -219,10 +219,10 @@ func TestJiraTransition(t *testing.T) {
 	defer srv.Close()
 	j := newTestJira(t, srv.URL, "")
 
-	if err := j.Transition(ctx, "P-1", "code review"); err != nil { // by target status
+	if err := j.Transition(ctx, "P-1", "code review"); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Transition(ctx, "P-1", "START WORK"); err != nil { // by transition name
+	if err := j.Transition(ctx, "P-1", "START WORK"); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(posted, ",") != "21,11" {
@@ -236,7 +236,6 @@ func TestJiraTransition(t *testing.T) {
 		t.Fatal("token leaked")
 	}
 
-	// Already in target status: no POST.
 	var posted2 []string
 	srv2 := jiraTransitionServer(t, "In Progress", &posted2)
 	defer srv2.Close()
@@ -280,9 +279,6 @@ func TestJiraErrorTruncated(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// GitHub Issues
 
 func newTestGH(t *testing.T, url, query string) *GitHubIssues {
 	t.Helper()
@@ -407,7 +403,6 @@ func TestGitHubTransition(t *testing.T) {
 		}
 	}
 
-	// Malformed specs: rejected before any request is made.
 	for _, bad := range []string{"close,explode", "", "label:", "project:x:Done", "project:3"} {
 		log = nil
 		if err := g.Transition(context.Background(), "5", bad); err == nil || len(log) != 0 {

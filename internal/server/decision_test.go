@@ -15,9 +15,6 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// TestGetRunDecisionPending: once a decision is recorded for the key the run
-// is waiting on, GET /api/runs/{id} stops exposing approval_key and reports
-// decision_pending until the worker clears waiting_for.
 func TestGetRunDecisionPending(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "acme")
@@ -78,14 +75,12 @@ func TestGetRunDecisionPending(t *testing.T) {
 	if d := get(); d.ApprovalKey != "" || d.DecisionPending == nil || d.DecisionPending.Key != "ask#1" || !d.DecisionPending.Approved {
 		t.Fatalf("after decision: %+v", d)
 	}
-	update("") // worker consumed the decision
+	update("")
 	if d := get(); d.ApprovalKey != "" || d.DecisionPending != nil {
 		t.Fatalf("after worker resumed: %+v", d)
 	}
 }
 
-// TestDecisionValidation: POST /decision only accepts a decision for the key
-// the run is waiting on right now, and only once per key.
 func TestDecisionValidation(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "acme")
@@ -154,14 +149,12 @@ func TestDecisionValidation(t *testing.T) {
 	update(run.ID, "gate", "", `{"visits":{"gate":1}}`)
 	expectNotWaiting(run.ID, "running, not waiting")
 
-	// Waiting at gate#1: another key is stale.
 	update(run.ID, "gate", "approval", `{"visits":{"gate":1}}`)
 	expect409(run.ID, protocol.Decision{Key: "gate#2", Approved: true}, `decision key "gate#2" is stale; run is waiting for "gate#1"`)
 	if d := decisions(run.ID); len(d) != 0 {
 		t.Fatalf("stale decision stored: %+v", d)
 	}
 
-	// The matching key is accepted once; a second decision cannot flip it.
 	if err := post(run.ID, protocol.Decision{Key: "gate#1", Approved: true, Comment: "yes"}); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +166,6 @@ func TestDecisionValidation(t *testing.T) {
 		t.Fatalf("decisions after repeat: %+v", d)
 	}
 
-	// Input waits use the ask key: no key and the matching key both work.
 	update(run.ID, "refine", "input", `{"visits":{"refine":1},"ask":{"key":"ask#1","message":"?","questions":["q1"]}}`)
 	if err := post(run.ID, protocol.Decision{Approved: true, Answers: []string{"a1"}}); err != nil {
 		t.Fatal(err)
@@ -200,7 +192,6 @@ func TestDecisionValidation(t *testing.T) {
 		t.Fatalf("events:\n%s", all)
 	}
 
-	// Terminal runs take no decisions.
 	update(run.ID, "gate", "approval", `{"visits":{"gate":2}}`)
 	if err := s.store.SetStatus(run.ID, store.AnyStatus, protocol.StatusFailed, "boom", "test"); err != nil {
 		t.Fatal(err)
@@ -223,9 +214,6 @@ func TestDecisionValidation(t *testing.T) {
 	expectNotWaiting(cancelled.ID, "cancelled")
 }
 
-// TestDecisionRequestChanges: "request changes" needs feedback, is stored as
-// not approved with changes=true and reaches the worker's control; after the
-// run stops again at the next visit, the old key is stale.
 func TestDecisionRequestChanges(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "acme")
@@ -265,8 +253,6 @@ func TestDecisionRequestChanges(t *testing.T) {
 		return err
 	}
 
-	// Change requests only where the gate accepts them: not on ask inputs,
-	// not on approvals without changes_to.
 	for _, st := range []struct{ waiting, state string }{
 		{"input", `{"visits":{"spec":1},"ask":{"key":"ask#1","message":"?","questions":["q"]},"review":{"key":"spec#1","changes":true}}`},
 		{"approval", `{"visits":{"spec":1},"review":{"key":"spec#1","changes":false}}`},

@@ -1,15 +1,5 @@
 package worker
 
-// Self-update: the control plane serves the worker binary for each OS/arch
-// and, in the heartbeat, tells the worker the sha256 it should run. The
-// worker downloads it next to its executable, stops taking new work
-// (draining), waits until nothing is executing (or not, when forced), renames
-// the new file over the executable and re-execs itself with the same PID, so
-// launchd (KeepAlive SuccessfulExit=false) and systemd keep supervising it.
-//
-//	idle -> downloading -> draining -> applying -> exec
-//	                 \___________\_______> failed (retry with backoff)
-
 import (
 	"context"
 	"crypto/sha256"
@@ -32,25 +22,15 @@ import (
 )
 
 const (
-	// updateMaxAttempts failures for the same target sha stop the automatic
-	// retries until the server distributes another binary (or "update now").
-	updateMaxAttempts = 3
-	// exitUpdateExec is the exit code when exec fails after the new binary
-	// is in place: non-zero, so the supervisor starts it again.
-	exitUpdateExec = 75
-	// updateStopWait bounds how long runs get to stop before the exec.
-	updateStopWait = 30 * time.Second
-	// updatePoll is how often draining checks for the safe point.
-	updatePoll = 500 * time.Millisecond
-	// updateDownloadTimeout bounds one binary download.
+	updateMaxAttempts     = 3
+	exitUpdateExec        = 75
+	updateStopWait        = 30 * time.Second
+	updatePoll            = 500 * time.Millisecond
 	updateDownloadTimeout = 10 * time.Minute
 )
 
-// updateBackoff is the wait after the 1st, 2nd... failure for a target.
 var updateBackoff = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
 
-// updateRecord is <data_dir>/update.json: attempts per target sha, kept
-// across restarts so a broken update does not loop.
 type updateRecord struct {
 	Target   string    `json:"target"`
 	Attempts int       `json:"attempts"`
@@ -61,9 +41,9 @@ type updateRecord struct {
 
 type updater struct {
 	w       *Worker
-	exe     string // the executable to replace (symlinks resolved)
-	selfSHA string // sha256 of exe at boot
-	file    string // update.json
+	exe     string
+	selfSHA string
+	file    string
 	now     func() time.Time
 	rename  func(oldpath, newpath string) error
 	exec    func(argv0 string, argv, env []string) error
@@ -75,13 +55,11 @@ type updater struct {
 	st      protocol.UpdateStatus
 	rec     updateRecord
 	force   bool
-	running bool               // a download/drain/apply goroutine is active
-	cancel  context.CancelFunc // aborts the running download/drain
-	applied chan struct{}      // set when apply starts; closed if exec returns (tests)
+	running bool
+	cancel  context.CancelFunc
+	applied chan struct{}
 }
 
-// newUpdater hashes the running executable. It returns nil (self-update
-// off) when the executable cannot be found or read.
 func newUpdater(w *Worker) *updater {
 	exe := w.Executable
 	if exe == "" {
@@ -149,7 +127,6 @@ func (u *updater) sha() string {
 	return u.selfSHA
 }
 
-// status is the heartbeat report (nil: nothing going on).
 func (u *updater) status() *protocol.UpdateStatus {
 	if u == nil {
 		return nil
@@ -174,7 +151,6 @@ func (u *updater) save() {
 	}
 }
 
-// offer handles the heartbeat's Update (nil: the server wants nothing).
 func (u *updater) offer(ctx context.Context, up *protocol.WorkerUpdate) {
 	if u == nil {
 		return
@@ -183,7 +159,7 @@ func (u *updater) offer(ctx context.Context, up *protocol.WorkerUpdate) {
 	defer u.mu.Unlock()
 	if up == nil || up.SHA256 == "" || up.SHA256 == u.selfSHA {
 		if !u.force || up != nil {
-			u.abortLocked() // auto_update turned off, or the server went back
+			u.abortLocked()
 		}
 		return
 	}
@@ -199,8 +175,6 @@ func (u *updater) offer(ctx context.Context, up *protocol.WorkerUpdate) {
 		}
 	}
 	if up.Force && !u.force {
-		// "update now": skip the safe point and the backoff, retry even
-		// after the attempts ran out.
 		u.force = true
 		u.st.Force = true
 		u.rec.Attempts, u.rec.RetryAt = 0, time.Time{}
@@ -224,8 +198,6 @@ func (u *updater) offer(ctx context.Context, up *protocol.WorkerUpdate) {
 	go u.run(rctx, up.SHA256, up.Version)
 }
 
-// abortLocked stops a download or drain in progress (not an apply) and
-// forgets the target; the running goroutine removes its temp file.
 func (u *updater) abortLocked() {
 	if u.st.State == protocol.UpdateApplying {
 		return
@@ -239,7 +211,6 @@ func (u *updater) abortLocked() {
 	u.st = protocol.UpdateStatus{}
 }
 
-// failedLocked shows the recorded failure of the current target.
 func (u *updater) failedLocked() {
 	u.st.State, u.st.Code, u.st.Error, u.st.Attempts = protocol.UpdateFailed, u.rec.Code, u.rec.Error, u.rec.Attempts
 	u.st.RetryAt, u.st.Waiting = time.Time{}, 0
@@ -248,7 +219,6 @@ func (u *updater) failedLocked() {
 	}
 }
 
-// setState updates the reported state if target is still the current one.
 func (u *updater) setState(target, state string) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -262,7 +232,6 @@ func (u *updater) setState(target, state string) bool {
 	return true
 }
 
-// fail records a failed attempt for target and schedules the retry.
 func (u *updater) fail(target, code string, err error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -288,7 +257,6 @@ func (u *updater) fail(target, code string, err error) {
 	}
 }
 
-// stopped ends a run that was aborted (no attempt counted).
 func (u *updater) stopped() {
 	u.mu.Lock()
 	u.running = false
@@ -310,8 +278,6 @@ func (u *updater) run(ctx context.Context, target, version string) {
 		u.fail(target, code, err)
 		return
 	}
-	// State and flag change together under the lock abortLocked takes, so an
-	// abort never leaves the worker draining.
 	u.mu.Lock()
 	if u.st.Target != target || ctx.Err() != nil {
 		u.mu.Unlock()
@@ -349,8 +315,6 @@ func (u *updater) run(ctx context.Context, target, version string) {
 	u.apply(ctx, target, tmp)
 }
 
-// download writes the server's binary to a temp file next to the
-// executable (same filesystem, so the rename is atomic) and checks its hash.
 func (u *updater) download(ctx context.Context, target string) (string, string, error) {
 	f, err := os.CreateTemp(filepath.Dir(u.exe), ".drover-update-*")
 	if err != nil {
@@ -386,7 +350,6 @@ func (u *updater) download(ctx context.Context, target string) (string, string, 
 	return tmp, "", nil
 }
 
-// apply puts the new binary in place, stops everything and re-execs.
 func (u *updater) apply(ctx context.Context, target, tmp string) {
 	u.mu.Lock()
 	if u.st.Target != target || ctx.Err() != nil {
@@ -407,8 +370,6 @@ func (u *updater) apply(ctx context.Context, target, tmp string) {
 		u.fail(target, code, err)
 		return
 	}
-	// The attempt counts before the exec: a new binary that cannot start
-	// must not be installed over and over.
 	u.mu.Lock()
 	u.rec.Target = target
 	u.rec.Attempts++
@@ -425,11 +386,9 @@ func (u *updater) apply(ctx context.Context, target, tmp string) {
 		u.w.log.Error("self-update: exec failed; exiting so the supervisor starts the new binary", "err", err)
 		u.exit(exitUpdateExec)
 	}
-	close(done) // only reached with a test exec
+	close(done)
 }
 
-// applying returns a channel closed when the apply in progress ends (nil:
-// no apply started).
 func (u *updater) applying() chan struct{} {
 	if u == nil {
 		return nil
@@ -439,9 +398,6 @@ func (u *updater) applying() chan struct{} {
 	return u.applied
 }
 
-// ------------------------------------------------------------------ worker side
-
-// wantsAutoUpdate is the effective auto_update (settings > worker.yaml, default on).
 func (w *Worker) wantsAutoUpdate() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -451,18 +407,15 @@ func (w *Worker) wantsAutoUpdate() bool {
 	return w.cfg.AutoUpdate == nil || *w.cfg.AutoUpdate
 }
 
-// pendingWork counts what a self-update waits for: runs executing a step
-// (not those waiting on a person or CI), autopilot cycles, subscription
-// pings, ingest and close passes and, failing those, busy agent slots (usage probes).
 func (w *Worker) pendingWork() int {
 	w.mu.Lock()
 	var reps []*reporter
-	n := len(w.cycles) + len(w.pinging) // subscription pings run even while draining (scheduled slots)
+	n := len(w.cycles) + len(w.pinging)
 	for id := range w.active {
 		if r := w.reps[id]; r != nil {
 			reps = append(reps, r)
 		} else {
-			n++ // just leased, not reporting yet
+			n++
 		}
 	}
 	w.mu.Unlock()
@@ -485,8 +438,6 @@ func (w *Worker) pendingWork() int {
 	return n
 }
 
-// cancelLease aborts the lease request in flight (it long-polls), so no run
-// is taken after draining starts.
 func (w *Worker) cancelLease() {
 	w.mu.Lock()
 	c := w.leaseCancel
@@ -496,12 +447,8 @@ func (w *Worker) cancelLease() {
 	}
 }
 
-// draining reports whether a self-update stopped new work.
 func (w *Worker) draining() bool { return w.upd.isDraining() }
 
-// stopForExec cancels every loop and run (runs stay leased to this host and
-// resume after the restart), waits up to d for them to stop, kills process
-// groups still in their grace period and releases caffeinate.
 func (w *Worker) stopForExec(d time.Duration) {
 	w.mu.Lock()
 	stop := w.stopLoops

@@ -12,8 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// cpuState holds the previous /proc/stat totals: CPU % is the busy share
-// between two samples.
 type cpuState struct{ idle, total uint64 }
 
 func readHost(_ context.Context, st *protocol.HostStats, cs *cpuState) {
@@ -35,7 +33,6 @@ func readHost(_ context.Context, st *protocol.HostStats, cs *cpuState) {
 	st.Battery = linuxBattery("/sys/class/power_supply")
 }
 
-// parseProcStat returns idle (idle+iowait) and total jiffies of the "cpu" line.
 func parseProcStat(s string) (idle, total uint64) {
 	for _, line := range strings.Split(s, "\n") {
 		f := strings.Fields(line)
@@ -44,7 +41,7 @@ func parseProcStat(s string) (idle, total uint64) {
 		}
 		for i, v := range f[1:] {
 			n, _ := strconv.ParseUint(v, 10, 64)
-			if i >= 7 { // guest time is already counted in user
+			if i >= 7 {
 				break
 			}
 			total += n
@@ -57,7 +54,6 @@ func parseProcStat(s string) (idle, total uint64) {
 	return 0, 0
 }
 
-// parseMeminfo returns used (total - available) and total bytes.
 func parseMeminfo(s string) (used, total uint64) {
 	var avail uint64
 	for _, line := range strings.Split(s, "\n") {
@@ -79,7 +75,6 @@ func parseMeminfo(s string) (used, total uint64) {
 	return total - avail, total
 }
 
-// linuxBattery reads the first BAT* supply; AC comes from any "Mains" supply.
 func linuxBattery(root string) *protocol.Battery {
 	ents, err := os.ReadDir(root)
 	if err != nil {

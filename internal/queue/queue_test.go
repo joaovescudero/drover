@@ -35,8 +35,6 @@ func mustReconcile(t *testing.T, q *Queue, items []*Item, f Facts) []*Item {
 	return items
 }
 
-// chain is A1 → A2 → A3 plus B independent, like a phase split into a
-// sequence and a free item.
 func chain() []model.Child {
 	return []model.Child{child("1"), child("2", "1"), child("3", "2"), child("9")}
 }
@@ -69,8 +67,6 @@ func TestApproveRequiresItemsAndNoCycle(t *testing.T) {
 	}
 }
 
-// The gate is the merge: an item starts only after its blocker is done, never
-// while the blocker's run is still running (parked on CI or review).
 func TestSequenceAdvancesOnlyWhenBlockerDone(t *testing.T) {
 	q := &Queue{ID: "q", ParentKey: "100", State: Proposed}
 	items := mustReconcile(t, q, nil, Facts{Fresh: true, Children: chain()})
@@ -112,7 +108,6 @@ func TestFailureStallsAndSkipFreesDependents(t *testing.T) {
 	if q.State != Stalled {
 		t.Fatalf("queue = %s, want stalled", q.State)
 	}
-	// Closing the failed run does not free its dependents (the run stays failed).
 	items = mustReconcile(t, q, items, Facts{Runs: map[string]Run{"1": {ID: "r1", Status: "failed"}}})
 	if items[1].State != ItemWaiting {
 		t.Fatalf("dependent freed without skip: %s", states(items))
@@ -158,13 +153,10 @@ func TestTrackerChangesOnlyAffectItemsNotStarted(t *testing.T) {
 	q := &Queue{ID: "q", State: Active}
 	runs := map[string]Run{"1": {ID: "r1", Status: "running"}}
 	items := mustReconcile(t, q, nil, Facts{Fresh: true, Children: []model.Child{child("1"), child("2"), child("3")}, Runs: runs})
-	// 1 is running; a new blocker on 1 and the unlinking of 1 and 2 must not
-	// move it, while 2 (not started) leaves the queue and 3 gains a blocker.
 	items = mustReconcile(t, q, items, Facts{Fresh: true, Children: []model.Child{child("3", "1")}, Runs: runs})
 	if got := states(items); got != "1=running 3=waiting 2=removed" {
 		t.Fatalf("states = %s", got)
 	}
-	// 2 is linked again: back to the queue.
 	items = mustReconcile(t, q, items, Facts{Fresh: true, Children: []model.Child{child("1"), child("2"), child("3", "1")}, Runs: runs})
 	if got := states(items); got != "1=running 2=ready 3=waiting" {
 		t.Fatalf("states = %s", got)
@@ -183,7 +175,6 @@ func TestClosedInTrackerCountsAsDoneAndFinishesQueue(t *testing.T) {
 	if q.State != Done {
 		t.Fatalf("queue = %s, want done (%s)", q.State, states(items))
 	}
-	// A terminal queue never changes again.
 	_, ch, err := Reconcile(q, items, Facts{Fresh: true})
 	if err != nil || len(ch) != 0 {
 		t.Fatalf("terminal queue changed: %v %v", ch, err)

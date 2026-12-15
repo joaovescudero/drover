@@ -14,8 +14,6 @@ import (
 	"github.com/joaovescudero/drover/internal/config"
 )
 
-// envf is a failure of the host environment (a health check that stayed
-// broken): the run fails without routing to fix steps.
 func envf(format string, a ...any) error {
 	return &stepFailure{msg: fmt.Sprintf(format, a...), env: true}
 }
@@ -25,30 +23,17 @@ func isEnvFailure(err error) bool {
 	return errors.As(err, &sf) && sf.env
 }
 
-// healthLocks serialise repairs with the steps that need a check, per check
-// name, across all runs of this worker process: steps hold the read side,
-// a repair takes the write side so it never restarts something in use.
-// Projects that use the same name share the lock.
-//
-// Lock order: within one guard, locks are always taken in ascending name
-// order, across the whole process. A repair takes the write lock while the
-// run still holds read locks on checks with lower names, so it only ever
-// waits on a name above everything it holds; with one total order no wait
-// cycle (deadlock) can form, whatever order project.yaml lists the checks in.
-var healthLocks sync.Map // name -> *sync.RWMutex
+var healthLocks sync.Map
 
 func healthLock(name string) *sync.RWMutex {
 	m, _ := healthLocks.LoadOrStore(name, &sync.RWMutex{})
 	return m.(*sync.RWMutex)
 }
 
-// healthRecheck is the pause between attempts while a check keeps failing.
 var healthRecheck = 30 * time.Second
 
 const healthMaxRepairs = 3
 
-// healthGuard makes sure every health check that lists step is passing and
-// holds it (read lock) until release is called after the step.
 func (e *Engine) healthGuard(ctx context.Context, step config.Step) (func(), error) {
 	var held []*sync.RWMutex
 	release := func() {
@@ -65,7 +50,6 @@ func (e *Engine) healthGuard(ctx context.Context, step config.Step) (func(), err
 			checks = append(checks, h)
 		}
 	}
-	// Ascending name order (see healthLocks); a copy, the config stays as is.
 	slices.SortFunc(checks, func(x, y config.HealthCheck) int { return strings.Compare(x.Name, y.Name) })
 	for _, h := range checks {
 		m := healthLock(h.Name)
@@ -78,17 +62,10 @@ func (e *Engine) healthGuard(ctx context.Context, step config.Step) (func(), err
 	return release, nil
 }
 
-// healthLockPoll is how often a run retries a busy health lock.
 var healthLockPoll = 50 * time.Millisecond
 
 var errHealthLockTimeout = errors.New("timed out waiting for health lock")
 
-// acquireHealthLock calls try until it succeeds, ctx is done (ErrCancelled)
-// or the deadline passes (errHealthLockTimeout). It polls TryLock/TryRLock
-// instead of blocking so a wait can be cancelled and bounded, and so a run
-// waiting to repair never registers as a pending writer: other runs can still
-// take the read side meanwhile. The cost is that a steady stream of readers
-// may starve a repair; that wait is bounded by the check's wait.
 func acquireHealthLock(ctx context.Context, deadline time.Time, try func() bool) error {
 	for !try() {
 		if ctx.Err() != nil {
@@ -109,9 +86,6 @@ func acquireHealthLock(ctx context.Context, deadline time.Time, try func() bool)
 	return nil
 }
 
-// ensureHealthy returns nil with m read-locked once h passes, repairing it
-// (write-locked) when it fails, until h.Wait runs out. Waiting for either
-// side of m counts against h.Wait and stops when ctx is cancelled.
 func (e *Engine) ensureHealthy(ctx context.Context, stepID string, h config.HealthCheck, m *sync.RWMutex) error {
 	wait := h.Wait.D()
 	if wait == 0 {
@@ -152,7 +126,6 @@ func (e *Engine) ensureHealthy(ctx context.Context, stepID string, h config.Heal
 			if err := acquireHealthLock(ctx, deadline, m.TryLock); err != nil {
 				return lockErr(err)
 			}
-			// Another run may have repaired it while we waited for the lock.
 			if _, cerr := e.healthCmd(ctx, h, h.Check); cerr != nil && ctx.Err() == nil {
 				repairs++
 				e.Reporter.Event(stepID, "info", fmt.Sprintf("health %s: repairing (attempt %d)", h.Name, repairs))
@@ -165,8 +138,6 @@ func (e *Engine) ensureHealthy(ctx context.Context, stepID string, h config.Heal
 			if ctx.Err() != nil {
 				return ErrCancelled
 			}
-			// Recheck right after a repair: repairs are capped and the read
-			// lock wait above is bounded by the deadline, so this ends.
 			continue
 		}
 		if time.Now().After(deadline) {

@@ -14,25 +14,18 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// DefaultWorkerBinariesDir is where the Docker image puts the worker
-// binaries (drover-<os>-<arch>) that workers update themselves from.
 const DefaultWorkerBinariesDir = "/usr/local/share/drover/workers"
 
 var binaryNameRe = regexp.MustCompile(`^drover-([a-z0-9]+)-([a-z0-9]+)$`)
 
-// workerBinary is one OS/arch build served to workers.
 type workerBinary struct {
 	path string
 	sha  string
 	size int64
 }
 
-// binaryIndex maps "os/arch" to the binary for it, hashed once at boot (the
-// image's files do not change while the server runs).
 type binaryIndex map[string]workerBinary
 
-// loadBinaries indexes dir. A missing or empty dir yields nil: worker
-// auto-update is off.
 func loadBinaries(dir string, log *slog.Logger) binaryIndex {
 	if dir == "" {
 		log.Info("worker auto-update off (worker_binaries_dir is empty)")
@@ -87,8 +80,6 @@ func (b binaryIndex) get(goos, arch string) (workerBinary, bool) {
 	return wb, ok
 }
 
-// hWorkerBinary streams the binary for {os}/{arch}. Only indexed pairs are
-// served (the path never comes from the request).
 func (s *Server) hWorkerBinary(w http.ResponseWriter, r *http.Request) {
 	wb, ok := s.bins.get(r.PathValue("os"), r.PathValue("arch"))
 	if !ok {
@@ -107,8 +98,6 @@ func (s *Server) hWorkerBinary(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, f)
 }
 
-// autoUpdateOn is a worker's effective auto_update: the server setting, else
-// worker.yaml (as reported; default on).
 func autoUpdateOn(ws protocol.WorkerSettings, base *protocol.WorkerConfig) bool {
 	if ws.AutoUpdate != nil {
 		return *ws.AutoUpdate
@@ -116,23 +105,19 @@ func autoUpdateOn(ws protocol.WorkerSettings, base *protocol.WorkerConfig) bool 
 	return base == nil || base.AutoUpdate
 }
 
-// updateFor decides the heartbeat's Update: the server's binary for the
-// worker's OS/arch when its hash differs and auto-update is on, or an
-// operator "update now" is pending (consumed here) or still in progress.
 func (s *Server) updateFor(id string, hb protocol.HeartbeatRequest, ws protocol.WorkerSettings) *protocol.WorkerUpdate {
 	if hb.BinarySHA256 == "" {
-		return nil // older worker: cannot update itself
+		return nil
 	}
 	wb, ok := s.bins.get(hb.OS, hb.Arch)
 	if !ok {
 		return nil
 	}
 	if hb.BinarySHA256 == wb.sha {
-		s.store.TakeForceUpdate(id) // nothing to force
+		s.store.TakeForceUpdate(id)
 		return nil
 	}
 	force, _ := s.store.TakeForceUpdate(id)
-	// keep a taken force alive while the worker is still installing it
 	if u := hb.Update; u != nil && u.Force && u.Target == wb.sha {
 		force = true
 	}
@@ -142,7 +127,6 @@ func (s *Server) updateFor(id string, hb protocol.HeartbeatRequest, ws protocol.
 	return &protocol.WorkerUpdate{Version: s.version(), SHA256: wb.sha, Force: force}
 }
 
-// decorateUpdate fills the dashboard's update verdict for a worker.
 func (s *Server) decorateUpdate(w *protocol.Worker) {
 	w.AutoUpdate = autoUpdateOn(w.Settings, w.Base)
 	w.ServerVersion = s.version()
@@ -150,7 +134,7 @@ func (s *Server) decorateUpdate(w *protocol.Worker) {
 		return
 	}
 	if w.BinarySHA256 == "" || w.OS == "" {
-		w.UpdateState = protocol.WorkerOutdated // older worker
+		w.UpdateState = protocol.WorkerOutdated
 		return
 	}
 	wb, ok := s.bins.get(w.OS, w.Arch)
@@ -172,7 +156,7 @@ func (s *Server) decorateUpdate(w *protocol.Worker) {
 			w.UpdateState = protocol.WorkerPending
 			return
 		case protocol.UpdateFailed:
-			if !w.UpdateForce { // a new "update now" retries at once
+			if !w.UpdateForce {
 				w.UpdateState, w.UpdateError = protocol.WorkerFailed, u.Error
 				return
 			}
@@ -188,9 +172,6 @@ func (s *Server) decorateUpdate(w *protocol.Worker) {
 	}
 }
 
-// hForceUpdate is the operator's "update now": the worker installs the
-// server's binary on its next heartbeat without waiting for idle (runs
-// executing are interrupted and resume afterwards), even with auto_update off.
 func (s *Server) hForceUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := s.cfg.Workers[id]; !ok {

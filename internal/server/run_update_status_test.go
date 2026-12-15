@@ -14,8 +14,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// TestRunUpdateRejectsInvalidStatus: a worker may only move its leased run to
-// running or a terminal status; anything else is a 400 and leaves the run as is.
 func TestRunUpdateRejectsInvalidStatus(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "projects", "acme")

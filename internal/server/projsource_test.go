@@ -28,8 +28,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// ------------------------------------------------------------------ helpers
-
 type syncBuf struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -51,7 +49,6 @@ func projYAMLFor(id string) string { return strings.Replace(projYAML, "id: alpha
 
 const wfYAML = "steps:\n  - {id: gate, type: approval}\n"
 
-// srcEnv is a server with a projects_source.
 type srcEnv struct {
 	s     *Server
 	root  string
@@ -97,7 +94,6 @@ func (e *srcEnv) info(t *testing.T) map[string]protocol.ProjectInfo {
 	return out
 }
 
-// gitRepo is a bare repo plus a work tree that pushes to it.
 type gitRepo struct {
 	t          *testing.T
 	bare, work string
@@ -132,7 +128,6 @@ func (r *gitRepo) git(dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// commit writes files (path -> content; "" deletes) and pushes to main.
 func (r *gitRepo) commit(files map[string]string) {
 	r.t.Helper()
 	for p, c := range files {
@@ -151,8 +146,6 @@ func (r *gitRepo) commit(files map[string]string) {
 func gitCfg(url string) *ProjectsSourceConfig {
 	return &ProjectsSourceConfig{Type: "git", URL: url, Path: "projects", Interval: config.Duration(time.Minute)}
 }
-
-// ------------------------------------------------------------------ config
 
 func TestProjectsSourceLoadConfig(t *testing.T) {
 	dir := t.TempDir()
@@ -187,7 +180,6 @@ func TestProjectsSourceLoadConfig(t *testing.T) {
 			t.Errorf("error leaks the password: %v", err)
 		}
 	}
-	// defaults + paths relative to the file
 	p := filepath.Join(dir, "server.yaml")
 	os.WriteFile(p, []byte(base+"  type: git\n  url: git@github.com:o/r.git\n  auth: {ssh_key: key, known_hosts: kh}\n"), 0o600)
 	c, err := LoadConfig(p)
@@ -209,8 +201,6 @@ func TestProjectsSourceLoadConfig(t *testing.T) {
 	}
 }
 
-// TestProjectsSourceStartupErrors: a ref that does not resolve and an ssh key
-// open to others fail New with a message that carries no value.
 func TestProjectsSourceStartupErrors(t *testing.T) {
 	_, err := newSrcEnv(t, &ProjectsSourceConfig{Type: "archive", URL: "https://example.invalid/a.tgz",
 		Auth: &ProjectsSourceAuth{Token: "osenv:NOPE_NOT_SET_TOKEN"}}, nil)
@@ -237,8 +227,6 @@ func TestProjectsSourceStartupErrors(t *testing.T) {
 	}
 }
 
-// ------------------------------------------------------------------ git
-
 func TestProjectsSourceGit(t *testing.T) {
 	r := newGitRepo(t)
 	r.commit(map[string]string{
@@ -261,7 +249,6 @@ func TestProjectsSourceGit(t *testing.T) {
 	if ps["beta"].Source != "git" || ps["gama"].Source != "git" || ps["beta"].Version == "" {
 		t.Fatalf("source projects: %+v", ps)
 	}
-	// conflict: the local alpha wins, the conflict is visible
 	if ps["alpha"].Source != "local" || !strings.Contains(ps["alpha"].Conflict, "using the local one") {
 		t.Fatalf("alpha: source=%s conflict=%q", ps["alpha"].Source, ps["alpha"].Conflict)
 	}
@@ -272,7 +259,6 @@ func TestProjectsSourceGit(t *testing.T) {
 	}
 	v0 := ps["beta"].Version
 
-	// a push becomes a new bundle on the next sync; a broken project keeps its last good version alone
 	r.commit(map[string]string{
 		"projects/beta/workflow.yaml": "steps:\n  - {id: gate2, type: approval}\n",
 		"projects/gama/project.yaml":  "id: gama\nnot: [valid",
@@ -295,7 +281,6 @@ func TestProjectsSourceGit(t *testing.T) {
 		t.Fatalf("status after change: %+v", st2)
 	}
 
-	// path missing in the new commit: error, previous version kept
 	head := e.s.sourceStatus().Version
 	r.commit(map[string]string{"projects": ""})
 	if err := e.s.syncSource(t.Context(), false); err == nil || !strings.Contains(err.Error(), `path "projects" not found`) {
@@ -308,7 +293,6 @@ func TestProjectsSourceGit(t *testing.T) {
 		t.Fatal("beta lost after a bad sync")
 	}
 
-	// back to good; then a corrupted checkout is cloned again
 	r.commit(map[string]string{"projects/beta/project.yaml": projYAMLFor("beta"), "projects/beta/workflow.yaml": wfYAML})
 	if err := e.s.syncSource(t.Context(), false); err != nil {
 		t.Fatal(err)
@@ -331,7 +315,6 @@ func TestProjectsSourceGitBadRef(t *testing.T) {
 	r.commit(map[string]string{"projects/beta/project.yaml": projYAMLFor("beta"), "projects/beta/workflow.yaml": wfYAML})
 	c := gitCfg(r.url())
 	c.Ref = "nope"
-	// the first sync fails: the server still starts, with the local projects only
 	e, err := newSrcEnv(t, c, map[string]string{"alpha/project.yaml": projYAMLFor("alpha"), "alpha/workflow.yaml": wfYAML})
 	if err != nil {
 		t.Fatal(err)
@@ -346,8 +329,6 @@ func TestProjectsSourceGitBadRef(t *testing.T) {
 	}
 }
 
-// TestProjectsSourceRestart: a restart reuses the checkout on disk (no sync
-// in New) and a changed ref clones again.
 func TestProjectsSourceRestart(t *testing.T) {
 	r := newGitRepo(t)
 	r.commit(map[string]string{"projects/beta/project.yaml": projYAMLFor("beta"), "projects/beta/workflow.yaml": wfYAML})
@@ -382,8 +363,6 @@ func TestProjectsSourceRestart(t *testing.T) {
 	}
 }
 
-// TestProjectsSourceGitNoTokenLeak: the token only travels in the askpass
-// env, never in argv, the git config, state files, logs, errors or the API.
 func TestProjectsSourceGitNoTokenLeak(t *testing.T) {
 	const tok = "ghp_SuperSecretToken1234567890"
 	t.Setenv("T_SRC_TOKEN", tok)
@@ -408,17 +387,14 @@ func TestProjectsSourceGitNoTokenLeak(t *testing.T) {
 			t.Errorf("git env missing %q", want)
 		}
 	}
-	// the network URL failed: the error and the status carry no token
 	st := e.s.sourceStatus()
 	if st.LastError == "" {
 		t.Fatal("expected a failed first sync")
 	}
-	// a real clone (file:// ignores credentials, but the same env is used)
 	g.url = r.url()
 	if err := e.s.syncSource(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	// a git error that echoes the token is masked
 	masked := e.s.src.mask("fatal: could not read Password for 'https://x-access-token:" + tok + "@github.com'")
 	if strings.Contains(masked, tok) {
 		t.Fatalf("mask: %s", masked)
@@ -449,8 +425,6 @@ func TestProjectsSourceGitNoTokenLeak(t *testing.T) {
 		}
 	}
 }
-
-// ------------------------------------------------------------------ archive
 
 type tarEntry struct {
 	name, body string
@@ -501,7 +475,6 @@ func makeZip(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
-// archiveHost serves one archive body with an ETag and counts requests.
 type archiveHost struct {
 	mu       sync.Mutex
 	body     []byte
@@ -582,11 +555,9 @@ func TestProjectsSourceArchive(t *testing.T) {
 	if st.Version != "v1" || strings.Contains(st.URL, "QUERYSECRET") || st.Ref != "" {
 		t.Fatalf("status: %+v", st)
 	}
-	// 304: nothing changes
 	if err := e.s.syncSource(t.Context(), false); err != nil || host.notMod != 1 {
 		t.Fatalf("304: err=%v notMod=%d", err, host.notMod)
 	}
-	// a new version
 	host.set(githubTarball(t, "steps:\n  - {id: gate2, type: approval}\n"), `"v2"`)
 	if err := e.s.syncSource(t.Context(), false); err != nil {
 		t.Fatal(err)
@@ -594,7 +565,6 @@ func TestProjectsSourceArchive(t *testing.T) {
 	if b, _ := e.s.bundle("beta"); b.Workflows[b.Project.Workflow].Steps[0].ID != "gate2" {
 		t.Fatal("new archive not applied")
 	}
-	// a corrupted file keeps the previous version
 	host.set([]byte("\x1f\x8bnot really gzip"), `"v3"`)
 	if err := e.s.syncSource(t.Context(), false); err == nil || !strings.Contains(err.Error(), "invalid archive") {
 		t.Fatalf("corrupted: %v", err)
@@ -605,7 +575,6 @@ func TestProjectsSourceArchive(t *testing.T) {
 	if b, _ := e.s.bundle("beta"); b.Workflows[b.Project.Workflow].Steps[0].ID != "gate2" {
 		t.Fatal("corrupted archive replaced the last good version")
 	}
-	// 401: auth refused, no token
 	host.mu.Lock()
 	host.status = 401
 	host.mu.Unlock()
@@ -620,7 +589,6 @@ func TestProjectsSourceArchive(t *testing.T) {
 	if len(state) == 0 || bytes.Contains(state, []byte(tok)) || bytes.Contains(state, []byte("QUERYSECRET")) {
 		t.Fatalf("state file: %s", state)
 	}
-	// no temp dirs left behind
 	ents, _ := os.ReadDir(filepath.Join(e.root, "data", "projects-source", "archive"))
 	for _, d := range ents {
 		if d.Name() != "current" && d.Name() != "state.json" {
@@ -647,15 +615,12 @@ func TestProjectsSourceArchiveZipNoAuth(t *testing.T) {
 	if v := e.s.sourceStatus().Version; len(v) != 12 {
 		t.Fatalf("version without ETag should be a short sha256: %q", v)
 	}
-	// same bytes again (no ETag): no change
 	gen := e.s.projGen.Load()
 	if err := e.s.syncSource(t.Context(), false); err != nil || e.s.projGen.Load() != gen {
 		t.Fatalf("same archive: err=%v changed=%v", err, e.s.projGen.Load() != gen)
 	}
 }
 
-// TestProjectsSourceArchiveRedirect: a custom auth header is not sent to
-// another host on a redirect (GitHub's tarball goes to codeload).
 func TestProjectsSourceArchiveRedirect(t *testing.T) {
 	t.Setenv("T_ARCH_TOKEN", "redirect-token-123456")
 	dl := &archiveHost{}
@@ -705,7 +670,6 @@ func TestExtractArchiveSafety(t *testing.T) {
 	if err := try(makeZip(t, map[string]string{"a/../../evil": "x"})); err == nil {
 		t.Error("zip slip accepted")
 	}
-	// symlinks / hard links / devices are skipped
 	dst := t.TempDir()
 	data := makeTarGz(t, []tarEntry{{name: "p/link", typ: tar.TypeSymlink, link: "/etc/passwd"}, {name: "p/hard", typ: tar.TypeLink, link: "p/f"},
 		{name: "p/dev", typ: tar.TypeChar}, {name: "p/f", body: "ok"}})
@@ -723,7 +687,6 @@ func TestExtractArchiveSafety(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dst, "p", "f")); string(b) != "ok" {
 		t.Error("regular file missing")
 	}
-	// limits
 	oldE, oldX := archiveMaxEntries, archiveMaxExtract
 	defer func() { archiveMaxEntries, archiveMaxExtract = oldE, oldX }()
 	archiveMaxEntries = 3
@@ -757,8 +720,6 @@ func TestProjectsSourceDownloadLimit(t *testing.T) {
 	}
 }
 
-// ------------------------------------------------------------------ API
-
 func TestProjectsSourceAPI(t *testing.T) {
 	r := newGitRepo(t)
 	r.commit(map[string]string{"projects/beta/project.yaml": projYAMLFor("beta"), "projects/beta/workflow.yaml": wfYAML})
@@ -781,7 +742,6 @@ func TestProjectsSourceAPI(t *testing.T) {
 	if err != nil || !st.Configured || st.URL != r.url() || st.Version == "" {
 		t.Fatalf("source: %+v %v", st, err)
 	}
-	// refresh applies a push at once and notifies the open streams
 	r.commit(map[string]string{"projects/beta/workflow.yaml": "steps:\n  - {id: now, type: approval}\n"})
 	sig, unsub := e.s.hub.Subscribe()
 	defer unsub()
@@ -797,7 +757,6 @@ func TestProjectsSourceAPI(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("no notify after refresh")
 	}
-	// a failing sync answers 200 with last_error
 	r.commit(map[string]string{"projects": ""})
 	st3, err := e.admin.RefreshProjects(t.Context())
 	if err != nil || st3.LastError == "" || st3.Version != st2.Version {
@@ -805,8 +764,6 @@ func TestProjectsSourceAPI(t *testing.T) {
 	}
 }
 
-// TestProjectsSourceAbsent: without projects_source the routes still answer
-// (configured=false) and projects are local.
 func TestProjectsSourceAbsent(t *testing.T) {
 	e := newProjEnv(t)
 	st, err := e.admin.ProjectsSource(e.ctx)
@@ -821,8 +778,6 @@ func TestProjectsSourceAbsent(t *testing.T) {
 	}
 }
 
-// TestProjectsSourceErrorReport: a persisting sync error is reported once
-// per distinct message, only after config_grace.
 func TestProjectsSourceErrorReport(t *testing.T) {
 	m := &sourceManager{reported: map[string]bool{}, st: protocol.ProjectsSourceStatus{Type: "git", URL: "u"}}
 	if rep := m.record(fmt.Errorf("boom"), false, "", time.Hour); rep != nil {
@@ -847,8 +802,6 @@ func TestProjectsSourceErrorReport(t *testing.T) {
 	}
 }
 
-// TestProjectsSourceGitSSHEnv: an ssh source pins the key and known_hosts
-// (no new host key is ever accepted) and never sets the askpass helper.
 func TestProjectsSourceGitSSHEnv(t *testing.T) {
 	c := &ProjectsSourceConfig{Type: "git", URL: "git@github.com:o/r.git", Auth: &ProjectsSourceAuth{SSHKey: "/k/key", KnownHosts: "/k/kh"}}
 	if err := c.validate(); err != nil {
@@ -865,8 +818,6 @@ func TestProjectsSourceGitSSHEnv(t *testing.T) {
 	}
 }
 
-// TestProjectsStreamEvent: a refresh sends a bare "projects" message to the
-// open dashboard streams.
 func TestProjectsStreamEvent(t *testing.T) {
 	e := newProjEnv(t)
 	req, _ := http.NewRequestWithContext(t.Context(), "GET", e.ts.URL+"/api/stream", nil)
@@ -916,8 +867,6 @@ func TestProjectsStreamEvent(t *testing.T) {
 	}
 }
 
-// A symlink committed to the configs repo never pulls a server file into the
-// bundle.
 func TestProjectsSourceGitSymlink(t *testing.T) {
 	const secret = "TOP-SECRET-SERVER-FILE-CONTENT"
 	outside := filepath.Join(t.TempDir(), "admin.token")
@@ -946,18 +895,17 @@ func TestProjectsSourceGitSymlink(t *testing.T) {
 		t.Skip("no symlinks:", err)
 	}
 	r.commit(nil)
-	if err := e.s.syncSource(t.Context(), false); err != nil { // fetch + reset
+	if err := e.s.syncSource(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	check()
 	os.RemoveAll(filepath.Join(e.root, "data", "projects-source", "git"))
-	if err := e.s.syncSource(t.Context(), false); err != nil { // clone
+	if err := e.s.syncSource(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	check()
 }
 
-// A checkout that resolves HEAD but cannot fetch is cloned again.
 func TestProjectsSourceGitRecloneAfterFetchFailures(t *testing.T) {
 	r := newGitRepo(t)
 	r.commit(map[string]string{"projects/beta/project.yaml": projYAMLFor("beta"), "projects/beta/workflow.yaml": wfYAML})
@@ -983,7 +931,6 @@ func TestProjectsSourceGitRecloneAfterFetchFailures(t *testing.T) {
 	}
 }
 
-// blockingSource holds its first fetch until released.
 type blockingSource struct {
 	projSource
 	calls            atomic.Int32
@@ -999,7 +946,6 @@ func (b *blockingSource) fetch(context.Context, string) (func(context.Context) (
 	return nil, nil
 }
 
-// A refresh that arrives during a sync runs one more after it.
 func TestProjectsSourceRefreshDuringSync(t *testing.T) {
 	r := newGitRepo(t)
 	r.commit(map[string]string{"projects/beta/project.yaml": projYAMLFor("beta"), "projects/beta/workflow.yaml": wfYAML})
@@ -1013,7 +959,7 @@ func TestProjectsSourceRefreshDuringSync(t *testing.T) {
 	go func() { tick <- e.s.syncSource(context.Background(), false) }()
 	<-b.started
 	go func() { refresh <- e.s.syncSource(context.Background(), true) }()
-	time.Sleep(100 * time.Millisecond) // let the refresh queue behind the ticker
+	time.Sleep(100 * time.Millisecond)
 	close(b.release)
 	if err := <-tick; err == nil {
 		t.Fatal("ticker sync should fail")
@@ -1023,8 +969,6 @@ func TestProjectsSourceRefreshDuringSync(t *testing.T) {
 	}
 }
 
-// A hanging source delays New by sourceBootTimeout only, and temp files of a
-// killed sync are removed at boot.
 func TestProjectsSourceBoot(t *testing.T) {
 	old := sourceBootTimeout
 	sourceBootTimeout = 200 * time.Millisecond

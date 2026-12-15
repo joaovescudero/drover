@@ -29,7 +29,6 @@ func TestProjectSettingsCRUD(t *testing.T) {
 	if all, _ := s.AllProjectSettings(); len(all) != 1 || all["alpha"].Version != saved.Version {
 		t.Fatalf("all %+v", all)
 	}
-	// nothing set (empty sub-blocks too) deletes the row
 	if _, err := s.SetProjectSettings("alpha", protocol.ProjectSettings{AI: &config.AISettings{}}); err != nil {
 		t.Fatal(err)
 	}

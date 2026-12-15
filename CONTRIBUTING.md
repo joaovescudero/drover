@@ -18,6 +18,7 @@ setup.
 ```bash
 go build ./...
 go vet ./...
+go run ./tools/comments check
 go test ./...
 go run ./cmd/drover validate examples/projects
 ```
@@ -29,7 +30,13 @@ To run a local control plane and worker against your own projects, see
 
 - Keep each PR focused on one change, and explain why it is needed.
 - Add or update tests for behavior changes.
-- Run `gofmt`, `go vet` and `go test ./...` before pushing; CI runs the same.
+- Run `gofmt`, `go vet`, `go run ./tools/comments check` and `go test ./...` before
+  pushing; CI runs the same.
+- Don't add code comments. Say it in code (names, types, tests); record important,
+  non-obvious decisions as an ADR in [docs/adr/](docs/adr/). A ratchet in CI keeps
+  the remaining legacy comments from growing; see
+  [ADR 0001](docs/adr/0001-no-code-comments.md). After deleting comments, run
+  `go run ./tools/comments baseline` to lock in the lower count.
 - Update the README or `docs/` when you change config keys, CLI commands or workflow
   behavior.
 - Never commit secrets, tokens or real project configs. Use the fictional

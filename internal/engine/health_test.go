@@ -43,8 +43,6 @@ func TestHealthRepairsBeforeStep(t *testing.T) {
 	}
 }
 
-// A check that stays broken fails the run as environment, never routing to
-// the fix step (an agent cannot fix the host).
 func TestHealthStaysBrokenFailsWithoutFixStep(t *testing.T) {
 	old := healthRecheck
 	healthRecheck = 10 * time.Millisecond
@@ -70,7 +68,6 @@ func TestHealthStaysBrokenFailsWithoutFixStep(t *testing.T) {
 	_ = rep
 }
 
-// A repair waits until no other run is inside a step that needs the check.
 func TestHealthRepairWaitsForStepsInUse(t *testing.T) {
 	e, _, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	flag := filepath.Join(t.TempDir(), "ok")
@@ -78,7 +75,7 @@ func TestHealthRepairWaitsForStepsInUse(t *testing.T) {
 	e.Project.Health = []config.HealthCheck{{Name: name, Check: "test -f " + flag, Repair: "touch " + flag, Steps: []string{"verify"}}}
 
 	m := healthLock(name)
-	m.RLock() // another run is inside `verify`
+	m.RLock()
 	var done atomic.Bool
 	go func() {
 		e.Execute(context.Background())
@@ -97,8 +94,6 @@ func TestHealthRepairWaitsForStepsInUse(t *testing.T) {
 	}
 }
 
-// runHealthBlocked starts a run whose check fails while another run is inside
-// a step that holds the check, so it has to wait for the repair lock.
 func runHealthBlocked(t *testing.T, ctx context.Context, wait time.Duration) (e *Engine, flag string, name string, done chan error) {
 	t.Helper()
 	e, _, _ = setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
@@ -109,7 +104,7 @@ func runHealthBlocked(t *testing.T, ctx context.Context, wait time.Duration) (e 
 		Steps: []string{"verify"}, Wait: config.Duration(wait),
 	}}
 	m := healthLock(name)
-	m.RLock() // another run is inside `verify`
+	m.RLock()
 	t.Cleanup(m.RUnlock)
 	done = make(chan error, 1)
 	go func() {
@@ -124,7 +119,6 @@ func runHealthBlocked(t *testing.T, ctx context.Context, wait time.Duration) (e 
 	return e, flag, name, done
 }
 
-// Cancelling a run stops its wait for the repair lock right away.
 func TestHealthRepairWaitRespectsCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -144,7 +138,6 @@ func TestHealthRepairWaitRespectsCancel(t *testing.T) {
 	}
 }
 
-// The check's wait bounds the time spent waiting for the repair lock.
 func TestHealthRepairWaitHonoursWait(t *testing.T) {
 	start := time.Now()
 	e, flag, _, done := runHealthBlocked(t, context.Background(), 200*time.Millisecond)
@@ -170,12 +163,11 @@ func TestHealthRepairWaitHonoursWait(t *testing.T) {
 	}
 }
 
-// A run waiting to repair does not stop other runs from taking the check.
 func TestHealthWaitingRepairDoesNotBlockReaders(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	_, _, name, done := runHealthBlocked(t, ctx, time.Hour)
 	defer func() { cancel(); <-done }()
-	time.Sleep(200 * time.Millisecond) // run is now waiting to repair
+	time.Sleep(200 * time.Millisecond)
 	other, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	other.Project.Health = []config.HealthCheck{{Name: name, Check: "true", Steps: []string{"verify"}}}
 	res := make(chan error, 1)
@@ -196,12 +188,10 @@ func TestHealthWaitingRepairDoesNotBlockReaders(t *testing.T) {
 	}
 }
 
-// Waiting for a repair in progress (another run holds the check) is
-// cancellable and bounded by the check's wait.
 func TestHealthReadWaitRespectsCancelAndWait(t *testing.T) {
 	name := "net-" + t.Name()
 	m := healthLock(name)
-	m.Lock() // another run is repairing
+	m.Lock()
 	defer m.Unlock()
 	run := func(ctx context.Context, wait time.Duration) chan error {
 		e, _, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
@@ -250,7 +240,6 @@ health: [{name: x, check: "true"}]
 	}
 }
 
-// A check scoped to another OS or worker is skipped: the step runs without it.
 func TestHealthSkippedOutsideOSAndHosts(t *testing.T) {
 	for name, h := range map[string]config.HealthCheck{
 		"os":    {OS: []string{"plan9"}},
@@ -287,16 +276,12 @@ func TestHealthCheckAppliesTo(t *testing.T) {
 	}
 }
 
-// Two projects that list the same check names in opposite order must not
-// deadlock: locks are taken in name order whatever project.yaml says.
 func TestHealthSharedNamesInOppositeOrderDoNotDeadlock(t *testing.T) {
 	old := healthRecheck
 	healthRecheck = 10 * time.Millisecond
 	defer func() { healthRecheck = old }()
 	dir := t.TempDir()
 	a, b := "a-"+t.Name(), "b-"+t.Name()
-	// rendezvous holds the first check's read lock until the other run holds
-	// its own first one (or about 1s passes), then passes.
 	rendezvous := func(me, other string) string {
 		return "touch " + filepath.Join(dir, me) + "; for i in $(seq 100); do test -f " +
 			filepath.Join(dir, other) + " && break; sleep 0.01; done; true"

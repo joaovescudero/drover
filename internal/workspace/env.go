@@ -1,5 +1,3 @@
-// Package workspace manages per-project isolated directories, process
-// environments and git checkouts on a worker host.
 package workspace
 
 import (
@@ -13,17 +11,8 @@ import (
 	"github.com/joaovescudero/drover/internal/secrets"
 )
 
-// Layout is the on-disk layout of one project on one worker host:
-//
-//	<data>/projects/<id>/workspaces/<run>/   git checkouts (one per run)
-//	<data>/projects/<id>/claude/             CLAUDE_CONFIG_DIR (provider login)
-//	<data>/projects/<id>/gitconfig           GIT_CONFIG_GLOBAL
-//	<data>/projects/<id>/home/               $HOME when isolation.home=project
-//	<data>/projects/<id>/tmp/                TMPDIR
-//	<data>/projects/<id>/attachments/<run>/  images referenced by prompts
-//	<data>/secrets/<id>.env                  secrets (0600), never leaves the host
 type Layout struct {
-	Root string // <data>/projects/<id>
+	Root string
 }
 
 func NewLayout(dataDir, project string) Layout {
@@ -36,14 +25,11 @@ func (l Layout) GitConfig() string  { return filepath.Join(l.Root, "gitconfig") 
 func (l Layout) Home() string       { return filepath.Join(l.Root, "home") }
 func (l Layout) Tmp() string        { return filepath.Join(l.Root, "tmp") }
 
-// Attachments is where a run's pasted images are downloaded: outside the
-// git checkouts, so they never show up in `git status` or commits.
 func (l Layout) Attachments(runID string) string { return filepath.Join(l.Root, "attachments", runID) }
 func (l Layout) Run(id string) string {
 	return filepath.Join(l.Workspaces(), id)
 }
 
-// Ensure creates the project directories (0700) and its git config.
 func (l Layout) Ensure(p *config.Project) error {
 	for _, d := range []string{l.Root, l.Workspaces(), l.ClaudeDir(), l.Home(), l.Tmp()} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -62,12 +48,8 @@ func (l Layout) Ensure(p *config.Project) error {
 	return os.WriteFile(l.GitConfig(), []byte(b.String()), 0o600)
 }
 
-// baseEnv are host variables every subprocess needs to function.
 var baseEnv = []string{"PATH", "LANG", "LC_ALL", "TERM", "SHELL", "USER", "LOGNAME", "SSH_AUTH_SOCK"}
 
-// Env builds a process environment from scratch for a project. Nothing from
-// the worker's environment leaks unless listed in baseEnv or isolation.pass_env,
-// and only this project's secrets are reachable.
 type Env struct {
 	vars map[string]string
 }
@@ -93,8 +75,6 @@ func NewEnv(p *config.Project, l Layout, sec *secrets.Resolver) (*Env, error) {
 		e.vars[k] = v
 	}
 	for _, name := range p.SecretEnv {
-		// "NAME?" is optional: exported when the host's secrets file has it,
-		// skipped otherwise (a key only some hosts have, like a gateway token).
 		name, optional := strings.CutSuffix(name, "?")
 		v, ok := sec.Get(name)
 		if !ok {
@@ -108,7 +88,6 @@ func NewEnv(p *config.Project, l Layout, sec *secrets.Resolver) (*Env, error) {
 	return e, nil
 }
 
-// Clone returns a copy that can be extended for one subprocess.
 func (e *Env) Clone() *Env {
 	c := &Env{vars: make(map[string]string, len(e.vars))}
 	for k, v := range e.vars {
@@ -121,7 +100,6 @@ func (e *Env) Set(k, v string) *Env { e.vars[k] = v; return e }
 func (e *Env) Unset(k string) *Env  { delete(e.vars, k); return e }
 func (e *Env) Get(k string) string  { return e.vars[k] }
 
-// List returns KEY=VALUE pairs for exec.Cmd.Env.
 func (e *Env) List() []string {
 	out := make([]string, 0, len(e.vars))
 	for k, v := range e.vars {

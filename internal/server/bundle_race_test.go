@@ -16,7 +16,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// newBundleRaceEnv: two valid projects (acme, beta) served by worker w1.
 func newBundleRaceEnv(t *testing.T) (*Server, *httptest.Server, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -45,16 +44,12 @@ func newBundleRaceEnv(t *testing.T) (*Server, *httptest.Server, string) {
 	return s, ts, wTok
 }
 
-// breakProject makes the project's entry bundle-less, like a reload that
-// found an invalid project.yaml.
 func breakProject(s *Server, id string) {
 	s.mu.Lock()
 	s.projects[id] = projectEntry{err: errors.New("broken")}
 	s.mu.Unlock()
 }
 
-// breakOnCall breaks `id` right after the n-th projectsFor call, i.e. between
-// the handler's projectsFor filter and its own bundle lookup.
 func breakOnCall(s *Server, id string, n int) {
 	calls := 0
 	s.afterProjectsFor = func() {
@@ -82,8 +77,6 @@ func doWorker(t *testing.T, ts *httptest.Server, tok, method, path string, body 
 	return resp.StatusCode, out
 }
 
-// TestLeaseBundleLostMidRequest: a project losing its bundle between the
-// projectsFor filter and the bundle lookup is skipped, not a panic.
 func TestLeaseBundleLostMidRequest(t *testing.T) {
 	lease := protocol.LeaseRequest{Projects: []string{"acme", "beta"}}
 
@@ -121,8 +114,6 @@ func TestLeaseBundleLostMidRequest(t *testing.T) {
 	})
 }
 
-// TestHeartbeatBundleLostMidRequest: both heartbeat loops (served projects and
-// tracker-owned projects) skip a project that lost its bundle.
 func TestHeartbeatBundleLostMidRequest(t *testing.T) {
 	// call 1 = mine, call 2 = ownedProjects (after resp.Projects is filled)
 	for _, n := range []int{1, 2} {
@@ -145,8 +136,6 @@ func TestHeartbeatBundleLostMidRequest(t *testing.T) {
 	}
 }
 
-// TestBundleBundleLess: GET /api/worker/bundle/{p} for a bundle-less project
-// is the same 403 as an unassigned one.
 func TestBundleBundleLess(t *testing.T) {
 	s, ts, tok := newBundleRaceEnv(t)
 	breakProject(s, "beta")

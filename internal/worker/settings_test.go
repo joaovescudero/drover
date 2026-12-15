@@ -18,7 +18,7 @@ func TestSlotSemResize(t *testing.T) {
 		t.Fatal("acquired past the limit")
 	case <-time.After(50 * time.Millisecond):
 	}
-	s.setLimit(2) // raising the limit wakes the waiter
+	s.setLimit(2)
 	select {
 	case err := <-got:
 		if err != nil {
@@ -30,7 +30,7 @@ func TestSlotSemResize(t *testing.T) {
 	if s.busy() != 2 {
 		t.Fatalf("busy = %d", s.busy())
 	}
-	s.setLimit(1) // lowering keeps running agents, blocks new ones
+	s.setLimit(1)
 	s.release()
 	if s.tryAcquire() {
 		t.Fatal("1 busy at limit 1: no free slot")

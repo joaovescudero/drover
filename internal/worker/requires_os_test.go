@@ -17,10 +17,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// TestCheckRunOS: the os: label of the refreshed task is checked before the
-// workflow starts. Another OS calls requeue-os and ends the execution with
-// errRequeuedOS (no terminal update); an invalid label is a task failure;
-// the same OS records the requirement when the run did not have it yet.
 func TestCheckRunOS(t *testing.T) {
 	old := workerOS
 	workerOS = "linux"

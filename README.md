@@ -122,6 +122,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 - [Sub-task queues](docs/queues.md)
 - [Autopilot](docs/autopilot.md): the continuous improvement loop, host health and dependencies
 - [Error reports](docs/error-reports.md): drover's own failures become issues
+- [Architecture decisions](docs/adr/README.md): the non-obvious decisions behind the code
 - [Usage and costs](docs/usage-and-costs.md): quotas, budgets, subscription pings
 - [Project configs from an external source](docs/project-sources.md)
 - [Closing failed runs](docs/closing-runs.md)

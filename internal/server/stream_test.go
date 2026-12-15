@@ -52,7 +52,6 @@ func newStreamEnv(t *testing.T) *streamEnv {
 	return &streamEnv{s: s, ts: ts, admin: admin}
 }
 
-// sseMsg is one parsed SSE block; comments come as their own entries.
 type sseMsg struct {
 	comment         string
 	event, id, data string
@@ -63,7 +62,7 @@ type sseClient struct {
 	resp   *http.Response
 	cancel context.CancelFunc
 	msgs   chan sseMsg
-	done   chan struct{} // closed at EOF / read error
+	done   chan struct{}
 }
 
 func (e *streamEnv) open(t *testing.T, query, lastID string) *sseClient {
@@ -131,7 +130,6 @@ func (c *sseClient) read() {
 	}
 }
 
-// next returns the next non-comment message (or fails after d).
 func (c *sseClient) next(t *testing.T, d time.Duration) sseMsg {
 	t.Helper()
 	timer := time.After(d)
@@ -148,7 +146,6 @@ func (c *sseClient) next(t *testing.T, d time.Duration) sseMsg {
 	}
 }
 
-// until returns the first message matching f.
 func (c *sseClient) until(t *testing.T, f func(sseMsg) bool) sseMsg {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -160,7 +157,6 @@ func (c *sseClient) until(t *testing.T, f func(sseMsg) bool) sseMsg {
 	}
 }
 
-// quiet fails if a non-comment message arrives within d.
 func (c *sseClient) quiet(t *testing.T, d time.Duration) {
 	t.Helper()
 	timer := time.After(d)
@@ -177,7 +173,6 @@ func (c *sseClient) quiet(t *testing.T, d time.Duration) {
 	}
 }
 
-// waitEOF waits for the server to end the stream.
 func (c *sseClient) waitEOF(t *testing.T) {
 	t.Helper()
 	select {
@@ -255,7 +250,6 @@ func TestStreamHeadersPaddingHello(t *testing.T) {
 	if hello.event != "hello" {
 		t.Fatalf("hello = %+v", hello)
 	}
-	// no replay: the run created before is not sent, the cursor is "now"
 	_, max, _ := e.s.store.ChangeBounds()
 	if cur := cursorOf(t, hello.id); cur.change != max || max == 0 {
 		t.Fatalf("hello id %s, max %d", hello.id, max)
@@ -356,7 +350,6 @@ func TestStreamWorkerChanges(t *testing.T) {
 			t.Fatalf("worker %+v", w)
 		}
 	}
-	// same relevant fields, only stats moved: nothing
 	hb.Stats = &protocol.HostStats{Cores: 8, Load1: 3}
 	if err := st.Heartbeat("w1", hb); err != nil {
 		t.Fatal(err)
@@ -367,16 +360,13 @@ func TestStreamWorkerChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantWorker(func(w protocol.Worker) bool { return w.Online && len(w.ActiveRuns) == 1 })
-	// the loop tick after the online window: offline
 	e.s.markWorkersOffline(time.Now().Add(onlineWithin + time.Second))
 	m := c.until(t, func(m sseMsg) bool { return m.event == "worker" })
 	if !strings.Contains(m.data, `"id":"w1"`) {
 		t.Fatalf("offline message %s", m.data)
 	}
-	// a later tick does not report it again
 	e.s.markWorkersOffline(time.Now().Add(onlineWithin + 20*time.Second))
 	c.quiet(t, 200*time.Millisecond)
-	// settings and "update now" also reach the stream
 	cap1 := 1
 	if _, err := st.SetWorkerSettings("w1", protocol.WorkerSettings{Capacity: &cap1}); err != nil {
 		t.Fatal(err)
@@ -415,8 +405,6 @@ func TestStreamRunEvents(t *testing.T) {
 	c.quiet(t, 200*time.Millisecond)
 }
 
-// Resume with Last-Event-ID while another goroutine keeps writing: the union
-// of both connections has every change seq and event id exactly once.
 func TestStreamResume(t *testing.T) {
 	e := newStreamEnv(t)
 	st := e.s.store
@@ -430,7 +418,6 @@ func TestStreamResume(t *testing.T) {
 	c1 := e.open(t, "?run="+run.ID, "")
 	c1.until(t, func(m sseMsg) bool { return m.event == "hello" })
 
-	// every write: one change (a distinct run, so nothing coalesces) + one event
 	write := func(i int) {
 		id := runs[i]
 		if err := st.SetStatus(id, store.AnyStatus, protocol.StatusPending, "", fmt.Sprintf("m%d", i)); err != nil {
@@ -454,7 +441,7 @@ func TestStreamResume(t *testing.T) {
 		write(i)
 	}
 	var lastID string
-	for n := 0; n < 20; n++ { // 10 runs + 10 events
+	for n := 0; n < 20; n++ {
 		m := c1.next(t, 5*time.Second)
 		record(m)
 		lastID = m.id
@@ -484,12 +471,11 @@ func TestStreamResume(t *testing.T) {
 	}
 	c2.quiet(t, 200*time.Millisecond)
 
-	// expected: every change after the first hello and every event of run
 	all, _ := st.Changes(0, 0)
 	evs, _ := st.Events(run.ID, 0, 0)
 	for _, ch := range all {
 		if ch.Seq <= int64(len(runs)+1) {
-			continue // creations before the stream opened
+			continue
 		}
 		if seenChanges[ch.Seq] != 1 {
 			t.Errorf("change %d seen %d times", ch.Seq, seenChanges[ch.Seq])
@@ -530,14 +516,12 @@ func TestStreamReset(t *testing.T) {
 	}
 	expectReset("older than retention", "", "1.0")
 
-	// a still valid cursor right at the edge replays
 	min, _, _ := st.ChangeBounds()
 	c := e.open(t, "", fmt.Sprintf("%d.0", min-1))
 	if m := c.next(t, 5*time.Second); m.event != "run" || cursorOf(t, m.id).change != min {
 		t.Fatalf("edge replay %+v", m)
 	}
 
-	// too long a replay is a reset too
 	old := streamMaxReplay
 	streamMaxReplay = 1
 	defer func() { streamMaxReplay = old }()
@@ -564,8 +548,6 @@ func TestStreamHeartbeat(t *testing.T) {
 	}
 }
 
-// A client that stops reading is dropped (its queue fills) without blocking
-// the hub or the other streams.
 func TestStreamSlowClient(t *testing.T) {
 	oldQ, oldW := streamQueueSize, streamWriteTimeout
 	streamQueueSize, streamWriteTimeout = 4, 2*time.Second
@@ -573,7 +555,6 @@ func TestStreamSlowClient(t *testing.T) {
 	e := newStreamEnv(t)
 	st := e.s.store
 
-	// slow: raw request whose body is never read
 	req, _ := http.NewRequest("GET", e.ts.URL+"/api/stream", nil)
 	req.Header.Set("Authorization", "Bearer "+e.admin)
 	slow, err := http.DefaultClient.Do(req)
@@ -596,7 +577,6 @@ func TestStreamSlowClient(t *testing.T) {
 		if err := st.SetStatus(r.ID, store.AnyStatus, protocol.StatusPending, "", big); err != nil {
 			t.Fatal(err)
 		}
-		// the fast client keeps up
 		fast.until(t, func(m sseMsg) bool {
 			return m.event == "run" && strings.Contains(m.data, r.ID) && strings.Contains(m.data, big[:100])
 		})
@@ -605,7 +585,6 @@ func TestStreamSlowClient(t *testing.T) {
 		}
 	}
 	waitHubLen(t, e.s, 1)
-	// still live
 	st.SetStatus(ids[0], store.AnyStatus, protocol.StatusQueued, "", "after")
 	fast.until(t, func(m sseMsg) bool { return m.event == "run" && strings.Contains(m.data, `"message":"after"`) })
 }
@@ -643,7 +622,7 @@ func TestHubNotifyNeverBlocks(t *testing.T) {
 	h := newHub()
 	ch, cancel := h.Subscribe()
 	for i := 0; i < 10; i++ {
-		h.Notify() // nobody reads: must not block
+		h.Notify()
 	}
 	if len(ch) != 1 {
 		t.Fatalf("pending signals = %d", len(ch))

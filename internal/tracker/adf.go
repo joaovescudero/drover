@@ -7,7 +7,6 @@ import (
 	"strings"
 )
 
-// adfNode is a node of an Atlassian Document Format tree.
 type adfNode struct {
 	Type    string         `json:"type"`
 	Text    string         `json:"text,omitempty"`
@@ -22,8 +21,6 @@ type adfMark struct {
 	Attrs map[string]any `json:"attrs,omitempty"`
 }
 
-// adfFieldToText converts a Jira rich-text field (ADF object, plain string or
-// null) to readable markdown-ish text.
 func adfFieldToText(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
@@ -39,7 +36,6 @@ func adfFieldToText(raw json.RawMessage) string {
 	return ADFToText(n)
 }
 
-// ADFToText renders an ADF document as markdown-ish plain text.
 func ADFToText(n adfNode) string {
 	return strings.TrimSpace(renderBlock(n))
 }
@@ -57,7 +53,6 @@ func attrString(attrs map[string]any, key string) string {
 	return ""
 }
 
-// renderBlocks renders a sequence of block nodes separated by blank lines.
 func renderBlocks(nodes []adfNode) string {
 	parts := make([]string, 0, len(nodes))
 	for _, c := range nodes {
@@ -109,7 +104,6 @@ func renderBlock(n adfNode) string {
 	case "text", "hardBreak", "mention", "inlineCard", "emoji", "date", "status":
 		return renderInline([]adfNode{n})
 	}
-	// Unknown node: best effort.
 	if len(n.Content) > 0 {
 		if isInlineContent(n.Content) {
 			return renderInline(n.Content)
@@ -260,7 +254,6 @@ func applyMarks(text string, marks []adfMark) string {
 	return text
 }
 
-// plainText concatenates raw text of nodes (for code blocks).
 func plainText(nodes []adfNode) string {
 	var b strings.Builder
 	for _, n := range nodes {
@@ -274,18 +267,12 @@ func plainText(nodes []adfNode) string {
 	return b.String()
 }
 
-// ---------------------------------------------------------------------------
-// markdown-ish text -> ADF (minimal)
-
 var (
 	fenceRe   = regexp.MustCompile("^\\s*```\\s*([A-Za-z0-9_+#.-]*)\\s*$")
 	headingRe = regexp.MustCompile(`^(#{1,6})\s+(.*)$`)
 	bulletRe  = regexp.MustCompile(`^\s*[-*]\s+(.*)$`)
 )
 
-// TextToADF converts markdown-ish text to a minimal ADF document: blank-line
-// separated paragraphs (single newlines become hard breaks), ``` fences become
-// code blocks, "- " lines become bullet lists and "# " lines headings.
 func TextToADF(s string) adfNode {
 	doc := adfNode{Type: "doc", Version: 1}
 	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")

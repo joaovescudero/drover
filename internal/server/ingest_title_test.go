@@ -14,8 +14,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// fakeTitleAgent answers every prompt with out (the title of an inbox
-// briefing), so a test worker never runs the real agent CLI.
 type fakeTitleAgent struct{ out string }
 
 func (f fakeTitleAgent) Run(context.Context, agent.Request, func(agent.Event)) (*agent.Result, error) {
@@ -23,13 +21,10 @@ func (f fakeTitleAgent) Run(context.Context, agent.Request, func(agent.Event)) (
 		Models: []agent.ModelUsage{{Model: "claude-haiku", InputTokens: 50, OutputTokens: 8, CostUSD: 0.002}}}, nil
 }
 
-// titleAgent is a worker.TitleAgent answering out ("" keeps the fallback).
 func titleAgent(out string) func(*config.Bundle) (agent.Runner, string, error) {
 	return func(*config.Bundle) (agent.Runner, string, error) { return fakeTitleAgent{out}, "", nil }
 }
 
-// TestCreateIngestTitleAuto: a briefing sent without a title is marked
-// title_auto (first line as fallback); a typed title is kept as is.
 func TestCreateIngestTitleAuto(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	b, _ := e.s.bundle("acme")
@@ -51,9 +46,6 @@ func TestCreateIngestTitleAuto(t *testing.T) {
 	}
 }
 
-// TestIngestResultGeneratedTitle: the worker's title replaces the fallback
-// of a title_auto ingest (and names the run); the title call goes to the
-// usage ledger under the project, also when the ingest fails.
 func TestIngestResultGeneratedTitle(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	call := func(id string) []protocol.UsageRecord {
@@ -75,12 +67,10 @@ func TestIngestResultGeneratedTitle(t *testing.T) {
 	if len(runs) != 1 || runs[0].TaskTitle != "Generated title" || runs[0].ID != in.RunID {
 		t.Fatalf("runs = %+v", runs)
 	}
-	// A resend is refused and records nothing twice.
 	if code, _ := e.post("w1", auto.ID, res); code != 409 {
 		t.Fatalf("resend: %d", code)
 	}
 
-	// A typed title is never replaced.
 	typed, _ := e.s.store.CreateInboxIngest("acme", "Typed", "b", nil, false)
 	e.expectClaimed("w1", typed.ID)
 	if code, _ := e.post("w1", typed.ID, protocol.IngestResult{Task: &model.Task{Key: "IN-2", Title: "Other", Internal: true}}); code != 204 {
@@ -90,7 +80,6 @@ func TestIngestResultGeneratedTitle(t *testing.T) {
 		t.Fatalf("typed ingest = %+v", in)
 	}
 
-	// A failed ingest still records its title call.
 	failed, _ := e.s.store.CreateInboxIngest("acme", "x", "x", nil, true)
 	e.expectClaimed("w1", failed.ID)
 	if code, _ := e.post("w1", failed.ID, protocol.IngestResult{Error: "tracker down", Calls: call("u2")}); code != 204 {

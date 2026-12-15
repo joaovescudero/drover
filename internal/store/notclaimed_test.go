@@ -8,9 +8,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// The worker-facing finish/update functions return ErrNotFound only when the
-// row is not claimed or leased by the caller; DB failures are other errors.
-
 func TestUpdateRunNotLeased(t *testing.T) {
 	s := openTest(t)
 	r, err := s.CreateRun("p", "T-1", "t", "", "", protocol.StatusQueued, nil)
@@ -18,7 +15,6 @@ func TestUpdateRunNotLeased(t *testing.T) {
 		t.Fatal(err)
 	}
 	up := protocol.RunUpdate{Status: protocol.StatusSucceeded}
-	// queued (not running), unknown id
 	for _, id := range []string{r.ID, "nope"} {
 		if err := s.UpdateRun(id, "w1", up); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%s: err = %v, want ErrNotFound", id, err)
@@ -33,7 +29,6 @@ func TestUpdateRunNotLeased(t *testing.T) {
 	if err := s.UpdateRun(r.ID, "w1", up); err != nil {
 		t.Fatal(err)
 	}
-	// terminal now: a repeated update is "not leased"
 	if err := s.UpdateRun(r.ID, "w1", up); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("repeat: err = %v", err)
 	}
@@ -46,7 +41,6 @@ func TestUpdateRunNotLeased(t *testing.T) {
 func TestFinishCloseNotClaimed(t *testing.T) {
 	s := openTest(t)
 	r := failedRun(t, s, "T-1", "https://github.com/a/b/pull/1")
-	// not claimed yet (no close at all), unknown id
 	for _, id := range []string{r.ID, "nope"} {
 		if err := s.FinishClose(id, "w1", true, "", nil, nil); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%s: err = %v, want ErrNotFound", id, err)
@@ -79,7 +73,6 @@ func TestFinishIngestNotClaimed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// pending (not processing), unknown id
 	for _, id := range []string{in.ID, "nope"} {
 		if err := s.FinishIngest(id, "w1", "K-1", "u", "", ""); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%s: err = %v, want ErrNotFound", id, err)

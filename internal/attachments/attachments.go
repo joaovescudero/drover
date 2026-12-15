@@ -1,6 +1,3 @@
-// Package attachments handles images pasted in the dashboard: references in
-// markdown text (`![image-1.png](attachment:att_x)`), and downloading them
-// from the control plane to local files that agents and the gh CLI can read.
 package attachments
 
 import (
@@ -12,10 +9,8 @@ import (
 	"strings"
 )
 
-// MaxSize is the largest accepted image (bytes).
 const MaxSize = 10 << 20
 
-// Allowed maps accepted MIME types (detected from the bytes) to extensions.
 var Allowed = map[string]string{
 	"image/png":  "png",
 	"image/jpeg": "jpg",
@@ -23,7 +18,6 @@ var Allowed = map[string]string{
 	"image/webp": "webp",
 }
 
-// Ext returns the file extension for a MIME type ("bin" when unknown).
 func Ext(mime string) string {
 	if e, ok := Allowed[mime]; ok {
 		return e
@@ -36,9 +30,6 @@ var (
 	parenRe = regexp.MustCompile(`\(attachment:(att_[A-Za-z0-9_-]+)\)`)
 )
 
-// IDs returns the unique attachment ids referenced in text, in order of
-// first appearance. Both `(attachment:<id>)` links and the
-// `<!-- drover:attachment:<id> -->` marker match.
 func IDs(text string) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -51,16 +42,10 @@ func IDs(text string) []string {
 	return out
 }
 
-// Marker is an invisible HTML comment that keeps an attachment id in a body
-// whose image link was rewritten (e.g. by `gh issue create --attach`).
 func Marker(id string) string { return "<!-- drover:attachment:" + id + " -->" }
 
-// Ref is the markdown inserted in the text for an attachment.
 func Ref(name, id string) string { return "![" + name + "](attachment:" + id + ")" }
 
-// RewriteLinks replaces each `(attachment:<id>)` whose id has a path in
-// paths with `(<path>)` followed by the marker, so the id survives after the
-// link target is changed. Unknown ids are left untouched.
 func RewriteLinks(text string, paths map[string]string) string {
 	return parenRe.ReplaceAllStringFunc(text, func(m string) string {
 		id := parenRe.FindStringSubmatch(m)[1]
@@ -72,22 +57,17 @@ func RewriteLinks(text string, paths map[string]string) string {
 	})
 }
 
-// Fetcher downloads an attachment by id.
 type Fetcher interface {
 	Fetch(ctx context.Context, id string) (name, mime string, data []byte, err error)
 }
 
-// File is an attachment materialized on disk.
 type File struct {
 	ID   string
 	Name string
 	Mime string
-	Path string // absolute
+	Path string
 }
 
-// Materialize writes each attachment to <dir>/<id>.<ext> (dir 0700, files
-// 0600), skipping ids already on disk. It returns the files it has and the
-// errors of the ones it could not get, keyed by id.
 func Materialize(ctx context.Context, f Fetcher, dir string, ids []string) ([]File, map[string]error) {
 	errs := map[string]error{}
 	if len(ids) == 0 {

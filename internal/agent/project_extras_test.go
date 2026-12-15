@@ -12,7 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-// Project skills and MCP servers (dashboard settings) win over the host's.
 func TestProjectExtrasWinOverHost(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args")

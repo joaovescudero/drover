@@ -14,7 +14,9 @@ jobs:
         with:
           go-version-file: go.mod
       - name: gofmt
-        run: test -z "$(gofmt -l cmd internal)" || (gofmt -l cmd internal; exit 1)
+        run: test -z "$(gofmt -l cmd internal tools)" || (gofmt -l cmd internal tools; exit 1)
       - run: go vet ./...
+      - name: comment ratchet
+        run: go run ./tools/comments check
       - run: go test ./...
       - run: go run ./cmd/drover validate examples/projects

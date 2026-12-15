@@ -103,8 +103,6 @@ func (e *Engine) stepAsk(ctx context.Context, step config.Step, w map[string]any
 	}
 }
 
-// questionItems extracts structured questions from a string, a list of
-// strings and/or {question, why, options} objects.
 func questionItems(v any) []AskQuestion {
 	var out []AskQuestion
 	switch x := v.(type) {
@@ -138,8 +136,6 @@ func questionItems(v any) []AskQuestion {
 	return out
 }
 
-// flat renders the question as a single markdown line (CLI, answers_md, log):
-// "<question> — _<why>_ (options: A | B)".
 func (q AskQuestion) flat() string {
 	s := q.Question
 	if q.Why != "" {
@@ -151,20 +147,18 @@ func (q AskQuestion) flat() string {
 	return s
 }
 
-// questionsMarkdown renders the questions as a numbered markdown list with
-// the why and the options as nested items (tracker comment).
 func questionsMarkdown(items []AskQuestion) string {
 	var b strings.Builder
 	for i, q := range items {
 		num := fmt.Sprintf("%d. ", i+1)
-		pad := strings.Repeat(" ", len(num)) // nested content aligns with the item text
+		pad := strings.Repeat(" ", len(num))
 		question := oneLine(q.Question)
-		if !strings.Contains(question, "**") { // nested ** would break the bold
+		if !strings.Contains(question, "**") {
 			question = "**" + question + "**"
 		}
 		b.WriteString(num + question)
 		if why := oneLine(q.Why); why != "" {
-			b.WriteString("\\\n" + pad + "_" + why + "_") // backslash = hard line break
+			b.WriteString("\\\n" + pad + "_" + why + "_")
 		}
 		b.WriteString("\n")
 		for _, o := range q.Options {
@@ -174,29 +168,19 @@ func questionsMarkdown(items []AskQuestion) string {
 	return b.String()
 }
 
-// oneLine collapses whitespace (including newlines) so the text stays inside
-// its markdown list item.
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// stepTaskUpdate stores a refined spec on the run and syncs it to the tracker.
-//
-//	with:
-//	  title: "..."              optional new title
-//	  description: "..."        refined spec (markdown)
-//	  sync: comment             comment | description | none
 func (e *Engine) stepTaskUpdate(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
 	st := e.State
 	desc := strings.TrimSpace(str(w, "description", ""))
 	title := strings.TrimSpace(str(w, "title", ""))
 	sync := str(w, "sync", "comment")
-	// Inbox runs stop here for the user's review of the spec.
 	gate := desc != "" && e.specReviewGate(step)
 	key := fmt.Sprintf("%s#%d", step.ID, st.Visits[step.ID])
 	if gate && e.resumed && st.Review != nil && st.Review.Key == key {
-		// resumed while waiting for the review: the spec is already saved and synced
 		return e.reviewSpec(ctx, step, key, map[string]any{"title": st.Task.Title, "spec": st.Spec, "synced": sync})
 	}
-	original := st.originalText() // description may already contain a previous spec
+	original := st.originalText()
 	if desc != "" {
 		st.Spec = desc
 		st.ApplySpec(original)

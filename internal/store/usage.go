@@ -31,8 +31,6 @@ CREATE INDEX IF NOT EXISTS usage_run ON usage(run_id);
 CREATE INDEX IF NOT EXISTS usage_cycle ON usage(cycle_id);
 `
 
-// insertCalls stores usage records of a run or a cycle. A resent record
-// (same id) is ignored, so a retried update never counts twice.
 func insertCalls(db execer, runID, cycleID, project, workerID string, calls []protocol.UsageRecord) error {
 	for _, c := range calls {
 		if c.ID == "" {
@@ -54,7 +52,6 @@ func insertCalls(db execer, runID, cycleID, project, workerID string, calls []pr
 	return nil
 }
 
-// AddCycleCalls stores the usage records an autopilot cycle reported.
 func (s *Store) AddCycleCalls(cycleID, project, workerID string, calls []protocol.UsageRecord) error {
 	if len(calls) == 0 {
 		return nil
@@ -70,8 +67,6 @@ func (s *Store) AddCycleCalls(cycleID, project, workerID string, calls []protoco
 	return tx.Commit()
 }
 
-// AddIngestCalls stores the usage records of an ingest (e.g. its title
-// generation): no run, no cycle.
 func (s *Store) AddIngestCalls(project, workerID string, calls []protocol.UsageRecord) error {
 	if len(calls) == 0 {
 		return nil
@@ -87,9 +82,6 @@ func (s *Store) AddIngestCalls(project, workerID string, calls []protocol.UsageR
 	return tx.Commit()
 }
 
-// UsageRow is one usage record joined with its run or cycle. Legacy rows
-// stand for a run or cycle from before per-call capture: its whole cost at
-// its last update, no tokens, no step, no model.
 type UsageRow struct {
 	RunID, CycleID, Project, WorkerID, Step, Provider, Model     string
 	InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens int64
@@ -99,7 +91,6 @@ type UsageRow struct {
 	TaskKey, TaskTitle, Status                                   string
 }
 
-// UsageRows returns every usage row with from <= at < to.
 func (s *Store) UsageRows(from, to time.Time) ([]UsageRow, error) {
 	f, t := from.UnixMilli(), to.UnixMilli()
 	rows, err := s.db.Query(`
@@ -142,9 +133,6 @@ ORDER BY 15`, f, t, f, t, f, t)
 	return out, rows.Err()
 }
 
-// SpentSince lists the costs of the projects with at >= since, oldest
-// first: usage records, plus runs and cycles from before per-call capture
-// (their whole cost at their last update), like UsageRows.
 func (s *Store) SpentSince(projects []string, since time.Time) ([]quota.Spend, error) {
 	if len(projects) == 0 {
 		return nil, nil

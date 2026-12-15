@@ -11,19 +11,10 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// Subscription pings (ai.ping): a minimal prompt at chosen times opens the
-// Claude subscription's 5h window, so it resets at a predictable time. The
-// server picks due slots on the owner's heartbeat; the store row per
-// subscription and slot keeps each slot to one ping.
-
 const (
-	// pingTolerance is how late a scheduled slot may still be pinged; after
-	// it the slot is recorded as missed and never pinged.
 	pingTolerance = 30 * time.Minute
-	// pingNoAnswer is how long a slot handed to a worker may wait for its
-	// outcome before the dashboard shows it as failed.
-	pingNoAnswer = 10 * time.Minute
-	slotLayout   = "2006-01-02 15:04"
+	pingNoAnswer  = 10 * time.Minute
+	slotLayout    = "2006-01-02 15:04"
 )
 
 type pingSlot struct {
@@ -31,13 +22,10 @@ type pingSlot struct {
 	at  time.Time
 }
 
-// pingSlots returns the scheduled slots in (now-24h, now], computed in the
-// configured zone. A time the clock skips (DST) has no slot that day.
 func pingSlots(c *config.PingConfig, now time.Time) []pingSlot {
 	return slotsBetween(c, now.Add(-24*time.Hour), now)
 }
 
-// nextPing is the first scheduled slot after now (zero: none).
 func nextPing(c *config.PingConfig, now time.Time) time.Time {
 	var next time.Time
 	for _, s := range slotsBetween(c, now, now.Add(49*time.Hour)) {
@@ -48,7 +36,6 @@ func nextPing(c *config.PingConfig, now time.Time) time.Time {
 	return next
 }
 
-// slotsBetween lists the slots with from < at <= to.
 func slotsBetween(c *config.PingConfig, from, to time.Time) []pingSlot {
 	loc, err := c.Location()
 	if err != nil {
@@ -69,7 +56,7 @@ func slotsBetween(c *config.PingConfig, from, to time.Time) []pingSlot {
 				continue
 			}
 			at := time.Date(y, m, day, h, mi, 0, 0, loc)
-			if at.Hour() != h || at.Minute() != mi { // skipped by a DST jump
+			if at.Hour() != h || at.Minute() != mi {
 				continue
 			}
 			if at.After(from) && !at.After(to) {
@@ -80,8 +67,6 @@ func slotsBetween(c *config.PingConfig, from, to time.Time) []pingSlot {
 	return out
 }
 
-// subscriptionMembers lists the projects (with a valid config) on a
-// subscription.
 func (s *Server) subscriptionMembers(sub string) []string {
 	var out []string
 	for _, id := range s.projectIDs() {
@@ -92,9 +77,6 @@ func (s *Server) subscriptionMembers(sub string) []string {
 	return out
 }
 
-// subscriptionUsage is the subscription's quota reading: the members'
-// readings folded oldest to newest, so a window only an older reading
-// carries (and that is still valid) is kept under the newest one.
 func (s *Server) subscriptionUsage(projects []string) *model.Usage {
 	var all []*model.Usage
 	for _, p := range projects {
@@ -112,12 +94,8 @@ func (s *Server) subscriptionUsage(projects []string) *model.Usage {
 	return acc
 }
 
-// heartbeatPings adds to resp.UsagePing the owned projects whose
-// subscription must be pinged now: a pending manual ping, or a scheduled
-// slot within the tolerance not recorded yet. Projects on one subscription
-// get a single ping; slots past the tolerance are recorded as missed.
 func (s *Server) heartbeatPings(worker string, owned []string, resp *protocol.HeartbeatResponse, now time.Time) {
-	done := map[string]string{} // subscription -> project pinged in this heartbeat
+	done := map[string]string{}
 	for _, p := range owned {
 		b, ok := s.bundle(p)
 		if !ok {
@@ -136,7 +114,6 @@ func (s *Server) heartbeatPings(worker string, owned []string, resp *protocol.He
 			if !proj.CanPing() {
 				continue
 			}
-			// A manual ping ignores skip_if_active; one per subscription.
 			if done[sub] == "" && rec("manual "+now.UTC().Format(time.RFC3339Nano), p, protocol.PingSent, "manual") {
 				done[sub] = p
 				resp.UsagePing = append(resp.UsagePing, p)
@@ -158,8 +135,6 @@ func (s *Server) heartbeatPings(worker string, owned []string, resp *protocol.He
 		}
 		for _, sl := range due {
 			if by := done[sub]; by != "" {
-				// Pinged in this heartbeat (another project or slot): the slot
-				// is served by that ping and gets its outcome.
 				rec(sl.key, by, protocol.PingSent, "")
 				continue
 			}
@@ -180,7 +155,6 @@ func (s *Server) heartbeatPings(worker string, owned []string, resp *protocol.He
 	}
 }
 
-// notePings stores the ping outcomes a worker reported for its projects.
 func (s *Server) notePings(worker string, mine []string, pings map[string]protocol.PingResult) {
 	for _, p := range mine {
 		r, ok := pings[p]
@@ -206,7 +180,6 @@ func (s *Server) notePings(worker string, mine []string, pings map[string]protoc
 	}
 }
 
-// pingStatuses builds the dashboard ping state of every pingable project.
 func (s *Server) pingStatuses(now time.Time) map[string]*protocol.PingStatus {
 	out := map[string]*protocol.PingStatus{}
 	members := map[string][]string{}
@@ -248,8 +221,6 @@ func (s *Server) pingStatuses(now time.Time) map[string]*protocol.PingStatus {
 	return out
 }
 
-// pingOwner is the online worker that owns a project (the one its
-// heartbeat delivers pings to); "" when none is online.
 func (s *Server) pingOwner(project string) string {
 	workers, _ := s.store.Workers(onlineWithin)
 	for _, wk := range workers {
@@ -260,8 +231,6 @@ func (s *Server) pingOwner(project string) string {
 	return ""
 }
 
-// hPing queues a manual ping of a project's subscription, run by the
-// project's owner on its next heartbeat (skip_if_active does not apply).
 func (s *Server) hPing(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	b, ok := s.bundle(id)

@@ -12,27 +12,19 @@ import (
 	"github.com/joaovescudero/drover/internal/config"
 )
 
-// Extras are what a worker host adds to every agent run on top of the
-// project's config (worker settings edited from the dashboard).
 type Extras struct {
 	Skills     []Skill
 	MCPServers map[string]config.MCPServer
 }
 
-// Skill is a Claude Code skill: installed as <config dir>/skills/<name>/SKILL.md.
 type Skill struct {
 	Name, Description, Body string
 }
 
-// managedFile lists the skill dirs drover wrote, so it removes only
-// its own skills and never touches ones the user installed by hand.
 const managedFile = ".drover-managed.json"
 
 var skillsMu sync.Mutex
 
-// installSkills makes <cfgDir>/skills hold exactly the given managed skills.
-// A skill dir that exists but was not written by drover is left
-// alone (the user's own skill wins).
 func installSkills(cfgDir string, skills []Skill) error {
 	skillsMu.Lock()
 	defer skillsMu.Unlock()
@@ -54,12 +46,12 @@ func installSkills(cfgDir string, skills []Skill) error {
 		}
 		dir := filepath.Join(root, s.Name)
 		if _, err := os.Stat(dir); err == nil && !slices.Contains(managed, s.Name) {
-			continue // user's own skill with the same name
+			continue
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		desc, _ := json.Marshal(s.Description) // a JSON string is valid YAML
+		desc, _ := json.Marshal(s.Description)
 		body := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n%s\n", s.Name, desc, strings.TrimSpace(s.Body))
 		if err := writeFileAtomic(filepath.Join(dir, "SKILL.md"), []byte(body)); err != nil {
 			return err

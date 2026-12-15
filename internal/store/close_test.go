@@ -24,7 +24,6 @@ func openTest(t *testing.T) *Store {
 	return s
 }
 
-// failedRun creates a run and moves it to failed (with an optional PR).
 func failedRun(t *testing.T, s *Store, key, prURL string) *protocol.Run {
 	t.Helper()
 	r, err := s.CreateRun("p", key, "t", "", "app", protocol.StatusRunning, nil)
@@ -61,7 +60,6 @@ func TestCloseRun(t *testing.T) {
 	if c["closed"] != 1 || c["failed"] != 0 || c["queued"] != 1 {
 		t.Fatalf("counts = %v", c)
 	}
-	// nothing external: internal task / no tracker, and no PR (or keep it)
 	r2 := failedRun(t, s, "IN-1", "")
 	if err := s.CloseRun(r2.ID, "", true, false); err != nil {
 		t.Fatal(err)
@@ -75,7 +73,6 @@ func TestCloseRun(t *testing.T) {
 			t.Fatalf("%s close status = %q", id, got.CloseStatus)
 		}
 	}
-	// a PR alone is enough to need a worker
 	r4 := failedRun(t, s, "IN-3", "https://github.com/a/b/pull/4")
 	if err := s.CloseRun(r4.ID, "", true, false); err != nil {
 		t.Fatal(err)
@@ -111,7 +108,6 @@ func TestClaimFinishAndRetryClose(t *testing.T) {
 	if !s.ClosingBy(r.ID, "w1") || s.ClosingBy(r.ID, "w2") || s.ClosingBy(other.ID, "w1") {
 		t.Fatal("ClosingBy")
 	}
-	// lease expires: another worker of the project takes it
 	s.db.Exec(`UPDATE runs SET close_lease_until=? WHERE id=?`, time.Now().Add(-time.Second).UnixMilli(), r.ID)
 	jobs, _ = s.ClaimCloses("w2", []string{"p"})
 	if len(jobs) != 1 {
@@ -145,13 +141,11 @@ func TestClaimFinishAndRetryClose(t *testing.T) {
 	if len(jobs) != 1 {
 		t.Fatal("retried close not claimable")
 	}
-	// the steps finished by the failed attempt come back with the job
 	if got := strings.Join(jobs[0].Done, ","); got != "task_comment,transition,pr_comment" {
 		t.Fatalf("retried job done = %q", got)
 	}
 	s.RenewCloses("w1", []string{r.ID})
 	notes := []protocol.Note{{Kind: "task_comments", What: "comment on T-1", Content: "hi"}}
-	// the worker reports fewer steps than stored: none is lost
 	if err := s.FinishClose(r.ID, "w1", true, "", notes, []string{protocol.CloseStepPRClosed, protocol.CloseStepTransition}); err != nil {
 		t.Fatal(err)
 	}
@@ -169,8 +163,6 @@ func TestClaimFinishAndRetryClose(t *testing.T) {
 	}
 }
 
-// TestRetryRunClearsClose: a retried closed run is a normal run again, and a
-// close job whose lease expired can no longer finish.
 func TestRetryRunClearsClose(t *testing.T) {
 	s := openTest(t)
 	r := failedRun(t, s, "T-1", "https://github.com/a/b/pull/12")
@@ -186,7 +178,7 @@ func TestRetryRunClearsClose(t *testing.T) {
 	if got := closeDone(t, s, r.ID); got != "task_comment" {
 		t.Fatalf("close_done before retry = %q", got)
 	}
-	s.db.Exec(`UPDATE runs SET close_lease_until=1 WHERE id=?`, r.ID) // worker stopped renewing
+	s.db.Exec(`UPDATE runs SET close_lease_until=1 WHERE id=?`, r.ID)
 	if _, err := s.RetryRun(r.ID, "@start"); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +198,6 @@ func TestRetryRunClearsClose(t *testing.T) {
 	if err := s.CloseRun(r.ID, "", true, true); !errors.Is(err, ErrNotClosable) {
 		t.Fatalf("close of a queued run: %v", err)
 	}
-	// the run fails again and is closed afresh: every step is redone
 	s.db.Exec(`UPDATE runs SET status='failed', close_done='task_comment' WHERE id=?`, r.ID)
 	if err := s.CloseRun(r.ID, "", true, true); err != nil {
 		t.Fatal(err)
@@ -226,9 +217,6 @@ func closeDone(t *testing.T, s *Store, id string) string {
 	return d
 }
 
-// TestRetryRunBlockedWhileClosing: a run whose close job a worker holds with
-// a live lease is not retried (nothing changes); once the job finishes, done
-// or failed, the retry goes through and clears close_*.
 func TestRetryRunBlockedWhileClosing(t *testing.T) {
 	for _, ok := range []bool{true, false} {
 		s := openTest(t)
@@ -267,8 +255,6 @@ func TestRetryRunBlockedWhileClosing(t *testing.T) {
 	}
 }
 
-// TestRetryRunCloseStates: closes no worker holds (pending, skipped, an
-// expired lease) do not block a retry.
 func TestRetryRunCloseStates(t *testing.T) {
 	s := openTest(t)
 	pending := failedRun(t, s, "T-1", "https://github.com/a/b/pull/12")
@@ -295,8 +281,6 @@ func TestRetryRunCloseStates(t *testing.T) {
 	}
 }
 
-// TestCloseMigration: an existing database without the close columns opens
-// and keeps its runs.
 func TestCloseMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.sqlite")
 	db, err := sql.Open("sqlite", "file:"+path)

@@ -17,16 +17,11 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 )
 
-// The GitHub REST API has no endpoint to upload images to an issue body;
-// `gh issue create --attach` does it. gh is an optional worker dependency,
-// detected at runtime (binary on PATH whose help mentions --attach).
-
 var ghAttach struct {
 	sync.Mutex
-	ok map[string]bool // resolved gh path -> supports --attach
+	ok map[string]bool
 }
 
-// ghWithAttach returns the gh binary if it exists and supports --attach.
 func ghWithAttach(ctx context.Context, env []string, dir string) (string, bool) {
 	bin, err := exec.LookPath("gh")
 	if err != nil {
@@ -52,7 +47,6 @@ func ghWithAttach(ctx context.Context, env []string, dir string) (string, bool) 
 
 var ghIssueURL = regexp.MustCompile(`https?://\S+/issues/(\d+)`)
 
-// ghHost is the GitHub host for gh when the API is not api.github.com.
 func (g *GitHubIssues) ghHost() string {
 	if g.api.base == ghDefaultAPI {
 		return ""
@@ -71,9 +65,6 @@ func (g *GitHubIssues) redact(s string) string {
 	return strings.ReplaceAll(s, g.token, "[REDACTED]")
 }
 
-// createWithGH creates the issue with `gh issue create --attach` so the
-// draft's images render inline. ok=false means the caller should fall back
-// to the REST API (gh missing, without --attach, or failed before creating).
 func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft, labels []string, assignee string) (model.Task, bool) {
 	work := d.WorkDir
 	if work == "" {
@@ -91,7 +82,6 @@ func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft, labe
 		return model.Task{}, false
 	}
 	defer os.RemoveAll(dir)
-	// Environment from scratch: the token only lives in this process.
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + dir,
@@ -157,7 +147,6 @@ func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft, labe
 		return model.Task{}, false
 	}
 	if runErr != nil {
-		// gh prints the URL even when only some attachments failed.
 		d.Warnf("gh issue create: some images may not have been attached: %s", g.redact(truncate(stderr.String(), maxErrBody)))
 	}
 	num, _ := strconv.Atoi(m[1])
