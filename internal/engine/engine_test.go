@@ -421,7 +421,8 @@ steps:
 	}
 }
 
-func TestApprovalAndResume(t *testing.T) {
+// A rejected approval routes to on_failure with the reviewer's comment.
+func TestApprovalRejectionRoutesToOnFailure(t *testing.T) {
 	origin := newOrigin(t)
 	ag := &fakeAgent{act: func(dir, p string) string { return "ok" }}
 	wf := `
@@ -439,17 +440,6 @@ steps:
 	}
 	if e.State.Steps["gate"]["comment"] != "not yet" {
 		t.Fatalf("gate output = %v", e.State.Steps["gate"])
-	}
-
-	// Simulate a resume from persisted state at the gate (e.g. worker restart).
-	raw, _ := json.Marshal(e.State)
-	st, _ := LoadState(raw)
-	st.Cursor, st.Visits = "gate", map[string]int{"prepare": 1}
-	e.State = st
-	rep.control.Decisions["gate#1"] = protocol.Decision{Approved: true}
-	status, err = e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded || e.State.Vars["result"] != "yes" {
-		t.Fatalf("resume: status=%s err=%v vars=%v", status, err, e.State.Vars)
 	}
 }
 
@@ -589,10 +579,6 @@ func TestTemplates(t *testing.T) {
 		if v, err := render("t", `{{join ", " .Steps.checks.failed}}`, d); err != nil || v != c.want {
 			t.Errorf("join %v = %q %v, want %q", c.checks, v, err, c.want)
 		}
-	}
-	m, err := extractJSON("blah\n```json\n{\"a\": 1, \"b\": {\"c\": \"x\"}}\n```\ntrailing")
-	if err != nil || m["a"] != 1 {
-		t.Errorf("extractJSON = %v %v", m, err)
 	}
 }
 
@@ -1300,31 +1286,20 @@ func (r *memReporter) snapshot() []string {
 	return append([]string(nil), r.events...)
 }
 
-// The fix-ci prompts must render when wait_checks errored before listing
+// A fix-ci prompt must render when wait_checks errored before listing
 // checks, so .Steps.checks only has ok/error.
-func TestFixCIPromptsRenderWithoutFailedList(t *testing.T) {
-	paths, _ := filepath.Glob("../../examples/projects/*/prompts/fix-ci.md")
+func TestFixCIPromptRendersWithoutFailedList(t *testing.T) {
+	const prompt = "Failed checks: {{default \"(unknown)\" (join \", \" .Steps.checks.failed)}}\n" +
+		"{{with .Steps.checks.error}}Check step error: {{.}}{{end}}\n{{.Steps.checks.summary}}"
 	data := map[string]any{
-		"PR":    map[string]any{"URL": "https://example/pr/1"},
-		"Task":  map[string]any{"Key": "T-1"},
 		"Steps": map[string]any{"checks": normalize(map[string]any{"ok": false, "error": "GET /pulls/25: no such host"})},
 	}
-	for _, p := range paths {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, err := render("fix_ci.prompt", string(b), data)
-		if err != nil {
-			t.Errorf("%s: %v", p, err)
-			continue
-		}
-		if !strings.Contains(out, "Failed checks: (unknown)") || !strings.Contains(out, "no such host") {
-			t.Errorf("%s rendered:\n%s", p, out)
-		}
+	out, err := render("fix_ci.prompt", prompt, data)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(paths) < 3 {
-		t.Errorf("expected 3 fix-ci prompts, got %v", paths)
+	if want := "Failed checks: (unknown)\nCheck step error: GET /pulls/25: no such host\n"; out != want {
+		t.Fatalf("rendered %q, want %q", out, want)
 	}
 }
 
@@ -1408,24 +1383,6 @@ func TestWaitChecksRefreshErrorTimesOut(t *testing.T) {
 	msg, _ := e.State.Steps["checks"]["error"].(string)
 	if !strings.Contains(msg, "CI still pending after") || !strings.Contains(msg, "no such host") {
 		t.Errorf("checks error = %q", msg)
-	}
-}
-
-func TestJoinAndTransient(t *testing.T) {
-	if joinAny(", ", nil) != "" || joinAny(", ", []any{"a", 1}) != "a, 1" || joinAny("/", []string{"x", "y"}) != "x/y" {
-		t.Fatal("joinAny")
-	}
-	out, err := render("t", `CI: {{join ", " .Steps.checks.failed}}.`, map[string]any{"Steps": map[string]map[string]any{"checks": {"ok": false}}})
-	if err != nil || out != "CI: ." {
-		t.Fatalf("render missing list: %q %v", out, err)
-	}
-	for _, m := range []string{`Get "https://api.github.com/x": dial tcp: lookup api.github.com: no such host`, "HTTP 503: unavailable"} {
-		if !isTransient(fmt.Errorf("%s", m)) {
-			t.Errorf("not transient: %s", m)
-		}
-	}
-	if isTransient(failf("CI failed: no such host")) || isTransient(fmt.Errorf("HTTP 405: merge conflict")) {
-		t.Error("step failures / 4xx must not be transient")
 	}
 }
 

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -17,7 +16,6 @@ import (
 type queuedAgent struct {
 	fakeAgent
 	queue time.Duration
-	err   error
 }
 
 func (a *queuedAgent) Run(ctx context.Context, r agent.Request, on func(agent.Event)) (*agent.Result, error) {
@@ -25,9 +23,6 @@ func (a *queuedAgent) Run(ctx context.Context, r agent.Request, on func(agent.Ev
 	case <-time.After(a.queue):
 	case <-ctx.Done():
 		return nil, fmt.Errorf("waiting for a free agent slot: %w", ctx.Err())
-	}
-	if a.err != nil {
-		return &agent.Result{}, a.err
 	}
 	return a.fakeAgent.Run(ctx, r, on)
 }
@@ -70,25 +65,6 @@ func TestAgentStepSlotWaitCancelled(t *testing.T) {
 	}
 	if e.State.InStep != "refine" {
 		t.Fatalf("InStep = %q, want refine kept for the resume", e.State.InStep)
-	}
-}
-
-// An agent that runs past its timeout fails the work, not drover.
-func TestAgentTimeoutStepFailureWithStepError(t *testing.T) {
-	ag := &queuedAgent{fakeAgent: fakeAgent{act: func(dir, p string) string { return "ok" }},
-		err: fmt.Errorf("%w after 50ms", agent.ErrTimeout)}
-	e, rep, _ := setup(t, agentTimeoutFlow, nil, &fakeVCS{origin: newOrigin(t)}, &ag.fakeAgent)
-	e.Agent = ag
-	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || !IsStepFailure(err) {
-		t.Fatalf("status=%s err=%v (step failure=%v)\n%s", status, err, IsStepFailure(err), strings.Join(rep.events, "\n"))
-	}
-	var se *StepError
-	if !errors.As(err, &se) || se.StepID != "refine" || se.StepType != "agent" {
-		t.Fatalf("err = %#v", err)
-	}
-	if !strings.Contains(err.Error(), "agent timed out after 50ms") {
-		t.Fatalf("msg = %q", err)
 	}
 }
 

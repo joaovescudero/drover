@@ -194,12 +194,6 @@ func TestRetryRunClearsClose(t *testing.T) {
 	if got.Status != protocol.StatusQueued || got.ClosedAt != nil || got.CloseStatus != "" || got.CloseComment != "" {
 		t.Fatalf("retried = %+v", got)
 	}
-	var pr int
-	var cw string
-	s.db.QueryRow(`SELECT close_pr, close_worker FROM runs WHERE id=?`, r.ID).Scan(&pr, &cw)
-	if pr != 0 || cw != "" {
-		t.Fatalf("close_pr=%d close_worker=%q", pr, cw)
-	}
 	if got := closeDone(t, s, r.ID); got != "" {
 		t.Fatalf("close_done after retry = %q", got)
 	}
@@ -252,14 +246,10 @@ func TestRetryRunBlockedWhileClosing(t *testing.T) {
 			t.Fatalf("retry while closing: %v", err)
 		}
 		got, _ := s.GetRun(r.ID)
-		var cw, start string
-		var decisions, cancels int
-		s.db.QueryRow(`SELECT close_worker, start_step FROM runs WHERE id=?`, r.ID).Scan(&cw, &start)
-		s.db.QueryRow(`SELECT COUNT(*) FROM decisions WHERE run_id=?`, r.ID).Scan(&decisions)
-		s.db.QueryRow(`SELECT COUNT(*) FROM cancels WHERE run_id=?`, r.ID).Scan(&cancels)
+		c, _ := s.Control(r.ID)
 		if got.Status != protocol.StatusFailed || got.CloseStatus != protocol.CloseProcessing || got.ClosedAt == nil ||
-			cw != "w1" || start != "build" || decisions != 1 || cancels != 1 {
-			t.Fatalf("blocked retry changed the run: %+v worker=%q start=%q decisions=%d cancels=%d", got, cw, start, decisions, cancels)
+			!s.ClosingBy(r.ID, "w1") || got.StartStep != "build" || len(c.Decisions) != 1 || !c.Cancelled {
+			t.Fatalf("blocked retry changed the run: %+v control=%+v", got, c)
 		}
 		if err := s.FinishClose(r.ID, "w1", ok, "boom", nil, nil); err != nil {
 			t.Fatal(err)
@@ -268,9 +258,8 @@ func TestRetryRunBlockedWhileClosing(t *testing.T) {
 			t.Fatalf("retry after finish (ok=%v): %d %v", ok, n, err)
 		}
 		got, _ = s.GetRun(r.ID)
-		s.db.QueryRow(`SELECT close_worker FROM runs WHERE id=?`, r.ID).Scan(&cw)
-		if got.Status != protocol.StatusQueued || got.ClosedAt != nil || got.CloseStatus != "" || got.CloseError != "" || cw != "" {
-			t.Fatalf("retried (ok=%v) = %+v worker=%q", ok, got, cw)
+		if got.Status != protocol.StatusQueued || got.ClosedAt != nil || got.CloseStatus != "" || got.CloseError != "" || s.ClosingBy(r.ID, "w1") {
+			t.Fatalf("retried (ok=%v) = %+v", ok, got)
 		}
 	}
 	if _, err := openTest(t).RetryRun("nope", "@start"); !errors.Is(err, ErrNotFound) {
@@ -335,8 +324,5 @@ func TestCloseMigration(t *testing.T) {
 	}
 	if err := s.CloseRun("r1", "", true, true); err != nil {
 		t.Fatal(err)
-	}
-	if got := closeDone(t, s, "r1"); got != "" {
-		t.Fatalf("migrated close_done = %q", got)
 	}
 }

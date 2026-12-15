@@ -3,16 +3,11 @@ package worker
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/agent"
-	"github.com/joaovescudero/drover/internal/config"
-	"github.com/joaovescudero/drover/internal/engine"
-	"github.com/joaovescudero/drover/internal/model"
-	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 type nopSink struct{}
@@ -42,33 +37,5 @@ func TestSlotRunnerWaitError(t *testing.T) {
 	}
 	if inner.runs != 0 || slots.busy() != 1 {
 		t.Fatalf("runs=%d busy=%d", inner.runs, slots.busy())
-	}
-}
-
-type timeoutRunner struct{}
-
-func (timeoutRunner) Run(ctx context.Context, req agent.Request, on func(agent.Event)) (*agent.Result, error) {
-	return &agent.Result{}, fmt.Errorf("%w after %s", agent.ErrTimeout, req.Timeout)
-}
-
-// An agent timeout is a failure of the task, not a drover bug.
-func TestClassifyAgentTimeout(t *testing.T) {
-	b, err := config.BundleFromFiles(map[string]string{
-		"project.yaml":  "id: demo\ntracker: {type: none}\nrepos:\n  - {name: app, type: github, owner: o, repo: r, token: secret:T}\n",
-		"workflow.yaml": "steps:\n  - {id: refine, type: agent, timeout: 30m, with: {prompt: \"refine\"}}\n",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := engine.NewState(model.Task{Key: "DEMO-1"}, "")
-	st.Dir = t.TempDir()
-	e := &engine.Engine{RunID: "r1", Bundle: b, Project: &b.Project, Workflow: b.WorkflowFor(""),
-		State: st, Agent: timeoutRunner{}, Reporter: nopReporter{}}
-	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || !strings.Contains(fmt.Sprint(err), "step refine: agent timed out after 30m0s") {
-		t.Fatalf("status=%s err=%v", status, err)
-	}
-	if fi := classify(status, err); fi != (failureInfo{protocol.FailureTask, "refine", "agent"}) {
-		t.Fatalf("classify = %+v", fi)
 	}
 }

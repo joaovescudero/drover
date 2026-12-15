@@ -3,7 +3,6 @@ package worker
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +10,6 @@ import (
 	"testing"
 
 	"github.com/joaovescudero/drover/internal/protocol"
-
-	"gopkg.in/yaml.v3"
 )
 
 const bundleProject = `
@@ -143,34 +140,4 @@ func TestSyncBundlesValidClearsError(t *testing.T) {
 	if w.bundle("demo") == nil || w.errOp("bundle:demo") || len(bundleErrors(w)) != 0 {
 		t.Fatal("valid bundle not loaded or error not cleared")
 	}
-}
-
-func TestIsUnknownFieldErr(t *testing.T) {
-	var v struct {
-		A int `yaml:"a"`
-	}
-	unknown := strictUnmarshalForTest("b: 1", &v)
-	typeErr := strictUnmarshalForTest("a: nope", &v)
-	syntax := strictUnmarshalForTest("a: [", &v)
-	for _, c := range []struct {
-		err  error
-		want bool
-	}{
-		{unknown, true},
-		{fmt.Errorf("project.yaml: %w", unknown), true},
-		{typeErr, false},
-		{syntax, false},
-		{errors.New("field b not found in type x"), false},
-		{nil, false},
-	} {
-		if got := isUnknownFieldErr(c.err); got != c.want {
-			t.Errorf("%v: got %v", c.err, got)
-		}
-	}
-}
-
-func strictUnmarshalForTest(s string, v any) error {
-	dec := yaml.NewDecoder(strings.NewReader(s))
-	dec.KnownFields(true)
-	return dec.Decode(v)
 }

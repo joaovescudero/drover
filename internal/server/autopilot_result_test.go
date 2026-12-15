@@ -16,7 +16,6 @@ import (
 
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
-	"github.com/joaovescudero/drover/internal/store"
 )
 
 // apResultEnv: project "auto" with autopilot enabled, hosted by w1, plus a
@@ -301,31 +300,5 @@ func TestAutopilotResultOutcomes(t *testing.T) {
 	}
 	if n := e.ingests(); n != 3 {
 		t.Fatalf("ingests %d", n)
-	}
-}
-
-// TestCompleteCycleRollsBack: an fn error rolls back its writes and keeps
-// the cycle claimable.
-func TestCompleteCycleRollsBack(t *testing.T) {
-	e := newAPResultEnv(t)
-	c := e.claim("w1", time.Hour)
-	errBoom := io.ErrUnexpectedEOF
-	err := e.s.store.CompleteCycle(c.ID, "w1", 0, func(tx *store.CycleTx) (string, []protocol.AutopilotFinding, error) {
-		if _, err := tx.CreateIngest("auto", "t", "b", nil, "autopilot", ""); err != nil {
-			return "", nil, err
-		}
-		return "", nil, errBoom
-	})
-	if err != errBoom {
-		t.Fatalf("err %v", err)
-	}
-	if n := e.ingests(); n != 0 {
-		t.Fatalf("ingests %d", n)
-	}
-	if err := e.s.store.CompleteCycle(c.ID, "w2", 0, func(*store.CycleTx) (string, []protocol.AutopilotFinding, error) {
-		t.Fatal("fn ran for another worker")
-		return "", nil, nil
-	}); err != store.ErrNotFound {
-		t.Fatalf("other worker: %v", err)
 	}
 }

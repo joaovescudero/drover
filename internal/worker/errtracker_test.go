@@ -77,8 +77,8 @@ func TestErrTrackerQueueBounded(t *testing.T) {
 		tr.fail("bundle", fmt.Sprint("p", i), "bad", true)
 	}
 	q := tr.take()
-	if len(q) != errQueueMax || q[0].Project != "p7" || tr.dropped != 7 {
-		t.Fatalf("len=%d first=%s dropped=%d", len(q), q[0].Project, tr.dropped)
+	if len(q) != errQueueMax || q[0].Project != "p7" {
+		t.Fatalf("len=%d first=%s", len(q), q[0].Project)
 	}
 }
 

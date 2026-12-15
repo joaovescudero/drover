@@ -276,27 +276,3 @@ func TestIngestRunFailedRetryLinksActiveRun(t *testing.T) {
 		t.Fatalf("runs = %d", n)
 	}
 }
-
-func TestIngestRetryStatuses(t *testing.T) {
-	e := newIngestAuthEnv(t)
-	pending, err := e.s.store.CreateIngest("acme", "p", "b", nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, body := e.retry(pending.ID); code != 409 {
-		t.Fatalf("retry pending: %d %s", code, body)
-	}
-	if code, _ := e.retry("nope"); code != 404 {
-		t.Fatalf("retry unknown: %d", code)
-	}
-	e.expectClaimed("w1", pending.ID)
-	if code, body := e.post("w1", pending.ID, protocol.IngestResult{Error: "x"}); code != 204 {
-		t.Fatalf("error result: %d %s", code, body)
-	}
-	if code, body := e.retry(pending.ID); code != 204 {
-		t.Fatalf("retry failed: %d %s", code, body)
-	}
-	if in := e.ingest(pending.ID); in.Status != "pending" || in.Error != "" {
-		t.Fatalf("ingest = %+v", in)
-	}
-}

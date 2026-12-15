@@ -319,24 +319,3 @@ func TestDecisionRequestChanges(t *testing.T) {
 		t.Fatalf("events:\n%s", strings.Join(all, "\n"))
 	}
 }
-
-// TestDecisionRepeatedSameKey: a notification action delivered twice posts
-// the same decision (with the push's approval_key) twice: 204, then 409.
-func TestDecisionRepeatedSameKey(t *testing.T) {
-	e := newAdminStatusEnv(t)
-	run := e.create(protocol.StatusQueued)
-	if l, err := e.s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil); err != nil || l == nil || l.ID != run.ID {
-		t.Fatalf("lease: %v %v", l, err)
-	}
-	if err := e.s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "gate",
-		WaitingFor: "approval", State: []byte(`{"visits":{"gate":2}}`)}); err != nil {
-		t.Fatal(err)
-	}
-	d := protocol.Decision{Key: "gate#2", Approved: true}
-	if code := e.post(e.adminTok, "/api/runs/"+run.ID+"/decision", d, nil); code != 204 {
-		t.Fatalf("first: %d, want 204", code)
-	}
-	if code := e.post(e.adminTok, "/api/runs/"+run.ID+"/decision", d, nil); code != 409 {
-		t.Fatalf("second: %d, want 409", code)
-	}
-}

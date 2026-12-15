@@ -58,18 +58,37 @@ func TestGitHubCloneAndCreds(t *testing.T) {
 	if u, p := g.GitCredentials(); u != "x-access-token" || p != testToken {
 		t.Errorf("creds = %s", u)
 	}
-	if g.gqlURL != "https://api.github.com/graphql" {
-		t.Errorf("gql = %s", g.gqlURL)
-	}
 	ghes, err := NewGitHub(config.RepoConfig{Owner: "acme", Repo: "app", Token: "secret:GH", APIURL: "https://ghe.corp.io/api/v3/", GitUser: "bot"}, sec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ghes.CloneURL() != "https://ghe.corp.io/acme/app.git" || ghes.gqlURL != "https://ghe.corp.io/api/graphql" {
-		t.Errorf("ghes clone=%s gql=%s", ghes.CloneURL(), ghes.gqlURL)
+	if ghes.CloneURL() != "https://ghe.corp.io/acme/app.git" {
+		t.Errorf("ghes clone=%s", ghes.CloneURL())
 	}
 	if u, _ := ghes.GitCredentials(); u != "bot" {
 		t.Errorf("git user = %s", u)
+	}
+}
+
+// On GHES the REST base is /api/v3 and GraphQL lives at /api/graphql.
+func TestGitHubEnterpriseGraphQLEndpoint(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		writeJSON(w, map[string]any{"data": map[string]any{}})
+	}))
+	defer srv.Close()
+	sec := secrets.NewStatic("p", map[string]string{"GH": testToken})
+	g, err := NewGitHub(config.RepoConfig{Owner: "acme", Repo: "app", Token: "secret:GH", APIURL: srv.URL + "/api/v3/"}, sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := model.Comment{ID: "1", Kind: model.CommentInline, ThreadID: "T1"}
+	if err := g.Reply(context.Background(), &model.PullRequest{Number: 3}, c, "ok", true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(paths, ",") != "/api/v3/repos/acme/app/pulls/3/comments/1/replies,/api/graphql" {
+		t.Errorf("paths = %v", paths)
 	}
 }
 

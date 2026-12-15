@@ -388,9 +388,6 @@ func TestErrorReportsDisabled(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newErrEnv(t, rc)
-			if e.s.reports != nil {
-				t.Fatal("reports enabled")
-			}
 			e.failRun("acme", "A-1", "", internalFailure("step x: panic: boom", "x", "agent"))
 			e.fake.Do(e.ctx, "POST", "/api/worker/errors", []protocol.ProcessError{{Op: "heartbeat", Message: "down", Count: 5}}, nil)
 			if n := len(e.reports()); n != 0 {

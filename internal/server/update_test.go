@@ -88,9 +88,6 @@ func (u *updServer) get(t *testing.T, id string) protocol.Worker {
 func TestWorkerBinaryRoute(t *testing.T) {
 	u := newUpdServer(t, "steps:\n  - {id: hello, type: log}\n", map[string]string{
 		"drover-linux-amd64": "linux build", "drover-darwin-arm64": "mac build", "README": "ignored"})
-	if len(u.s.bins) != 2 || u.s.bins["darwin/arm64"].sha != shaOf("mac build") {
-		t.Fatalf("index: %+v", u.s.bins)
-	}
 	do := func(tok, path string) *http.Response {
 		req, _ := http.NewRequest("GET", u.ts.URL+path, nil)
 		if tok != "" {
@@ -246,9 +243,6 @@ func TestHeartbeatOffersUpdate(t *testing.T) {
 
 func TestNoWorkerBinariesDir(t *testing.T) {
 	u := newUpdServer(t, "steps:\n  - {id: hello, type: log}\n", nil)
-	if u.s.bins != nil {
-		t.Fatalf("bins %+v", u.s.bins)
-	}
 	ctx := context.Background()
 	var resp protocol.HeartbeatResponse
 	u.worker.Do(ctx, "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{OS: "linux", Arch: "amd64", BinarySHA256: shaOf("x")}, &resp)

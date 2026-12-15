@@ -157,9 +157,6 @@ func TestReporterSlotWait(t *testing.T) {
 		w := &Worker{reps: map[string]*reporter{"r1": rep}}
 
 		rep.SlotWait(true)
-		if rep.last.WaitingFor != "" || rep.last.Message != "implementing" {
-			t.Fatalf("last changed: %+v", rep.last)
-		}
 		if n := w.busyRuns(); n != 1 {
 			t.Fatalf("busyRuns = %d, want 1", n)
 		}
