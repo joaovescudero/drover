@@ -2,7 +2,8 @@ name: image
 # Control plane image on GHCR, built from a release tag:
 #   ghcr.io/<owner>/drover:<version>, :<major>.<minor> and :latest
 # Called by release.yml on every release; run it by hand to (re)publish an
-# existing tag. When the DOKPLOY_* secrets are set it then redeploys Dokploy.
+# existing tag. Then it points the `deploy` branch at the tag, which Dokploy
+# watches (autodeploy) to pull :latest.
 on:
   workflow_call:
     inputs:
@@ -16,7 +17,7 @@ on:
         type: string
         required: true
 permissions:
-  contents: read
+  contents: write
   packages: write
 concurrency:
   group: image
@@ -54,17 +55,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Redeploy on Dokploy
-        env:
-          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
-          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
-          DOKPLOY_COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
-        run: |
-          if [ -z "$DOKPLOY_URL" ] || [ -z "$DOKPLOY_API_KEY" ] || [ -z "$DOKPLOY_COMPOSE_ID" ]; then
-            echo "DOKPLOY_* secrets not set; skipping redeploy"
-            exit 0
-          fi
-          curl -fsS -X POST "${DOKPLOY_URL%/}/api/compose.deploy" \
-            -H "x-api-key: $DOKPLOY_API_KEY" \
-            -H 'Content-Type: application/json' \
-            -d "{\"composeId\":\"$DOKPLOY_COMPOSE_ID\"}"
+      # Dokploy autodeploys from the `deploy` branch, which only moves here,
+      # after the image exists. No Dokploy credentials in this repo.
+      - name: Move the deploy branch to this release
+        run: git push --force origin "HEAD:refs/heads/deploy"

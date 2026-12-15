@@ -70,7 +70,7 @@ The same `compose.yaml` runs on Dokploy (Traefik does the HTTPS). It pulls the
 latest released image; the repo only provides the compose file and `server.yaml`.
 
 1. **Create Service → Compose**, GitHub/Git provider pointing at this repo,
-   branch `main`, **Compose Path** `./deploy/docker/compose.yaml`.
+   branch `deploy` (see step 6), **Compose Path** `./deploy/docker/compose.yaml`.
 2. **Environment**: `DROVER_ADMIN_TOKEN`, `DROVER_WORKER_MAC_TOKEN`
    (generate each one with `openssl rand -hex 24` or `drover token`), `TZ`,
    and `DROVER_VERSION` to pin a release instead of `latest`. Do not use files in `deploy/docker/workers/`:
@@ -86,14 +86,10 @@ latest released image; the repo only provides the compose file and `server.yaml`
    on its own (see [Projects from an external source](project-sources.md#projects-from-an-external-source)).
 5. Deploy. Data lives in the `drover-data` volume, which survives
    redeploys. Do not increase replicas (SQLite).
-6. **Deploy on release**: turn **Autodeploy** off (a push to `main` is not a
-   release; the release PR merge would redeploy before the new image exists).
-   Instead, CI redeploys after publishing the image: create an API key in
-   Dokploy (**Settings → Profile → API/CLI**), copy the compose id from the
-   service URL (`.../services/compose/<composeId>`) and add the repo secrets
-   `DOKPLOY_URL` (e.g. `https://dokploy.example.com`), `DOKPLOY_API_KEY` and
-   `DOKPLOY_COMPOSE_ID`. Without them the image is still published; redeploy by
-   hand to pick it up.
+6. **Deploy on release**: point the service at the **`deploy`** branch
+   (step 1) with **Autodeploy** on. CI moves `deploy` to the release tag only
+   after `:latest` is published, so every release redeploys exactly once and a
+   push to `main` never does. No Dokploy credentials live in GitHub.
 
 On the workers: `server: https://<domain>` and `token:` equal to
 `DROVER_WORKER_<ID>_TOKEN`; dashboard/CLI with the admin token.
