@@ -58,14 +58,11 @@ CREATE TABLE IF NOT EXISTS queue_events (
 CREATE INDEX IF NOT EXISTS queue_events_queue ON queue_events(queue_id, id);
 `
 
-// ErrQueueAction wraps an operator action the state machine refused.
 var ErrQueueAction = errors.New("queue action refused")
 
-// QueueConfig is what advancing a queue needs from its project's config.
 type QueueConfig struct {
 	HoldLabels []string
-	// Route picks the repo of a new item run ("" lets the worker route it).
-	Route func(model.Task) string
+	Route      func(model.Task) string
 }
 
 const queueCols = `id, project, parent_key, parent_title, parent_url, parent_run, state, problem, created_at, updated_at, synced_at`
@@ -89,9 +86,6 @@ func scanQueue(sc interface{ Scan(...any) error }) (*protocol.Queue, error) {
 	return &q, nil
 }
 
-// CreateQueue opens a queue for a parent task in the proposed state, or
-// returns the open queue that already exists for it (created false). Its
-// items come from the next tracker read (SyncQueue).
 func (s *Store) CreateQueue(project, parentKey, title, url, parentRun, reason string) (*protocol.Queue, bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -104,7 +98,6 @@ func (s *Store) CreateQueue(project, parentKey, title, url, parentRun, reason st
 			if _, err := tx.Exec(`UPDATE queues SET parent_run=? WHERE id=?`, parentRun, existing.ID); err != nil {
 				return nil, false, err
 			}
-			// the parent run's queue ref (GET /api/runs) changed too
 			if err := recordChange(tx, ChangeQueue, existing.ID); err != nil {
 				return nil, false, err
 			}
@@ -143,7 +136,6 @@ func (s *Store) CreateQueue(project, parentKey, title, url, parentRun, reason st
 	return q, true, err
 }
 
-// GetQueue returns a queue with its items (and their runs) and history.
 func (s *Store) GetQueue(id string) (*protocol.Queue, error) {
 	q, err := scanQueue(s.db.QueryRow(`SELECT `+queueCols+` FROM queues WHERE id=?`, id))
 	if err != nil {
@@ -198,8 +190,6 @@ func (s *Store) queueItems(id string) ([]protocol.QueueItem, error) {
 	return out, rows.Err()
 }
 
-// ListQueues returns queues with their items, newest first. Without all,
-// only open ones (not done or cancelled).
 func (s *Store) ListQueues(project string, all bool) ([]*protocol.Queue, error) {
 	q := `SELECT ` + queueCols + ` FROM queues WHERE 1=1`
 	var args []any
@@ -236,7 +226,6 @@ func (s *Store) ListQueues(project string, all bool) ([]*protocol.Queue, error) 
 	return out, nil
 }
 
-// OpenQueueTargets lists open queues of a project, for the worker to read.
 func (s *Store) OpenQueueTargets(project string) ([]protocol.QueueTarget, error) {
 	rows, err := s.db.Query(`SELECT id, parent_key FROM queues WHERE project=? AND state NOT IN ('done','cancelled') ORDER BY created_at`, project)
 	if err != nil {
@@ -254,7 +243,6 @@ func (s *Store) OpenQueueTargets(project string) ([]protocol.QueueTarget, error)
 	return out, rows.Err()
 }
 
-// OpenQueues lists (id, project) of every open queue.
 func (s *Store) OpenQueues() (map[string]string, error) {
 	rows, err := s.db.Query(`SELECT id, project FROM queues WHERE state NOT IN ('done','cancelled')`)
 	if err != nil {
@@ -272,8 +260,6 @@ func (s *Store) OpenQueues() (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// QueuedTaskKeys returns the task keys owned by open queues of a project
-// (parents and items that have not left): intake leaves them to the queue.
 func (s *Store) QueuedTaskKeys(project string) (map[string]bool, error) {
 	rows, err := s.db.Query(`SELECT q.parent_key FROM queues q WHERE q.project=? AND q.state NOT IN ('done','cancelled')
 		UNION SELECT i.key FROM queue_items i JOIN queues q ON q.id=i.queue_id
@@ -293,8 +279,6 @@ func (s *Store) QueuedTaskKeys(project string) (map[string]bool, error) {
 	return out, rows.Err()
 }
 
-// QueueRefs maps run ids to the queue they belong to (item runs) or proposed
-// (parent runs).
 func (s *Store) QueueRefs(runIDs []string) (map[string]*protocol.QueueRef, error) {
 	out := map[string]*protocol.QueueRef{}
 	if len(runIDs) == 0 {
@@ -322,24 +306,19 @@ func (s *Store) QueueRefs(runIDs []string) (map[string]*protocol.QueueRef, error
 			return nil, err
 		}
 		r.Parent = parent == 1
-		out[runID] = r // newest queue wins
+		out[runID] = r
 	}
 	return out, rows.Err()
 }
 
-// SyncQueue applies a worker's tracker read to a queue and advances it.
 func (s *Store) SyncQueue(id string, snap protocol.QueueSnapshot, cfg QueueConfig) error {
 	return s.advanceQueue(id, cfg, nil, &snap)
 }
 
-// AdvanceQueue re-derives a queue from its runs (no tracker read) and starts
-// the items that became free.
 func (s *Store) AdvanceQueue(id string, cfg QueueConfig) error {
 	return s.advanceQueue(id, cfg, nil, nil)
 }
 
-// ActQueue applies an operator action (queue.Action*) and advances the
-// queue. A refused action returns an error wrapping ErrQueueAction.
 func (s *Store) ActQueue(id, action, item, reason string, cfg QueueConfig) error {
 	return s.advanceQueue(id, cfg, func(q *queue.Queue, items []*queue.Item) ([]queue.Change, error) {
 		ch, err := queue.Act(q, items, action, item, reason)
@@ -383,10 +362,6 @@ func loadQueue(tx *sql.Tx, id string) (*queue.Queue, queueMeta, []*queue.Item, e
 	return q, queueMeta{pq.ParentTitle, pq.ParentURL}, items, rows.Err()
 }
 
-// advanceQueue is the only writer of queue state: in one transaction it
-// loads the queue, applies act (an operator action), reconciles it with the
-// tracker read (snap) and the runs, starts the free items and records every
-// change in queue_events. Any refused transition rolls everything back.
 func (s *Store) advanceQueue(id string, cfg QueueConfig, act func(*queue.Queue, []*queue.Item) ([]queue.Change, error), snap *protocol.QueueSnapshot) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -475,9 +450,6 @@ func (s *Store) advanceQueue(id string, cfg QueueConfig, act func(*queue.Queue, 
 			b2i(it.Held), b2i(it.Closed), it.RunID, now); err != nil {
 			return err
 		}
-		// A fresh tracker read also refreshes the OS requirement of the
-		// item's run while it still waits in the queue. A label that became
-		// invalid is left to the worker's check at the start of the run.
 		if snap != nil && it.RunID != "" {
 			if goos, err := model.RequiredOS(it.Task.Labels); err == nil {
 				res, err := tx.Exec(`UPDATE runs SET requires_os=? WHERE id=? AND status='queued' AND requires_os<>?`, goos, it.RunID, goos)
@@ -525,9 +497,6 @@ func insertQueueEvents(tx *sql.Tx, id string, now int64, changes []queue.Change)
 	return nil
 }
 
-// queueRunFacts returns, per item key, the run to follow: the task's active
-// run if there is one (a run started by hand or retried counts), else the
-// run linked before.
 func queueRunFacts(tx *sql.Tx, project string, items map[string]*queue.Item) (map[string]queue.Run, error) {
 	out := map[string]queue.Run{}
 	for key, it := range items {
@@ -548,8 +517,6 @@ func queueRunFacts(tx *sql.Tx, project string, items map[string]*queue.Item) (ma
 	return out, nil
 }
 
-// startQueueItem creates the queued run of a free item (and marks the task
-// seen, so intake never starts it a second time).
 func startQueueItem(tx *sql.Tx, q *queue.Queue, it *queue.Item, cfg QueueConfig, now int64) (string, error) {
 	t := it.Task
 	if t.Key == "" {

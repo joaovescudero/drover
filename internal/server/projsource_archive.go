@@ -24,39 +24,32 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// Archive limits (vars so tests can lower them).
 var (
 	archiveMaxDownload int64 = 50 << 20
 	archiveMaxExtract  int64 = 100 << 20
 	archiveMaxEntries        = 10000
 
-	// archiveTransport is the HTTP transport of the archive source (nil =
-	// http.DefaultTransport; tests trust their TLS server with it).
 	archiveTransport http.RoundTripper
 )
 
-// archiveSource downloads a .tar.gz/.zip and keeps it extracted in
-// <base>/archive/current. A new file is extracted into a temp dir and
-// swapped in with a rename under reloadMu.
 type archiveSource struct {
 	url, path      string
 	header, scheme string
 	user           string
 	hasAuth        bool
-	base           string // <data_dir>/projects-source/archive
+	base           string
 	client         *http.Client
 	mask           func(string) string
 	st             archiveState
-	loaded         bool // current holds a good extraction
+	loaded         bool
 }
 
-// archiveState is <base>/state.json (no credential in it).
 type archiveState struct {
-	URL          string `json:"url"` // display URL (no query): a different source discards the state
+	URL          string `json:"url"`
 	ETag         string `json:"etag,omitempty"`
 	LastModified string `json:"last_modified,omitempty"`
 	SHA256       string `json:"sha256"`
-	Prefix       string `json:"prefix,omitempty"` // single top dir removed from the archive
+	Prefix       string `json:"prefix,omitempty"`
 }
 
 func newArchiveSource(c *ProjectsSourceConfig, base string) *archiveSource {
@@ -71,9 +64,6 @@ func newArchiveSource(c *ProjectsSourceConfig, base string) *archiveSource {
 	return a
 }
 
-// checkRedirect drops the credential when a redirect leaves the original
-// host (or https). net/http only drops Authorization by itself, never a
-// custom header such as PRIVATE-TOKEN.
 func (a *archiveSource) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
@@ -168,7 +158,7 @@ func (a *archiveSource) fetch(ctx context.Context, token string) (func(context.C
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
-			err = ue.Err // the URL may carry a signed query
+			err = ue.Err
 		}
 		return nil, fmt.Errorf("GET %s: %v", displayURL(a.url), err)
 	}
@@ -243,9 +233,6 @@ func (a *archiveSource) fetch(ctx context.Context, token string) (func(context.C
 	}, nil
 }
 
-// archivePrefix returns the single top directory to strip (GitHub tarballs:
-// owner-repo-sha/) and checks that the source path exists. A lone top dir
-// that is itself a project (has project.yaml) is kept when path is ".".
 func archivePrefix(dir, path string) (string, error) {
 	isDir := func(p string) bool { fi, err := os.Stat(p); return err == nil && fi.IsDir() }
 	ents, err := os.ReadDir(dir)
@@ -269,8 +256,6 @@ func archivePrefix(dir, path string) (string, error) {
 	return prefix, nil
 }
 
-// safeEntryName validates an archive entry name: relative, no "..". It
-// returns "" for the root entry itself.
 func safeEntryName(name string) (string, error) {
 	n := strings.ReplaceAll(name, "\\", "/")
 	if strings.HasPrefix(n, "/") || (len(n) > 1 && n[1] == ':') {
@@ -291,9 +276,6 @@ func safeEntryName(name string) (string, error) {
 	return c, nil
 }
 
-// extractArchive detects the format by its first bytes (gzip'd tar or zip)
-// and extracts regular files and dirs only (symlinks, hard links and
-// devices are skipped), within the entry and size limits.
 func extractArchive(f *os.File, size int64, dst string) error {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -383,7 +365,7 @@ func extractTar(tr *tar.Reader, dst string) error {
 			if err := b.write(filepath.Join(dst, name), tr); err != nil {
 				return err
 			}
-		default: // symlink, hard link, device, fifo: ignored
+		default:
 		}
 	}
 }
@@ -417,7 +399,7 @@ func extractZip(zr *zip.Reader, dst string) error {
 			if err != nil {
 				return err
 			}
-		default: // symlink, device: ignored
+		default:
 		}
 	}
 	return nil

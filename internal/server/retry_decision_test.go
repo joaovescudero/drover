@@ -16,8 +16,6 @@ import (
 	"github.com/joaovescudero/drover/internal/worker"
 )
 
-// retryHarness is a real control plane plus one worker running a project with
-// the given workflow, and one run for task ACME-1.
 type retryHarness struct {
 	t     *testing.T
 	ctx   context.Context
@@ -100,7 +98,6 @@ func (h *retryHarness) retry(from string) {
 	if _, err := h.admin.Do(h.ctx, "POST", "/api/runs/"+h.runID+"/retry", protocol.RetryRequest{FromStep: from}, nil); err != nil {
 		h.t.Fatal(err)
 	}
-	// Right after the retry no decision (and no cancel) is left to replay.
 	c, err := h.s.store.Control(h.runID)
 	if err != nil || len(c.Decisions) != 0 || c.Cancelled {
 		h.t.Fatalf("control after retry = %+v %v", c, err)
@@ -120,15 +117,12 @@ func (h *retryHarness) events() string {
 	return strings.Join(all, "\n")
 }
 
-// waitingAt reports whether the run waits for a fresh human decision at key.
 func waitingAt(kind, key string) func(d retryDetail) bool {
 	return func(d retryDetail) bool {
 		return d.Run.Status == protocol.StatusRunning && d.Run.WaitingFor == kind && d.ApprovalKey == key && d.DecisionPending == nil
 	}
 }
 
-// TestRetryAfterRejectionAsksAgain: a rejected approval fails the run; a retry
-// must wait at the gate again instead of replaying the old rejection.
 func TestRetryAfterRejectionAsksAgain(t *testing.T) {
 	h := newRetryHarness(t, `
 steps:
@@ -146,8 +140,6 @@ steps:
 		t.Fatalf("failure message = %q", d.Run.Message)
 	}
 
-	// A retry that cannot requeue (another active run for the task) leaves
-	// the decisions alone.
 	blocker, err := h.s.store.CreateRun("acme", "ACME-1", "t", "", "", protocol.StatusPending, nil)
 	if err != nil || blocker == nil {
 		t.Fatalf("create blocker: %v", err)
@@ -163,9 +155,6 @@ steps:
 	}
 
 	h.retry("@start")
-	// A stale tab posting the old key right after the retry must be refused
-	// and store nothing: the run is queued or waiting at pre#1, never at
-	// gate#1 yet, so the 409 is either "not waiting" or "stale".
 	if _, err := h.admin.Do(h.ctx, "POST", "/api/runs/"+h.runID+"/decision",
 		protocol.Decision{Key: "gate#1", Approved: true, Comment: "stale"}, nil); err == nil || !strings.Contains(err.Error(), ": 409 ") {
 		t.Fatalf("stale decision after retry: err=%v", err)
@@ -176,7 +165,7 @@ steps:
 	h.waitFor("pre approval after retry", waitingAt("approval", "pre#1"))
 	h.decide(protocol.Decision{Key: "pre#1", Approved: true, Comment: "pre again"})
 	h.waitFor("approval after retry", waitingAt("approval", "gate#1"))
-	time.Sleep(500 * time.Millisecond) // give a stale decision time to be (wrongly) applied
+	time.Sleep(500 * time.Millisecond)
 	if d := h.waitFor("still waiting", func(retryDetail) bool { return true }); !waitingAt("approval", "gate#1")(d) {
 		t.Fatalf("retried run did not keep waiting: status=%s waiting=%s msg=%q", d.Run.Status, d.Run.WaitingFor, d.Run.Message)
 	}
@@ -194,12 +183,7 @@ steps:
 	}
 }
 
-// TestRetryAfterApprovalAndLaterFailureAsksAgain: an approved gate followed by
-// a failing step; retrying from the start must stop at the gate again instead
-// of reusing the old approval.
 func TestRetryAfterApprovalAndLaterFailureAsksAgain(t *testing.T) {
-	// boom only runs when the gate comment is "first" and always fails
-	// (shell with no workspace), so the first attempt fails after the gate.
 	h := newRetryHarness(t, `
 steps:
   - {id: hello, type: log, with: {message: hi}}
@@ -228,7 +212,6 @@ steps:
 	}
 }
 
-// TestRetryAfterAskRejectionAsksAgain: the same applies to ask steps.
 func TestRetryAfterAskRejectionAsksAgain(t *testing.T) {
 	h := newRetryHarness(t, `
 steps:

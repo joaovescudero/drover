@@ -11,28 +11,14 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// ErrNotClosable: the run is not failed, or it is already closed (and its
-// external part is not in a state a retry handles).
 var ErrNotClosable = errors.New("run not closable")
 
-// ErrCloseInProgress: a worker holds the run's close job with a live lease;
-// retry after it finishes or the lease expires.
 var ErrCloseInProgress = errors.New("close in progress")
 
-// CloseLease is how long a worker holds a close job without renewing it
-// (heartbeat ActiveCloses) before another worker of the project may take it.
 const CloseLease = 5 * time.Minute
 
-// clearCloseSQL resets every close_* column: a retried run is a normal run
-// again. RetryRun refuses while a worker holds the close job with a live lease.
 const clearCloseSQL = `closed_at=0, close_status='', close_comment='', close_pr=0, close_error='', close_lease_until=0, close_worker='', close_done=''`
 
-// CloseRun closes a failed run: it leaves the attention areas right away and
-// its external part (tracker comment/transition, PR) is queued for a worker
-// (close_status pending). taskExternal tells whether the task lives in an
-// external tracker; when it does not and there is no PR to close the external
-// part is skipped. One conditional update, so of two racing closes (or a
-// close and a retry) only one wins. Returns ErrNotFound or ErrNotClosable.
 func (s *Store) CloseRun(id, comment string, closePR, taskExternal bool) error {
 	now := time.Now().UnixMilli()
 	n, err := s.execChange(ChangeRun, id, `UPDATE runs SET closed_at=?, close_comment=?,
@@ -58,9 +44,6 @@ func (s *Store) notClosable(id string) error {
 	return ErrNotClosable
 }
 
-// RetryClose queues again the external part of a closed run whose last
-// attempt failed. close_done is kept, so the retry skips the steps already
-// finished. Returns ErrNotFound or ErrNotClosable.
 func (s *Store) RetryClose(id string) error {
 	n, err := s.execChange(ChangeRun, id, `UPDATE runs SET close_status='pending', close_error='', close_lease_until=0, close_worker='', updated_at=?
 		WHERE id=? AND status='failed' AND closed_at>0 AND close_status='failed'`, time.Now().UnixMilli(), id)
@@ -73,8 +56,6 @@ func (s *Store) RetryClose(id string) error {
 	return nil
 }
 
-// HasPendingCloses reports whether any of the projects has a close job a
-// worker could claim now.
 func (s *Store) HasPendingCloses(projects []string) (bool, error) {
 	if len(projects) == 0 {
 		return false, nil
@@ -88,8 +69,6 @@ func (s *Store) HasPendingCloses(projects []string) (bool, error) {
 	return n > 0, err
 }
 
-// ClaimCloses hands the pending close jobs of the given projects (and the
-// ones whose worker stopped renewing the lease) to a worker.
 func (s *Store) ClaimCloses(workerID string, projects []string) ([]*protocol.CloseJob, error) {
 	if len(projects) == 0 {
 		return nil, nil
@@ -119,8 +98,6 @@ func (s *Store) ClaimCloses(workerID string, projects []string) ([]*protocol.Clo
 	return out, rows.Err()
 }
 
-// claimCloses marks the claimable close jobs as processing by the worker
-// (args/ph as built by ClaimCloses) and records a run change for each.
 func (s *Store) claimCloses(args []any, ph string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -139,7 +116,6 @@ func (s *Store) claimCloses(args []any, ph string) error {
 	return s.commit(tx)
 }
 
-// scanExtra appends destinations for columns selected after runCols.
 type scanExtra struct {
 	sc    interface{ Scan(...any) error }
 	extra []any
@@ -147,7 +123,6 @@ type scanExtra struct {
 
 func (x scanExtra) Scan(dest ...any) error { return x.sc.Scan(append(dest, x.extra...)...) }
 
-// RenewCloses extends the lease of the close jobs workerID still works on.
 func (s *Store) RenewCloses(workerID string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -157,19 +132,12 @@ func (s *Store) RenewCloses(workerID string, ids []string) error {
 	return err
 }
 
-// ClosingBy reports whether workerID holds the close job of a run.
 func (s *Store) ClosingBy(id, workerID string) bool {
 	var n int
 	s.db.QueryRow(`SELECT COUNT(*) FROM runs WHERE id=? AND close_worker=? AND close_status='processing'`, id, workerID).Scan(&n)
 	return n > 0
 }
 
-// FinishClose records the outcome of a close job. Only the worker holding it
-// may finish it: a run retried after its lease expired (close_* cleared) or a
-// job re-claimed by another worker makes it return an error wrapping
-// ErrNotFound and change nothing; any other error is a store failure. Notes (writes kept internal) are appended to the run state in the
-// same transaction. done (the steps finished so far) is merged with the
-// stored ones, so a report listing fewer steps loses none.
 func (s *Store) FinishClose(id, workerID string, ok bool, errMsg string, notes []protocol.Note, done []string) error {
 	status := protocol.CloseDone
 	if !ok {
@@ -214,7 +182,6 @@ func (s *Store) FinishClose(id, workerID string, ok bool, errMsg string, notes [
 	return s.commit(tx)
 }
 
-// splitDone parses the stored close_done list.
 func splitDone(s string) []string {
 	var out []string
 	for _, p := range strings.Split(s, ",") {
@@ -225,7 +192,6 @@ func splitDone(s string) []string {
 	return out
 }
 
-// mergeDone is the union of a and b, in order, without duplicates or blanks.
 func mergeDone(a, b []string) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -240,8 +206,6 @@ func mergeDone(a, b []string) []string {
 	return out
 }
 
-// appendNotes adds notes to the run state's "notes" list, keeping every
-// other state field as is.
 func appendNotes(tx queryer, id string, notes []protocol.Note) error {
 	var raw string
 	if err := tx.QueryRow(`SELECT state FROM runs WHERE id=?`, id).Scan(&raw); err != nil {

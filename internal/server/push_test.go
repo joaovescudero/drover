@@ -35,7 +35,6 @@ func writeP8(t *testing.T, dir string) string {
 	return path
 }
 
-// apnsReq is one request the fake APNs got.
 type apnsReq struct {
 	env, token string
 	header     http.Header
@@ -47,7 +46,7 @@ type fakeAPNsServer struct {
 	*httptest.Server
 	mu    sync.Mutex
 	reqs  []apnsReq
-	reply func(r apnsReq, w http.ResponseWriter) // nil: 200
+	reply func(r apnsReq, w http.ResponseWriter)
 }
 
 func (f *fakeAPNsServer) take() []apnsReq {
@@ -61,10 +60,10 @@ func (f *fakeAPNsServer) take() []apnsReq {
 type pushEnv struct {
 	*adminStatusEnv
 	apns    *fakeAPNsServer
-	jobs    chan pushJob // finished jobs
+	jobs    chan pushJob
 	mu      sync.Mutex
 	reports []errorReport
-	waits   []time.Duration // backoff sleeps
+	waits   []time.Duration
 }
 
 const pushBundle = "com.example.app"
@@ -98,7 +97,7 @@ func newPushEnv(t *testing.T) *pushEnv {
 		if r.ProtoMajor != 2 {
 			t.Errorf("APNs request over HTTP/%d", r.ProtoMajor)
 		}
-		parts := strings.Split(r.URL.Path, "/") // "", env, "3", "device", token
+		parts := strings.Split(r.URL.Path, "/")
 		raw, _ := io.ReadAll(r.Body)
 		req := apnsReq{env: parts[1], token: parts[4], header: r.Header.Clone(), raw: raw}
 		json.Unmarshal(raw, &req.payload)
@@ -144,7 +143,6 @@ func (e *pushEnv) register(tok, env, bundle, kind, run string) {
 	}
 }
 
-// leased creates a run and leases it to w1.
 func (e *pushEnv) leased(key string) *protocol.Run {
 	e.t.Helper()
 	run, err := e.s.store.CreateRun("acme", key, "Title "+key, "", "", protocol.StatusQueued, nil)
@@ -164,14 +162,11 @@ func (e *pushEnv) update(id string, u protocol.RunUpdate) {
 	}
 }
 
-// next waits for the next finished alert job and returns what APNs got for
-// it (Live Activity jobs and requests are skipped: see nextLA).
 func (e *pushEnv) next() (pushJob, []apnsReq) {
 	e.t.Helper()
 	return e.nextOf("")
 }
 
-// nextLA is next for Live Activity jobs.
 func (e *pushEnv) nextLA() (pushJob, []apnsReq) {
 	e.t.Helper()
 	return e.nextOf(protocol.DeviceKindLiveActivity)
@@ -183,7 +178,6 @@ func (e *pushEnv) nextOf(kind string) (pushJob, []apnsReq) {
 	if kind != "" {
 		pushType = kind
 	}
-	// One sender goroutine: the requests of a job are done when it is.
 	var reqs []apnsReq
 	for {
 		select {
@@ -230,8 +224,6 @@ func TestPushDispatch(t *testing.T) {
 	run := e.leased("A-1")
 	e.register("ee05", "production", pushBundle, "liveactivity", run.ID)
 
-	// Waiting for approval: one APPROVAL push per app device, each to its
-	// environment.
 	e.update(run.ID, waiting("gate", "approval", 1))
 	j, reqs := e.next()
 	if j.event != push.EventApproval || len(reqs) != 2 {
@@ -255,8 +247,6 @@ func TestPushDispatch(t *testing.T) {
 		t.Fatalf("recipients: %v", got)
 	}
 
-	// The worker keeps reporting the same wait: no new push. The next job
-	// (FIFO) is the input wait.
 	e.update(run.ID, waiting("gate", "approval", 1))
 	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "refine", WaitingFor: "input",
 		State: json.RawMessage(`{"visits":{"refine":1},"ask":{"key":"ask#1"}}`)})
@@ -267,7 +257,6 @@ func TestPushDispatch(t *testing.T) {
 		t.Fatalf("input: event %s, %d requests, %s", j.event, len(reqs), reqs[0].raw)
 	}
 
-	// The push's approval_key is the Decision.Key: accepted once, then 409.
 	dec := protocol.Decision{Key: reqs[0].payload["approval_key"].(string), Approved: true, Answers: []string{"x"}}
 	if code := e.post(e.adminTok, "/api/runs/"+run.ID+"/decision", dec, nil); code != 204 {
 		t.Fatalf("decision: %d", code)
@@ -276,7 +265,6 @@ func TestPushDispatch(t *testing.T) {
 		t.Fatalf("repeated decision: %d, want 409", code)
 	}
 
-	// Failed, with a long message: RUN_STATUS, truncated to fit.
 	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusFailed, CurrentStep: "refine", ErrorStep: "build",
 		Message: strings.Repeat("error ", 2000), FailureKind: protocol.FailureTask})
 	j, reqs = e.next()
@@ -292,7 +280,6 @@ func TestPushDispatch(t *testing.T) {
 		}
 	}
 
-	// Cancelled does not notify; the next job is the success of another run.
 	r2 := e.leased("A-2")
 	e.update(r2.ID, protocol.RunUpdate{Status: protocol.StatusCancelled})
 	r3 := e.leased("A-3")
@@ -317,8 +304,6 @@ func TestPushDispatch(t *testing.T) {
 	}
 }
 
-// A run retried waits on the same key again: it left the wait in between,
-// so it notifies again.
 func TestPushApprovalAgainAfterLeavingWait(t *testing.T) {
 	e := newPushEnv(t)
 	e.register("aa01", "sandbox", pushBundle, "device", "")
@@ -359,9 +344,9 @@ func TestPushErrorHandling(t *testing.T) {
 			io.WriteString(w, body)
 		}
 		switch r.token {
-		case "a410": // rejected after it was registered: removed
+		case "a410":
 			fail(410, `{"reason":"Unregistered","timestamp":`+itoa(future)+`}`)
-		case "b410": // registered again after APNs saw it invalid: kept
+		case "b410":
 			fail(410, `{"reason":"ExpiredToken","timestamp":`+itoa(past)+`}`)
 		case "c400":
 			fail(400, `{"reason":"BadDeviceToken"}`)
@@ -371,7 +356,7 @@ func TestPushErrorHandling(t *testing.T) {
 			fail(403, `{"reason":"InvalidProviderToken"}`)
 		case "f500":
 			fail(500, `{"reason":"InternalServerError"}`)
-		case "a429": // throttled twice, then delivered
+		case "a429":
 			if n <= 2 {
 				fail(429, `{"reason":"TooManyRequests"}`)
 			}
@@ -401,7 +386,6 @@ func TestPushErrorHandling(t *testing.T) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// Backoff: 1,2,3 for f500 and 1,2 for a429.
 	if len(e.waits) != 5 {
 		t.Errorf("backoff sleeps: %v", e.waits)
 	}
@@ -425,8 +409,6 @@ func TestPushErrorHandling(t *testing.T) {
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
-// The handler answers 204 while APNs hangs, and the queue drops instead of
-// blocking when full.
 func TestPushDoesNotBlockHandler(t *testing.T) {
 	e := newPushEnv(t)
 	e.register("aa01", "sandbox", pushBundle, "device", "")
@@ -438,7 +420,6 @@ func TestPushDoesNotBlockHandler(t *testing.T) {
 	run := e.leased("A-1")
 	start := time.Now()
 	e.update(run.ID, waiting("gate", "approval", 1))
-	// Each new visit is a new wait; well beyond the queue size.
 	for i := 0; i < pushQueueSize+10; i++ {
 		e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "gate", WaitingFor: "approval",
 			State: json.RawMessage(`{"visits":{"gate":` + itoa(int64(i+2)) + `}}`)})
@@ -447,7 +428,6 @@ func TestPushDoesNotBlockHandler(t *testing.T) {
 		t.Fatalf("updates took %s with APNs blocked", d)
 	}
 
-	// APNs down: still 204.
 	close(release)
 	e.apns.Close()
 	r2 := e.leased("A-2")
@@ -494,7 +474,6 @@ func TestPushConfig(t *testing.T) {
 		}
 	}
 
-	// server.yaml: key_file relative to the file.
 	yml := filepath.Join(dir, "server.yaml")
 	writeFile(t, yml, "admin_token: osenv:T_ADMIN\npush:\n  apns:\n    enabled: true\n    team_id: T\n    key_id: K\n    key_file: AuthKey_KEY1234567.p8\n    bundle_id: com.example.app\n")
 	c, err := LoadConfig(yml)

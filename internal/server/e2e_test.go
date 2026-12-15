@@ -28,9 +28,6 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// TestServerWorkerE2E runs a real control plane and worker over HTTP:
-// manual run -> lease -> events/state -> approval from the admin API ->
-// completion, plus isolation: a worker not allowed by `hosts` never gets it.
 func TestServerWorkerE2E(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "acme")
@@ -70,7 +67,7 @@ steps:
 		}
 		go w.Run(ctx)
 	}
-	startWorker("w2", "T_W2") // not allowed to run acme
+	startWorker("w2", "T_W2")
 	startWorker("w1", "T_W1")
 
 	admin := client.New(ts.URL, adminTok)
@@ -78,7 +75,6 @@ steps:
 	if _, err := admin.Do(ctx, "POST", "/api/runs", protocol.CreateRunRequest{Project: "acme", TaskKey: "ACME-9", Start: true}, &run); err != nil {
 		t.Fatal(err)
 	}
-	// duplicate active run is rejected
 	if _, err := admin.Do(ctx, "POST", "/api/runs", protocol.CreateRunRequest{Project: "acme", TaskKey: "ACME-9"}, nil); err == nil {
 		t.Fatal("expected conflict for duplicate active run")
 	}
@@ -111,7 +107,7 @@ steps:
 		t.Fatalf("state missing feedback: %s", d.Run.State)
 	}
 	var evs []protocol.Event
-	time.Sleep(1500 * time.Millisecond) // reporter flushes every second
+	time.Sleep(1500 * time.Millisecond)
 	admin.Do(ctx, "GET", "/api/runs/"+run.ID+"/events", nil, &evs)
 	var all []string
 	for _, e := range evs {
@@ -123,19 +119,14 @@ steps:
 			t.Errorf("events missing %q:\n%s", want, joined)
 		}
 	}
-	// w2 must never have been handed the project bundle.
 	if _, err := os.Stat(filepath.Join(root, "w2", "projects", "acme")); err == nil {
 		t.Error("worker w2 received project acme despite hosts restriction")
 	}
-	// worker auth cannot hit admin API
 	if _, err := client.New(ts.URL, w1Tok).Do(ctx, "GET", "/api/runs", nil, nil); err == nil {
 		t.Error("worker token accepted on admin API")
 	}
 }
 
-// TestIngestE2E: briefing in the inbox -> worker creates a GitHub issue ->
-// run starts -> refinement question answered via the admin API -> refined
-// spec PATCHed onto the issue.
 func TestIngestE2E(t *testing.T) {
 	var mu sync.Mutex
 	var created map[string]any
@@ -229,8 +220,6 @@ steps:
 		Briefing: "# Add dark mode\nUsers want a dark theme."}, &in); err != nil {
 		t.Fatal(err)
 	}
-	// Sent without a title: the first line stands in until the worker
-	// generates one.
 	if in.Title != "Add dark mode" || !in.TitleAuto {
 		t.Fatalf("derived title = %q auto=%v", in.Title, in.TitleAuto)
 	}
@@ -289,7 +278,6 @@ steps:
 	if d.Run.Status != protocol.StatusSucceeded {
 		t.Fatalf("run = %+v", d.Run)
 	}
-	// The Inbox origin survives the task refresh from the tracker.
 	if !strings.Contains(string(d.Run.State), `"origin":"ingest"`) {
 		t.Errorf("state lost origin: %s", d.Run.State)
 	}
@@ -304,8 +292,6 @@ steps:
 	}
 }
 
-// TestIngestInternalOnly: with external_writes mode internal, a briefing
-// becomes an internal task and run; the tracker API is never called.
 func TestIngestInternalOnly(t *testing.T) {
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

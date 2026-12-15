@@ -23,8 +23,6 @@ func labelsJSON(key string, labels ...string) []byte {
 	return []byte(b + "]}")
 }
 
-// TestCreateRunRequiresOS: the os: label is stored on the run; an invalid or
-// conflicting one creates the run failed (task) with an error event.
 func TestCreateRunRequiresOS(t *testing.T) {
 	s := openTest(t)
 	for _, c := range []struct {
@@ -65,14 +63,12 @@ func TestCreateRunRequiresOS(t *testing.T) {
 		if len(evs) != 1 || evs[0].Kind != "error" || evs[0].Message != c.msg {
 			t.Errorf("%v: events = %+v", c.labels, evs)
 		}
-		// still marked seen
 		if first, _ := s.MarkSeen("p", key); first {
 			t.Errorf("%v: task not marked seen", c.labels)
 		}
 	}
 }
 
-// TestLeaseRequiresOS: the lease matrix of worker OS x requires_os.
 func TestLeaseRequiresOS(t *testing.T) {
 	for _, c := range []struct {
 		workerOS, label string
@@ -109,8 +105,6 @@ func TestLeaseRequiresOS(t *testing.T) {
 	}
 }
 
-// TestLeaseRequiresOSNoStarvation: more than the candidate limit of runs
-// for another OS ahead of it does not hide a run any worker may take.
 func TestLeaseRequiresOSNoStarvation(t *testing.T) {
 	s := openTest(t)
 	for i := 0; i < 25; i++ {
@@ -136,8 +130,6 @@ func TestLeaseRequiresOSNoStarvation(t *testing.T) {
 	}
 }
 
-// TestRequeueForOS: only the leasing worker of a running run may requeue
-// it; the requeue clears the worker affinity and the lease.
 func TestRequeueForOS(t *testing.T) {
 	s := openTest(t)
 	r, _ := s.CreateRun("p", "K-1", "t", "", "", protocol.StatusQueued, labelsJSON("K-1"))
@@ -150,7 +142,6 @@ func TestRequeueForOS(t *testing.T) {
 	if err := s.RequeueForOS("missing", "lin", "darwin", true); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing run: %v", err)
 	}
-	// record only: stays running on the worker
 	if err := s.RequeueForOS(r.ID, "lin", "linux", false); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +159,6 @@ func TestRequeueForOS(t *testing.T) {
 	if len(evs) != 1 || evs[0].Kind != "info" || evs[0].Message != "requires macOS worker; returned to the queue by lin" {
 		t.Fatalf("events = %+v", evs)
 	}
-	// not running anymore
 	if err := s.RequeueForOS(r.ID, "lin", "darwin", true); !errors.Is(err, ErrNotLeased) {
 		t.Fatalf("queued run: %v", err)
 	}
@@ -180,7 +170,6 @@ func TestRequeueForOS(t *testing.T) {
 	}
 }
 
-// TestMigrateRequiresOS: an existing database gets the column with ”.
 func TestMigrateRequiresOS(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	s, err := Open(path)
@@ -203,9 +192,6 @@ func TestMigrateRequiresOS(t *testing.T) {
 	}
 }
 
-// TestQueueItemRequiresOS: a queue item labelled os:macos only starts on a
-// darwin worker, the others run anywhere; a fresh tracker read refreshes the
-// requirement of a run still queued.
 func TestQueueItemRequiresOS(t *testing.T) {
 	s := openTest(t)
 	cfg := QueueConfig{}
@@ -243,7 +229,6 @@ func TestQueueItemRequiresOS(t *testing.T) {
 	if l, _ := s.Lease("lin", "linux", []string{"p"}, time.Minute, 0, nil); l != nil {
 		t.Fatalf("linux worker got %+v", l)
 	}
-	// The label changes on the tracker: the queued run follows it.
 	mac.Task.Labels = []string{"os:linux"}
 	bad.Task.Labels = nil
 	snap.Children = []model.Child{mac, kid("2"), bad}

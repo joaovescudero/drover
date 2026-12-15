@@ -19,7 +19,6 @@ import (
 	"github.com/joaovescudero/drover/internal/quota"
 )
 
-// projectKeys are the project.yaml keys editable with --set, and their type.
 var projectKeys = func() [][2]string {
 	k := [][2]string{
 		{"hosts", "list"},
@@ -48,7 +47,6 @@ func projectKeyType(k string) string {
 	return ""
 }
 
-// projectsCLI shows one project and edits its server-side settings.
 func projectsCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, id string, args []string) error {
 	fs := flag.NewFlagSet("projects", flag.ExitOnError)
 	reset := fs.Bool("reset", false, "drop every override (back to project.yaml)")
@@ -163,8 +161,6 @@ func projectsCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, id
 	return nil
 }
 
-// skillLabel is a skill entry for lists: its name, its origin when external
-// and whether it is off.
 func skillLabel(s config.Skill) string {
 	n := s.Name
 	if s.Source != nil {
@@ -228,7 +224,6 @@ func showVal(v any) string {
 	return fmt.Sprint(v)
 }
 
-// overrideKeys lists the overridden keys of a project, for the projects table.
 func overrideKeys(ps protocol.ProjectSettings) string {
 	if ps.Empty() {
 		return "-"
@@ -249,9 +244,6 @@ func overrideKeys(ps protocol.ProjectSettings) string {
 	return strings.Join(out, ",")
 }
 
-// setProjectKey sets (or, with value "yaml", drops) one dotted key. Setting
-// one external_writes key starts from the project.yaml block, since the
-// override replaces the whole block.
 func setProjectKey(ps *protocol.ProjectSettings, base *protocol.ProjectConfigFields, k, v string) error {
 	if k == "external_writes" && v == "yaml" {
 		ps.ExternalWrites = nil
@@ -327,7 +319,6 @@ func setProjectKey(ps *protocol.ProjectSettings, base *protocol.ProjectConfigFie
 	return nil
 }
 
-// pingCLI asks the server for a manual ping of a project's subscription.
 func pingCLI(ctx context.Context, c *client.Client, id string) error {
 	var out struct {
 		Worker string `json:"worker"`
@@ -339,7 +330,6 @@ func pingCLI(ctx context.Context, c *client.Client, id string) error {
 	return nil
 }
 
-// pingLine summarizes the subscription ping state of a project.
 func pingLine(pg *protocol.PingStatus) string {
 	t := func(x time.Time) string { return x.Local().Format("2006-01-02 15:04") }
 	var parts []string
@@ -367,8 +357,6 @@ func pingLine(pg *protocol.PingStatus) string {
 	return strings.Join(parts, " · ")
 }
 
-// projectsList is `drover projects [--refresh]`: the projects with
-// their origin, after the status of the external source (if any).
 func projectsList(ctx context.Context, c *client.Client, tw *tabwriter.Writer, args []string) error {
 	fs := flag.NewFlagSet("projects", flag.ExitOnError)
 	refresh := fs.Bool("refresh", false, "sync projects_source now and reload every project")
@@ -389,7 +377,7 @@ func projectsList(ctx context.Context, c *client.Client, tw *tabwriter.Writer, a
 			syncErr = fmt.Errorf("projects_source sync failed (last good version kept): %s", st.LastError)
 		}
 	} else {
-		st, srcErr = c.ProjectsSource(ctx) // an older server has no such route: just skip the block
+		st, srcErr = c.ProjectsSource(ctx)
 	}
 	if srcErr == nil && st.Configured {
 		printSource(tw, st)
@@ -413,7 +401,6 @@ func projectsList(ctx context.Context, c *client.Client, tw *tabwriter.Writer, a
 	return syncErr
 }
 
-// printSource prints the projects_source status block.
 func printSource(tw *tabwriter.Writer, st protocol.ProjectsSourceStatus) {
 	src := st.Type + " " + st.URL
 	if st.Ref != "" {
@@ -441,7 +428,6 @@ func printSource(tw *tabwriter.Writer, st protocol.ProjectsSourceStatus) {
 	fmt.Fprintln(tw)
 }
 
-// quotaLines summarizes the ai.quota state of a project's subscription.
 func quotaLines(q *quota.State) []string {
 	t := func(x time.Time) string { return x.Local().Format("2006-01-02 15:04") }
 	head := fmt.Sprintf("quota\tsubscription %s, source %s", q.Subscription, q.Source)

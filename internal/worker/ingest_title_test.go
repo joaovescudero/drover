@@ -45,7 +45,6 @@ func TestTitleBriefing(t *testing.T) {
 	}
 }
 
-// titleWorker is an ingest worker whose title runner is f.
 func titleWorker(t *testing.T, rs *resultServer, f *pingRunnerFake) (*Worker, *logBuf, *fakeTracker, protocol.Ingest) {
 	w, lb, tr, in := ingestWorker(t, rs)
 	w.slots = newSlotSem(1)
@@ -141,7 +140,6 @@ func TestIngestTitleFallback(t *testing.T) {
 			t.Fatalf("%s: no warning: %s", name, lb.String())
 		}
 	}
-	// A failed runner build keeps the fallback too, with no call recorded.
 	rs := newResultServer(t, "/ingest/in1/result")
 	w, _, _, in := titleWorker(t, rs, &pingRunnerFake{})
 	w.TitleAgent = func(*config.Bundle) (agent.Runner, string, error) { return nil, "", errors.New("no login") }

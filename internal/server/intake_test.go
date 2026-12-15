@@ -16,8 +16,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// intakeEnv: project "intk" with intake enabled, hosted by w1, plus a direct
-// DB handle for counts and fault injection.
 type intakeEnv struct {
 	t   *testing.T
 	ts  *httptest.Server
@@ -88,7 +86,6 @@ func (e *intakeEnv) created(keys ...string) int {
 	return out.Created
 }
 
-// counts returns the seen_tasks and runs rows for a key.
 func (e *intakeEnv) counts(key string) (seen, runs int) {
 	e.t.Helper()
 	if err := e.db.QueryRow(`SELECT (SELECT COUNT(*) FROM seen_tasks WHERE project='intk' AND task_key=?),
@@ -98,8 +95,6 @@ func (e *intakeEnv) counts(key string) (seen, runs int) {
 	return
 }
 
-// TestIntakeRetriesFailedRunCreation: a failed run insert returns 500 and
-// leaves the task unseen, so the next poll creates its run exactly once.
 func TestIntakeRetriesFailedRunCreation(t *testing.T) {
 	e := newIntakeEnv(t)
 	if _, err := e.db.Exec(`CREATE TRIGGER fail_runs BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
@@ -125,8 +120,6 @@ func TestIntakeRetriesFailedRunCreation(t *testing.T) {
 	}
 }
 
-// TestIntakeBatchPartialFailure: when task N fails, earlier tasks keep their
-// runs and later tasks stay unseen; the next poll picks the rest up.
 func TestIntakeBatchPartialFailure(t *testing.T) {
 	e := newIntakeEnv(t)
 	if _, err := e.db.Exec(`CREATE TRIGGER fail_b BEFORE INSERT ON runs WHEN NEW.task_key='B'

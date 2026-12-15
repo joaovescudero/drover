@@ -34,8 +34,6 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 `
 }
 
-// newPingEnv: alpha and beta share the subscription "max" and both ping at
-// 06:00 São Paulo; gamma has its own login and no schedule.
 func newPingEnv(t *testing.T, alphaPing string) *pingEnv {
 	t.Helper()
 	root := t.TempDir()
@@ -57,7 +55,6 @@ func newPingEnv(t *testing.T, alphaPing string) *pingEnv {
 	return e
 }
 
-// restart opens a new server on the same data dir (persisted ping state).
 func (e *pingEnv) restart(t *testing.T) {
 	t.Helper()
 	s, err := New(e.cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -98,7 +95,6 @@ func TestPingSlotOncePerSubscription(t *testing.T) {
 	if got := e.beat(e.at(5, 59)); got != nil {
 		t.Fatalf("before the slot: %v", got)
 	}
-	// alpha and beta share "max": one ping for both
 	if got := e.beat(e.at(6, 10)); !slices.Equal(got, []string{"alpha"}) {
 		t.Fatalf("due: %v", got)
 	}
@@ -108,12 +104,10 @@ func TestPingSlotOncePerSubscription(t *testing.T) {
 	if got := e.beat(e.at(6, 11)); got != nil {
 		t.Fatalf("second heartbeat pinged again: %v", got)
 	}
-	// a restart of the server keeps the slot taken
 	e.restart(t)
 	if got := e.beat(e.at(6, 20)); got != nil {
 		t.Fatalf("after restart: %v", got)
 	}
-	// the worker reports the outcome on its next heartbeat
 	e.s.notePings("w1", []string{"alpha", "beta"}, map[string]protocol.PingResult{"alpha": {Result: protocol.PingOK, At: e.at(6, 11)}})
 	st := e.s.pingStatuses(e.at(6, 21))
 	for _, p := range []string{"alpha", "beta"} {
@@ -126,7 +120,6 @@ func TestPingSlotOncePerSubscription(t *testing.T) {
 	if st["gamma"] == nil || st["gamma"].Enabled || st["gamma"].LastResult != "" {
 		t.Fatalf("gamma = %+v", st["gamma"])
 	}
-	// next day, same time: a new slot
 	if got := e.beat(e.at(6, 5).AddDate(0, 0, 1)); !slices.Equal(got, []string{"alpha"}) {
 		t.Fatalf("next day: %v", got)
 	}
@@ -147,7 +140,6 @@ func TestPingSlotMissedWhenOffline(t *testing.T) {
 
 func TestPingSkipIfActive(t *testing.T) {
 	e := newPingEnv(t, sixAM)
-	// beta's reading shows the shared window open until 09:00
 	e.s.store.SetUsage("beta", &model.Usage{Status: "allowed", At: e.at(5, 50), FiveHourResetsAt: e.at(9, 0), FiveHourStatus: "allowed"})
 	if got := e.beat(e.at(6, 1)); got != nil {
 		t.Fatalf("pinged an open window: %v", got)
@@ -158,7 +150,6 @@ func TestPingSkipIfActive(t *testing.T) {
 	if g := e.s.pingStatuses(e.at(6, 2))["alpha"]; !g.FiveHourResetsAt.Equal(e.at(9, 0)) {
 		t.Fatalf("five hour = %+v", g)
 	}
-	// a manual ping ignores skip_if_active
 	e.s.store.RequestPing("alpha", e.at(6, 2))
 	if got := e.beat(e.at(6, 3)); !slices.Equal(got, []string{"alpha"}) {
 		t.Fatalf("manual: %v", got)
@@ -167,7 +158,6 @@ func TestPingSkipIfActive(t *testing.T) {
 
 func TestPingStaleReadingCountsAsClosed(t *testing.T) {
 	e := newPingEnv(t, sixAM)
-	// window "open" until 07:00 but read 6h ago: not trusted
 	e.s.store.SetUsage("alpha", &model.Usage{Status: "allowed", At: e.at(0, 0), FiveHourResetsAt: e.at(7, 0)})
 	if got := e.beat(e.at(6, 0)); !slices.Equal(got, []string{"alpha"}) {
 		t.Fatalf("stale reading blocked the ping: %v", got)
@@ -177,7 +167,6 @@ func TestPingStaleReadingCountsAsClosed(t *testing.T) {
 func TestPingSkipIfActiveOff(t *testing.T) {
 	e := newPingEnv(t, `{enabled: true, times: ["06:00"], tz: America/Sao_Paulo, skip_if_active: false}`)
 	e.s.store.SetUsage("alpha", &model.Usage{Status: "allowed", At: e.at(5, 50), FiveHourResetsAt: e.at(9, 0)})
-	// beta (skip on) is the one that would skip, but alpha comes first and pings
 	if got := e.beat(e.at(6, 1)); !slices.Equal(got, []string{"alpha"}) {
 		t.Fatalf("skip_if_active false: %v", got)
 	}
@@ -193,7 +182,6 @@ func TestPingManualEndpoint(t *testing.T) {
 	if _, err := e.admin.Do(ctx, "POST", "/api/projects/nope/ping", nil, nil); err == nil {
 		t.Fatal("unknown project accepted")
 	}
-	// w1 comes online
 	var hb protocol.HeartbeatResponse
 	if _, err := e.w1.Do(ctx, "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{Hostname: "h"}, &hb); err != nil {
 		t.Fatal(err)
@@ -215,7 +203,6 @@ func TestPingManualEndpoint(t *testing.T) {
 	if !slices.Equal(hb.UsagePing, []string{"alpha"}) {
 		t.Fatalf("heartbeat ping = %v", hb.UsagePing)
 	}
-	// the result comes with the next heartbeat; a failure is kept with its message
 	hb = protocol.HeartbeatResponse{}
 	if _, err := e.w1.Do(ctx, "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{Hostname: "h",
 		Pings: map[string]protocol.PingResult{"alpha": {Result: protocol.PingFailed, Detail: "rejected: subscription limit reached", At: time.Now()}}}, &hb); err != nil {
@@ -241,7 +228,7 @@ func TestPingManualEndpoint(t *testing.T) {
 func TestPingNotForAPIKey(t *testing.T) {
 	e := newPingEnv(t, sixAM)
 	b, _ := e.s.bundle("gamma")
-	b.Project.AI.APIKey = "secret:K" // in-memory: an API-key login has no 5h window
+	b.Project.AI.APIKey = "secret:K"
 	if e.s.pingStatuses(time.Now())["gamma"] != nil {
 		t.Fatal("api key project has a ping status")
 	}
@@ -257,7 +244,6 @@ func TestPingNotForAPIKey(t *testing.T) {
 func TestPingSlotsDST(t *testing.T) {
 	ny, _ := time.LoadLocation("America/New_York")
 	c := &config.PingConfig{Enabled: true, Times: []string{"02:30", "06:00"}, TZ: "America/New_York"}
-	// 2026-03-08: clocks jump from 02:00 to 03:00 in New York
 	now := time.Date(2026, 3, 8, 6, 10, 0, 0, ny)
 	var keys []string
 	for _, s := range pingSlots(c, now) {
@@ -269,7 +255,6 @@ func TestPingSlotsDST(t *testing.T) {
 	if n := nextPing(c, time.Date(2026, 3, 7, 23, 0, 0, 0, ny)); !n.Equal(time.Date(2026, 3, 8, 6, 0, 0, 0, ny)) {
 		t.Fatalf("next = %v", n)
 	}
-	// UTC default
 	if n := nextPing(&config.PingConfig{Enabled: true, Times: []string{"11:05"}}, time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)); !n.Equal(time.Date(2026, 1, 2, 11, 5, 0, 0, time.UTC)) {
 		t.Fatalf("next utc = %v", n)
 	}

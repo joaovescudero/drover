@@ -10,47 +10,32 @@ import (
 	"time"
 )
 
-// SettingsFile is the reserved bundle file holding the server-side project
-// settings (overrides edited from the dashboard/CLI). The server injects it
-// into the bundle files, so the bundle Version changes with the settings and
-// workers re-download and apply them exactly like the server. A file with
-// this name in the project directory on disk is ignored.
 const SettingsFile = "project.settings.json"
 
-// Skill is a Claude Code skill installed for the agent (SKILL.md). With
-// Source the entry is external: Name labels the entry (toggle, cache key),
-// Description is an optional note, Body is empty, and the skills installed
-// are the ones the source produces (one entry may give several).
 type Skill struct {
 	Name        string       `json:"name"`
 	Description string       `json:"description"`
-	Body        string       `json:"body"` // markdown instructions after the frontmatter
+	Body        string       `json:"body"`
 	Source      *SkillSource `json:"source,omitempty"`
 	Disabled    bool         `json:"disabled,omitempty"`
 }
 
-// Skill source types.
 const (
 	SkillSourceCommand = "command"
 	SkillSourceGit     = "git"
 )
 
-// SkillSource is where an external skill entry comes from: a command run by
-// the worker in an empty temp dir (e.g. `npx -y skills add o/r -a
-// claude-code -y`), or a public git repository.
 type SkillSource struct {
-	Type    string   `json:"type"`              // command | git
-	Run     string   `json:"run,omitempty"`     // command
-	Timeout Duration `json:"timeout,omitempty"` // command (default 5m)
-	URL     string   `json:"url,omitempty"`     // git
-	Ref     string   `json:"ref,omitempty"`     // git branch or tag (default main)
-	Path    string   `json:"path,omitempty"`    // git: dir that is a skill or holds skills
+	Type    string   `json:"type"`
+	Run     string   `json:"run,omitempty"`
+	Timeout Duration `json:"timeout,omitempty"`
+	URL     string   `json:"url,omitempty"`
+	Ref     string   `json:"ref,omitempty"`
+	Path    string   `json:"path,omitempty"`
 }
 
-// SkillSourceDefaultTimeout bounds a command source without timeout.
 const SkillSourceDefaultTimeout = 5 * time.Minute
 
-// Label is a short description of the source for lists.
 func (s *SkillSource) Label() string {
 	switch s.Type {
 	case SkillSourceCommand:
@@ -79,27 +64,19 @@ func (s *SkillSource) Label() string {
 	return s.Type
 }
 
-// ProjectSettings are server-side overrides of a project.yaml. A nil field
-// keeps the project.yaml value.
 type ProjectSettings struct {
-	Hosts     *[]string          `json:"hosts,omitempty"` // [] = any worker
-	AI        *AISettings        `json:"ai,omitempty"`
-	Intake    *IntakeSettings    `json:"intake,omitempty"`
-	Ingest    *IngestSettings    `json:"ingest,omitempty"`
-	Autopilot *AutopilotSettings `json:"autopilot,omitempty"`
-	// ExternalWrites replaces the whole external_writes block.
-	ExternalWrites *ExternalWrites `json:"external_writes,omitempty"`
-	// Skills are installed for the agent in every run of the project (on
-	// top of the host's; same name: the project's wins).
-	Skills []Skill `json:"skills,omitempty"`
-	// MCPServers are merged over ai.mcp_servers (same name: these win).
-	MCPServers map[string]MCPServer `json:"mcp_servers,omitempty"`
-	// Version changes on every save (empty: never saved); UpdatedAt is when.
-	Version   string    `json:"version,omitempty"`
-	UpdatedAt time.Time `json:"updated_at,omitempty"`
+	Hosts          *[]string            `json:"hosts,omitempty"`
+	AI             *AISettings          `json:"ai,omitempty"`
+	Intake         *IntakeSettings      `json:"intake,omitempty"`
+	Ingest         *IngestSettings      `json:"ingest,omitempty"`
+	Autopilot      *AutopilotSettings   `json:"autopilot,omitempty"`
+	ExternalWrites *ExternalWrites      `json:"external_writes,omitempty"`
+	Skills         []Skill              `json:"skills,omitempty"`
+	MCPServers     map[string]MCPServer `json:"mcp_servers,omitempty"`
+	Version        string               `json:"version,omitempty"`
+	UpdatedAt      time.Time            `json:"updated_at,omitempty"`
 }
 
-// AISettings override ai.*.
 type AISettings struct {
 	Model         *string        `json:"model,omitempty"`
 	FallbackModel *string        `json:"fallback_model,omitempty"`
@@ -108,14 +85,12 @@ type AISettings struct {
 	Quota         *QuotaSettings `json:"quota,omitempty"`
 }
 
-// QuotaSettings override ai.quota.* (0 = no cap, like the yaml).
 type QuotaSettings struct {
 	Max5hPct        *float64 `json:"max_5h_pct,omitempty"`
 	Max7dPct        *float64 `json:"max_7d_pct,omitempty"`
 	BudgetUSDPerDay *float64 `json:"budget_usd_per_day,omitempty"`
 }
 
-// PingSettings override ai.ping.*.
 type PingSettings struct {
 	Enabled      *bool     `json:"enabled,omitempty"`
 	Times        *[]string `json:"times,omitempty"`
@@ -123,7 +98,6 @@ type PingSettings struct {
 	SkipIfActive *bool     `json:"skip_if_active,omitempty"`
 }
 
-// IntakeSettings override intake.*.
 type IntakeSettings struct {
 	Enabled       *bool     `json:"enabled,omitempty"`
 	Interval      *Duration `json:"interval,omitempty"`
@@ -131,14 +105,12 @@ type IntakeSettings struct {
 	AutoStart     *bool     `json:"auto_start,omitempty"`
 }
 
-// IngestSettings override ingest.*.
 type IngestSettings struct {
 	Enabled    *bool `json:"enabled,omitempty"`
 	StartRun   *bool `json:"start_run,omitempty"`
 	ReviewSpec *bool `json:"review_spec,omitempty"`
 }
 
-// AutopilotSettings override autopilot.*.
 type AutopilotSettings struct {
 	Enabled          *bool     `json:"enabled,omitempty"`
 	MaxActiveTasks   *int      `json:"max_active_tasks,omitempty"`
@@ -149,10 +121,9 @@ type AutopilotSettings struct {
 	IdleInterval     *Duration `json:"idle_interval,omitempty"`
 }
 
-// Normalize drops empty sub-blocks so equal settings serialize the same.
 func (s *ProjectSettings) Normalize() {
 	if s.AI != nil && s.AI.Ping != nil && *s.AI.Ping == (PingSettings{}) {
-		a := *s.AI // s may be a copy sharing AI: do not change the caller's
+		a := *s.AI
 		a.Ping = nil
 		s.AI = &a
 	}
@@ -181,27 +152,22 @@ func (s *ProjectSettings) Normalize() {
 	}
 }
 
-// Empty reports whether nothing is overridden.
 func (s ProjectSettings) Empty() bool {
 	s.Normalize()
 	return s.Hosts == nil && s.AI == nil && s.Intake == nil && s.Ingest == nil && s.Autopilot == nil &&
 		s.ExternalWrites == nil && s.Skills == nil && s.MCPServers == nil
 }
 
-// Canonical is the deterministic JSON stored in the bundle (SettingsFile):
-// no version or timestamp, so the bundle hash depends only on the values.
-// It returns "" for empty settings.
 func (s ProjectSettings) Canonical() string {
 	s.Normalize()
 	s.Version, s.UpdatedAt = "", time.Time{}
 	if s.Empty() {
 		return ""
 	}
-	b, _ := json.Marshal(s) // map keys are sorted by encoding/json
+	b, _ := json.Marshal(s)
 	return string(b)
 }
 
-// ParseProjectSettings strictly decodes a SettingsFile.
 func ParseProjectSettings(raw string) (ProjectSettings, error) {
 	var s ProjectSettings
 	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
@@ -212,7 +178,6 @@ func ParseProjectSettings(raw string) (ProjectSettings, error) {
 	return s, nil
 }
 
-// ApplyProjectSettings overlays s on p (already parsed with defaults).
 func ApplyProjectSettings(p *Project, s ProjectSettings) {
 	if s.Hosts != nil {
 		p.Hosts = slices.Clone(*s.Hosts)

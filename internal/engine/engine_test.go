@@ -24,20 +24,18 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-// ---------------------------------------------------------------- fakes
-
 type fakeVCS struct {
 	mu          sync.Mutex
 	origin      string
 	pr          *model.PullRequest
 	comments    []model.Comment
 	replies     []string
-	checks      []string // successive Checks() states
+	checks      []string
 	merged      bool
 	gitOrigin   string
-	beforeMerge func() error // optional hook; an error fails Merge
-	getPRErr    func() error // optional hook; an error fails GetPR
-	conflicts   int          // GetPR reports merge conflicts this many times
+	beforeMerge func() error
+	getPRErr    func() error
+	conflicts   int
 }
 
 func (f *fakeVCS) CloneURL() string                 { return f.origin }
@@ -125,12 +123,11 @@ func headOf(origin, branch string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// fakeAgent edits files according to a script keyed by prompt content.
 type fakeAgent struct {
 	calls []string
 	reqs  []agent.Request
-	act   func(dir, prompt string) string // returns output
-	kept  bool                            // results come back KeptAtDeadline
+	act   func(dir, prompt string) string
+	kept  bool
 }
 
 func (a *fakeAgent) Run(ctx context.Context, r agent.Request, on func(agent.Event)) (*agent.Result, error) {
@@ -170,7 +167,7 @@ type memReporter struct {
 	events  []string
 	updates []protocol.RunUpdate
 	control protocol.Control
-	hook    func(protocol.RunUpdate) // called under the lock on every Update
+	hook    func(protocol.RunUpdate)
 }
 
 func (r *memReporter) Event(step, kind, msg string) {
@@ -193,8 +190,6 @@ func (r *memReporter) Control(context.Context) (protocol.Control, error) {
 	return r.control, nil
 }
 
-// ---------------------------------------------------------------- helpers
-
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -205,7 +200,6 @@ func git(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// newOrigin creates a bare repo with one commit on main.
 func newOrigin(t *testing.T) string {
 	root := t.TempDir()
 	origin := filepath.Join(root, "origin.git")
@@ -261,8 +255,6 @@ git: {author_name: Bot, author_email: bot@example.com}
 	return e, rep, tr
 }
 
-// ---------------------------------------------------------------- tests
-
 const fullFlow = `
 steps:
   - {id: start, type: tracker.transition, with: {to: in_progress}}
@@ -314,7 +306,6 @@ func TestFullFlow(t *testing.T) {
 	ag.act = func(dir, prompt string) string {
 		switch {
 		case strings.HasPrefix(prompt, "implement"):
-			// first attempt forgets the file the test checks for
 			os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644)
 			return "done\n```json\n{\"summary\": \"added main\"}\n```"
 		case strings.HasPrefix(prompt, "fix tests"):
@@ -332,7 +323,6 @@ func TestFullFlow(t *testing.T) {
 	}
 	e, rep, tr := setup(t, fullFlow, nil, fv, ag)
 
-	// The review bot comments once, right after the PR is opened.
 	go func() {
 		for {
 			time.Sleep(5 * time.Millisecond)
@@ -367,7 +357,6 @@ func TestFullFlow(t *testing.T) {
 	if st.Branch != "ai/demo-1-add-the-feature" {
 		t.Fatalf("branch = %s", st.Branch)
 	}
-	// Branch on origin has implement + review fix + ci fix commits.
 	out, _ := exec.Command("git", "-C", origin, "rev-list", "--count", "main.."+st.Branch).Output()
 	if strings.TrimSpace(string(out)) != "3" {
 		t.Fatalf("commits on branch = %s", out)
@@ -375,7 +364,6 @@ func TestFullFlow(t *testing.T) {
 	if st.CostUSD < 0.039 {
 		t.Fatalf("cost not accumulated: %v", st.CostUSD)
 	}
-	// Every agent call reaches the control plane once, tagged with its step.
 	ids, calls := map[string]bool{}, 0
 	for _, u := range rep.updates {
 		for _, c := range u.Calls {
@@ -389,7 +377,6 @@ func TestFullFlow(t *testing.T) {
 	if calls != len(ag.calls) {
 		t.Fatalf("usage records = %d, agent calls = %d", calls, len(ag.calls))
 	}
-	// persisted state round-trips
 	last := rep.updates[len(rep.updates)-1]
 	if last.Status != protocol.StatusSucceeded || last.PRURL == "" {
 		t.Fatalf("last update = %+v", last)
@@ -421,7 +408,6 @@ steps:
 	}
 }
 
-// A rejected approval routes to on_failure with the reviewer's comment.
 func TestApprovalRejectionRoutesToOnFailure(t *testing.T) {
 	origin := newOrigin(t)
 	ag := &fakeAgent{act: func(dir, p string) string { return "ok" }}
@@ -443,7 +429,6 @@ steps:
 	}
 }
 
-// TestInboxGate: an approval gated on .Task.Origin stops Inbox runs only.
 func TestInboxGate(t *testing.T) {
 	wf := `
 steps:
@@ -454,7 +439,6 @@ steps:
     with: {message: "Spec ready"}
   - {id: implement, type: set, with: {vars: {implemented: yes}}}
 `
-	// Without origin (tracker intake / manual run) the gate is skipped.
 	e, rep, _ := setup(t, wf, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	status, err := e.Execute(context.Background())
 	if err != nil || status != protocol.StatusSucceeded || e.State.Vars["implemented"] != "yes" {
@@ -464,7 +448,6 @@ steps:
 		t.Fatalf("gate not skipped:\n%s", strings.Join(rep.events, "\n"))
 	}
 
-	// Inbox run: waits for approval and does not implement meanwhile.
 	e, rep, _ = setup(t, wf, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	e.State.Task.Origin = model.OriginIngest
 	done := make(chan string, 1)
@@ -561,8 +544,6 @@ func TestTemplates(t *testing.T) {
 	if v, err := render("t", "{{gt .Steps.r.count 0}}", data); err != nil || v != "true" {
 		t.Errorf("gt after normalize = %q %v", v, err)
 	}
-	// join tolerates missing keys, nulls, []string and scalars (a
-	// wait_checks error once left .Steps.checks without "failed").
 	joinCases := []struct {
 		checks map[string]any
 		want   string
@@ -582,8 +563,6 @@ func TestTemplates(t *testing.T) {
 	}
 }
 
-// The refinement loop: agent finds the task underspecified, asks, the user
-// answers, the agent produces a spec, which is synced and fed to implement.
 func TestRefinementLoop(t *testing.T) {
 	origin := newOrigin(t)
 	wf := `
@@ -678,14 +657,11 @@ steps:
 	if e.State.Ask != nil {
 		t.Fatal("ask state not cleared")
 	}
-	// refine session continued for the 2nd visit, implement used its own session
 	if e.State.Sessions["refine"] != "s2" || e.State.Sessions["main"] != "s3" {
 		t.Fatalf("sessions = %v", e.State.Sessions)
 	}
 }
 
-// With external_writes blocked, refinement questions and spec stay internal:
-// nothing reaches the tracker or PR, everything is in State.Notes.
 func TestInternalOnlyPolicy(t *testing.T) {
 	origin := newOrigin(t)
 	wf := `
@@ -753,12 +729,10 @@ func TestExtractJSONWithNestedFences(t *testing.T) {
 	if m["ready"] != true || !strings.Contains(m["spec"].(string), "```yaml") {
 		t.Fatalf("m = %v", m)
 	}
-	// prefers the last json block when the agent printed a draft first
 	m, err = extractJSON("```json\n{\"ready\": false}\n```\nrevised:\n```json\n{\"ready\": true}\n```")
 	if err != nil || m["ready"] != true {
 		t.Fatalf("last block: %v %v", m, err)
 	}
-	// bare object without fences
 	if m, err := extractJSON(`prefix {"a": {"b": 1}} suffix`); err != nil || m["a"] == nil {
 		t.Fatalf("bare: %v %v", m, err)
 	}
@@ -826,7 +800,7 @@ steps:
 	p := ag.reqs[0].Prompt
 	dir := e.Layout.Attachments("run1")
 	for _, want := range []string{
-		"refine Bug: ![image-1.png](attachment:att_one)", // original text intact
+		"refine Bug: ![image-1.png](attachment:att_one)",
 		"## Attached images",
 		"- attachment:att_one → " + filepath.Join(dir, "att_one.png"),
 		"- attachment:att_two → " + filepath.Join(dir, "att_two.png"),
@@ -842,7 +816,6 @@ steps:
 	if len(ag.reqs[0].AddDirs) != 1 || ag.reqs[0].AddDirs[0] != dir {
 		t.Errorf("AddDirs = %v", ag.reqs[0].AddDirs)
 	}
-	// Files live outside the checkout and never show in git status.
 	if strings.HasPrefix(dir, e.State.Dir) {
 		t.Errorf("attachments dir %s inside workspace %s", dir, e.State.Dir)
 	}
@@ -861,9 +834,6 @@ steps:
 	}
 }
 
-// A prompt that shows {{.PR.Body}} gets the description that is on the PR
-// now (agents cannot read the PR themselves), and the body never lands in
-// the persisted run state.
 func TestAgentPromptReadsCurrentPRBody(t *testing.T) {
 	origin := newOrigin(t)
 	wf := `
@@ -876,7 +846,7 @@ steps:
 	v := &fakeVCS{origin: origin, pr: &model.PullRequest{ID: "7", Number: 7, Branch: "feat", State: "open",
 		Body: "## Component candidates\n- StatTile"}}
 	e, rep, _ := setup(t, wf, nil, v, ag)
-	e.State.PR = &model.PullRequest{ID: "7", Number: 7, Branch: "feat", State: "open"} // as persisted: no body
+	e.State.PR = &model.PullRequest{ID: "7", Number: 7, Branch: "feat", State: "open"}
 	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
@@ -891,7 +861,6 @@ steps:
 		t.Errorf("PR body persisted in run state: %s", raw)
 	}
 
-	// A failing read keeps the run going with a warning.
 	v.getPRErr = func() error { return fmt.Errorf("dns down") }
 	e2, rep2, _ := setup(t, wf, nil, v, &fakeAgent{act: func(dir, p string) string { return "ok" }})
 	e2.State.PR = &model.PullRequest{ID: "7", Number: 7, Branch: "feat", State: "open"}
@@ -923,9 +892,6 @@ func TestIsStepFailure(t *testing.T) {
 	}
 }
 
-// TestExecuteFailureClassification: Execute returns a StepError carrying the
-// failing step; expected failures (shell command, explicit fail) are step
-// failures, template errors and loop limits are not.
 func TestExecuteFailureClassification(t *testing.T) {
 	cases := []struct {
 		wf       string
@@ -953,9 +919,6 @@ func TestExecuteFailureClassification(t *testing.T) {
 	}
 }
 
-// TestPrepareSetupFailureIsTaskFailure is a regression test: a project's setup
-// command exiting non-zero is a failure of the project/host (FailureTask),
-// not an internal error, and its last output line is visible.
 func TestPrepareSetupFailureIsTaskFailure(t *testing.T) {
 	cmd := `echo "installing"; echo "Node v20.0.0 != v22.23.1 (.nvmrc)"; exit 1`
 	proj := "id: demo\ntracker: {type: none}\nrepos:\n  - {name: app, type: github, owner: o, repo: r, token: secret:T, setup: ['" + cmd + "']}\ngit: {author_name: Bot, author_email: bot@example.com}\n"
@@ -982,7 +945,6 @@ func TestPrepareSetupFailureIsTaskFailure(t *testing.T) {
 	}
 }
 
-// TestPrepareCloneFailureIsInternal: git failures in prepare stay internal.
 func TestPrepareCloneFailureIsInternal(t *testing.T) {
 	e, _, _ := setup(t, "steps:\n  - {id: prepare, type: workspace.prepare}\n", nil, &fakeVCS{origin: filepath.Join(t.TempDir(), "missing")}, &fakeAgent{})
 	status, err := e.Execute(context.Background())
@@ -1038,10 +1000,6 @@ steps:
   - {id: merge, type: vcs.merge, on_failure: sync, next: end}
 `
 
-// TestMergeConflictResolution: base moves with a conflicting change while
-// the PR is open; merge fails with a conflict, sync_base merges main, the
-// agent resolves (first leaving markers, which commit_push refuses), the
-// merge commit is pushed and the PR merges.
 func TestMergeConflictResolution(t *testing.T) {
 	origin := newOrigin(t)
 	fv := &fakeVCS{origin: origin}
@@ -1074,7 +1032,7 @@ func TestMergeConflictResolution(t *testing.T) {
 			if !strings.Contains(prompt, "README.md") {
 				t.Errorf("resolve prompt lacks files: %q", prompt)
 			}
-			if resolves == 1 { // stages the file with markers still in it
+			if resolves == 1 {
 				exec.Command("git", "-C", dir, "add", "README.md").Run()
 				return "```json\n{\"summary\": \"oops\"}\n```"
 			}
@@ -1093,7 +1051,6 @@ func TestMergeConflictResolution(t *testing.T) {
 	if !fv.merged || resolves != 2 {
 		t.Fatalf("merged=%v resolves=%d\n%s", fv.merged, resolves, strings.Join(rep.events, "\n"))
 	}
-	// the pushed branch contains main's commit and a clean README
 	c := filepath.Join(t.TempDir(), "v")
 	git(t, filepath.Dir(c), "clone", "-q", "-b", e.State.Branch, origin, c)
 	b, _ := os.ReadFile(filepath.Join(c, "README.md"))
@@ -1182,9 +1139,6 @@ steps:
 	}
 }
 
-// TestOnNoCodeRouting: an agent that finished without touching the repo
-// jumps to on_no_code, but only when the checkout really matches the base
-// and a reason is given; otherwise the run fails instead of passing empty.
 func TestOnNoCodeRouting(t *testing.T) {
 	flow := `
 steps:
@@ -1235,9 +1189,6 @@ steps:
 	}
 }
 
-// TestApprovalSurvivesWorkerRestart: a run stopped while waiting at an
-// approval resumes the same visit, so an approval given for that wait (key
-// gate#1) is honored instead of asking again under gate#2.
 func TestApprovalSurvivesWorkerRestart(t *testing.T) {
 	wf := `
 steps:
@@ -1255,7 +1206,7 @@ steps:
 	for !strings.Contains(strings.Join(rep.snapshot(), "\n"), "waiting for approval") {
 		time.Sleep(5 * time.Millisecond)
 	}
-	cancel() // worker stops
+	cancel()
 	if st := <-done; st != protocol.StatusCancelled {
 		t.Fatalf("stop status = %s", st)
 	}
@@ -1286,8 +1237,6 @@ func (r *memReporter) snapshot() []string {
 	return append([]string(nil), r.events...)
 }
 
-// A fix-ci prompt must render when wait_checks errored before listing
-// checks, so .Steps.checks only has ok/error.
 func TestFixCIPromptRendersWithoutFailedList(t *testing.T) {
 	const prompt = "Failed checks: {{default \"(unknown)\" (join \", \" .Steps.checks.failed)}}\n" +
 		"{{with .Steps.checks.error}}Check step error: {{.}}{{end}}\n{{.Steps.checks.summary}}"
@@ -1334,8 +1283,6 @@ func waitChecksAgent(t *testing.T, fixCI *int) *fakeAgent {
 	return ag
 }
 
-// A transient GetPR error (DNS) during wait_checks is retried instead of
-// routing to on_failure.
 func TestWaitChecksRetriesRefreshErrors(t *testing.T) {
 	fails := 0
 	fv := &fakeVCS{origin: newOrigin(t)}
@@ -1366,8 +1313,6 @@ func TestWaitChecksRetriesRefreshErrors(t *testing.T) {
 	}
 }
 
-// A GetPR that never recovers fails after the timeout, citing the last error,
-// and fix_ci still renders its prompt without a failed-checks list.
 func TestWaitChecksRefreshErrorTimesOut(t *testing.T) {
 	fv := &fakeVCS{origin: newOrigin(t)}
 	fv.getPRErr = func() error { return fmt.Errorf("dial tcp: lookup api.github.com: no such host") }
@@ -1386,8 +1331,6 @@ func TestWaitChecksRefreshErrorTimesOut(t *testing.T) {
 	}
 }
 
-// TestTransientErrorRetried: a network error is retried in place instead of
-// routing to on_failure.
 func TestTransientErrorRetried(t *testing.T) {
 	old := retryBackoff
 	retryBackoff = time.Millisecond
@@ -1417,8 +1360,6 @@ steps:
 	}
 }
 
-// A resumed ask step must not comment the same questions again (it once
-// posted one comment per worker restart).
 func TestAskPostsQuestionsOnce(t *testing.T) {
 	wf := `
 steps:

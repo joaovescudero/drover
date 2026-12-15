@@ -1,11 +1,5 @@
 package server
 
-// Push: alert notifications to the iOS/macOS apps (device tokens of
-// POST /api/devices) when a run waits for a person, fails or succeeds, and
-// Live Activity updates (liveactivity.go). The handler only enqueues; a
-// worker goroutine lists the devices, talks to APNs and handles its answers
-// (token cleanup, retries, error reports).
-
 import (
 	"context"
 	"fmt"
@@ -20,59 +14,49 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// PushConfig is server.yaml `push`.
 type PushConfig struct {
 	APNs *APNsConfig `yaml:"apns"`
 }
 
-// APNsConfig is server.yaml `push.apns`.
 type APNsConfig struct {
 	Enabled  bool   `yaml:"enabled"`
 	TeamID   string `yaml:"team_id"`
 	KeyID    string `yaml:"key_id"`
-	KeyFile  string `yaml:"key_file"` // .p8; relative to server.yaml, accepts ~/
+	KeyFile  string `yaml:"key_file"`
 	BundleID string `yaml:"bundle_id"`
 }
 
 const (
-	pushQueueSize = 256
-	// pushRetries is how many times a 429/5xx/network failure is retried
-	// (after 1s, 2s, 4s plus jitter, or Retry-After).
+	pushQueueSize     = 256
 	pushRetries       = 3
 	pushBackoffBase   = time.Second
 	maxPushRetryAfter = time.Minute
-	// How long APNs keeps trying to deliver.
-	pushApprovalTTL = 24 * time.Hour
-	pushStatusTTL   = time.Hour
+	pushApprovalTTL   = 24 * time.Hour
+	pushStatusTTL     = time.Hour
 )
 
-// pushJob is one run event to notify.
 type pushJob struct {
 	kind      string // "": alert to the device tokens; protocol.DeviceKindLiveActivity
-	event     string // alert: push.Event*; liveactivity: push.LAEvent*
+	event     string
 	run       protocol.Run
-	errorStep string // failed: the step that failed (RunUpdate.ErrorStep)
+	errorStep string
 
-	// liveactivity only
-	at        time.Time     // when the state was read (aps.timestamp)
-	dismissal time.Time     // end: when the activity leaves the Lock Screen
+	at        time.Time
+	dismissal time.Time
 	to        *store.Device // nil: every Live Activity token of the run
 }
 
-// pusher owns the queue and the goroutine that sends.
 type pusher struct {
 	sender   push.Sender
 	bundleID string
 	queue    chan pushJob
 
-	la liveActivities // last state sent per run
+	la liveActivities
 
-	// backoff gives the wait before retry n (1-based); retryAfter is APNs'
-	// Retry-After (0 = none). Tests replace both.
 	backoff func(n int, retryAfter time.Duration) time.Duration
 	sleep   func(ctx context.Context, d time.Duration) error
 
-	done func(pushJob) // tests: called after each job
+	done func(pushJob)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -85,7 +69,7 @@ func defaultPushBackoff(n int, retryAfter time.Duration) time.Duration {
 		return min(retryAfter, maxPushRetryAfter)
 	}
 	d := pushBackoffBase << (n - 1)
-	return d/2 + rand.N(d) // jitter: [d/2, 3d/2)
+	return d/2 + rand.N(d)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -99,8 +83,6 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// setupPush validates push.apns and loads its key. Disabled or absent: nil,
-// nil. It does not connect (the first send does) nor start the sender.
 func setupPush(cfg *Config) (*pusher, error) {
 	if cfg.Push == nil || cfg.Push.APNs == nil || !cfg.Push.APNs.Enabled {
 		return nil, nil
@@ -129,7 +111,6 @@ func setupPush(cfg *Config) (*pusher, error) {
 		backoff: defaultPushBackoff, sleep: sleepCtx}, nil
 }
 
-// startPush starts the sender goroutine (no-op when push is off).
 func (s *Server) startPush() {
 	p := s.push
 	if p == nil {
@@ -158,8 +139,6 @@ func (s *Server) startPush() {
 	}()
 }
 
-// stopPush stops the sender and waits for it (pushes in flight or queued
-// are dropped). Safe to call more than once.
 func (s *Server) stopPush() {
 	p := s.push
 	if p == nil || p.cancel == nil {
@@ -171,7 +150,6 @@ func (s *Server) stopPush() {
 	})
 }
 
-// enqueuePush queues a notification without blocking; a full queue drops it.
 func (s *Server) enqueuePush(j pushJob) {
 	if s.push == nil {
 		return
@@ -183,9 +161,6 @@ func (s *Server) enqueuePush(j pushJob) {
 	}
 }
 
-// pushAfterUpdate decides, after an accepted run update, whether it notifies.
-// prevKey is approvalKey of the run before the update: a run that keeps
-// reporting the same wait does not notify again.
 func (s *Server) pushAfterUpdate(id string, u protocol.RunUpdate, prevKey string) {
 	if s.push == nil {
 		return
@@ -217,7 +192,6 @@ func (s *Server) pushAfterUpdate(id string, u protocol.RunUpdate, prevKey string
 	s.enqueuePush(pushJob{event: event, run: *run, errorStep: u.ErrorStep})
 }
 
-// pushMessage is the text of a run notification (pt-BR).
 func (s *Server) pushMessage(j pushJob) push.Message {
 	event, run := j.event, &j.run
 	project := run.Project
@@ -262,7 +236,6 @@ func firstNonEmpty(v ...string) string {
 	return ""
 }
 
-// notifyRun sends one run event to every device token of the app.
 func (s *Server) notifyRun(ctx context.Context, j pushJob) {
 	p := s.push
 	devices, err := s.store.ListDevices(protocol.DeviceKindDevice)
@@ -296,8 +269,6 @@ func (s *Server) notifyRun(ctx context.Context, j pushJob) {
 	}
 }
 
-// sendPush sends to one token, retrying 429/5xx/network failures, and acts
-// on the answer.
 func (s *Server) sendPush(ctx context.Context, n push.Notification, j pushJob) {
 	p := s.push
 	tok := tokenPrefix(n.Token)
@@ -306,7 +277,7 @@ func (s *Server) sendPush(ctx context.Context, n push.Notification, j pushJob) {
 	for attempt := 0; ; attempt++ {
 		res, err = p.sender.Send(ctx, n)
 		if ctx.Err() != nil {
-			return // shutting down
+			return
 		}
 		retryable := err != nil || res.Status == http.StatusTooManyRequests || res.Status >= 500
 		if !retryable || attempt == pushRetries {
@@ -320,7 +291,6 @@ func (s *Server) sendPush(ctx context.Context, n push.Notification, j pushJob) {
 	}
 	rep := func(what string) {
 		s.log.Error("push: "+what, "token", tok, "run", j.run.ID, "event", j.event)
-		// Server-wide (config or APNs) problem: no run/project, so it dedups.
 		s.report(errorReport{Kind: reportProcess, Op: "apns", Message: what})
 	}
 	switch {
@@ -343,7 +313,6 @@ func (s *Server) sendPush(ctx context.Context, n push.Notification, j pushJob) {
 	}
 }
 
-// dropDevice removes a token APNs no longer accepts (logged, not reported).
 func (s *Server) dropDevice(token, reason string, del func() (bool, error)) {
 	ok, err := del()
 	switch {

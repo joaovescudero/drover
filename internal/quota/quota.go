@@ -1,7 +1,3 @@
-// Package quota evaluates the usage caps of a provider subscription/login
-// (ai.quota): separate % caps for the 5-hour and 7-day windows and a USD/day
-// fallback for logins without a % reading. The server uses it to hold back
-// leases and the worker engine to hold the next agent step of running runs.
 package quota
 
 import (
@@ -12,24 +8,18 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 )
 
-// StaleAfter is how long a window reading without a reset time is trusted.
 const StaleAfter = 5 * time.Hour
 
-// BudgetWindow is the rolling window of the USD budget.
 const BudgetWindow = 24 * time.Hour
 
-// Caps are the effective limits of a subscription. Zero = no limit.
 type Caps struct {
 	Max5hPct        float64 `json:"max_5h_pct,omitzero"`
 	Max7dPct        float64 `json:"max_7d_pct,omitzero"`
 	BudgetUSDPerDay float64 `json:"budget_usd_per_day,omitzero"`
 }
 
-// Zero reports whether no cap is set.
 func (c Caps) Zero() bool { return c == Caps{} }
 
-// Min combines the caps of two projects on one subscription: per field,
-// the smallest value > 0.
 func (c Caps) Min(o Caps) Caps {
 	m := func(a, b float64) float64 {
 		switch {
@@ -43,76 +33,58 @@ func (c Caps) Min(o Caps) Caps {
 	return Caps{m(c.Max5hPct, o.Max5hPct), m(c.Max7dPct, o.Max7dPct), m(c.BudgetUSDPerDay, o.BudgetUSDPerDay)}
 }
 
-// Window is the state of one usage window.
 type Window struct {
 	Pct      float64   `json:"pct"`
-	Known    bool      `json:"known"` // a valid % reading (an expired one counts as 0%)
+	Known    bool      `json:"known"`
 	Max      float64   `json:"max,omitzero"`
 	ResetsAt time.Time `json:"resets_at,omitzero"`
 	Status   string    `json:"status,omitempty"`
 	Blocked  bool      `json:"blocked"`
 }
 
-// Budget is the state of the USD/day fallback.
 type Budget struct {
-	Spent24h float64 `json:"spent_24h"`
-	Max      float64 `json:"max"`
-	// Active is false when the login reports % (the budget is only the
-	// fallback for logins without it).
-	Active  bool      `json:"active"`
-	Blocked bool      `json:"blocked"`
-	Until   time.Time `json:"until,omitzero"`
+	Spent24h float64   `json:"spent_24h"`
+	Max      float64   `json:"max"`
+	Active   bool      `json:"active"`
+	Blocked  bool      `json:"blocked"`
+	Until    time.Time `json:"until,omitzero"`
 }
 
-// Window names (State.Window).
 const (
 	FiveHour = "five_hour"
 	SevenDay = "seven_day"
 	InBudget = "budget"
 )
 
-// State is the quota status of a subscription.
 type State struct {
-	Subscription string `json:"subscription"`
-	// Source is what the decision is based on: subscription (a % reading),
-	// budget (USD/day, no % reading) or unknown.
-	Source   string  `json:"source"`
-	Caps     Caps    `json:"caps"`
-	FiveHour Window  `json:"five_hour"`
-	SevenDay Window  `json:"seven_day"`
-	Budget   *Budget `json:"budget,omitempty"`
-	Blocked  bool    `json:"blocked"`
-	// Window is the window that blocks (five_hour | seven_day | budget).
-	Window string `json:"window,omitempty"`
-	// Rejected: the provider reported the window exhausted (not a cap).
-	Rejected bool `json:"rejected,omitempty"`
-	// Until is when the blocking window resets (zero: unknown, re-evaluate).
-	Until  time.Time `json:"until,omitzero"`
-	Detail string    `json:"detail,omitempty"`
-	// Usage is the reading the state was computed from.
-	Usage *model.Usage `json:"usage,omitempty"`
-	// Spent are the (at, usd) costs of the subscription in the budget window,
-	// oldest first; only sent to workers so they can re-evaluate the budget.
-	Spent []Spend `json:"spent,omitempty"`
+	Subscription string       `json:"subscription"`
+	Source       string       `json:"source"`
+	Caps         Caps         `json:"caps"`
+	FiveHour     Window       `json:"five_hour"`
+	SevenDay     Window       `json:"seven_day"`
+	Budget       *Budget      `json:"budget,omitempty"`
+	Blocked      bool         `json:"blocked"`
+	Window       string       `json:"window,omitempty"`
+	Rejected     bool         `json:"rejected,omitempty"`
+	Until        time.Time    `json:"until,omitzero"`
+	Detail       string       `json:"detail,omitempty"`
+	Usage        *model.Usage `json:"usage,omitempty"`
+	Spent        []Spend      `json:"spent,omitempty"`
 }
 
-// Spend is one cost of the subscription.
 type Spend struct {
 	At  time.Time `json:"at"`
 	USD float64   `json:"usd"`
 }
 
-// Input is what Evaluate needs.
 type Input struct {
 	Subscription string
 	Caps         Caps
 	Usage        *model.Usage
-	Spent        []Spend // costs in (now-24h, now], any order
+	Spent        []Spend
 	Now          time.Time
 }
 
-// window extracts one window from a reading, falling back to the legacy
-// fields (Pct/ResetsAt) when the reading names that window.
 func window(u *model.Usage, seven bool, now time.Time) Window {
 	var w Window
 	if u == nil {
@@ -142,7 +114,6 @@ func window(u *model.Usage, seven bool, now time.Time) Window {
 	}
 	expired := (!at.IsZero() && !now.Before(at)) || (at.IsZero() && now.Sub(u.At) > StaleAfter)
 	if expired {
-		// After its reset the window counts as 0% until a new reading.
 		return Window{Known: has}
 	}
 	w.Known, w.ResetsAt = has, at
@@ -152,11 +123,6 @@ func window(u *model.Usage, seven bool, now time.Time) Window {
 	return w
 }
 
-// Evaluate decides whether the subscription is held back for runs: a %
-// window at or above its cap, a window the provider rejected (only when a
-// cap is set: without ai.quota runs behave as before), or, for logins
-// without a % reading, the USD spent in the last 24h at or above the
-// budget. An unknown quota never blocks runs.
 func Evaluate(in Input) State {
 	now := in.Now
 	st := State{Subscription: in.Subscription, Source: "unknown", Caps: in.Caps, Usage: in.Usage}
@@ -208,7 +174,6 @@ func Evaluate(in Input) State {
 	return st
 }
 
-// Message is the detail with when it resumes, for the run's waiting message.
 func (s State) Message(loc *time.Location) string {
 	if !s.Blocked {
 		return ""
@@ -222,9 +187,6 @@ func (s State) Message(loc *time.Location) string {
 	return s.Detail + ", resumes at " + s.Until.In(loc).Format("2006-01-02 15:04 MST")
 }
 
-// spent sums the costs within the budget window and, when the total is at
-// or above max, finds when enough of the oldest costs leave the window for
-// the total to drop below it.
 func spent(costs []Spend, max float64, now time.Time) (float64, time.Time) {
 	from := now.Add(-BudgetWindow)
 	var in []Spend

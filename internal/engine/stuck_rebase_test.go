@@ -11,10 +11,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// Initech #2188: an agent started `git -C <dir> rebase` and was then denied
-// --continue/--abort, leaving the checkout mid-rebase on a detached HEAD;
-// the next push failed. The workflow's git steps abort such a leftover and
-// carry on from the branch as it was.
 func TestCommitPushAbortsStuckRebase(t *testing.T) {
 	const flow = `
 steps:
@@ -32,7 +28,6 @@ steps:
 		os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b\n"), 0o644)
 		git(t, dir, "add", "b.txt")
 		git(t, dir, "commit", "-q", "-m", "feat: b")
-		// stops after replaying the first commit: rebase left in progress
 		cmd := exec.Command("git", "rebase", "--exec", "false", "HEAD~2")
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")

@@ -13,10 +13,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// Worker result endpoints answer 409 only when the row is not claimed/leased
-// by the caller; a store failure is a 500 so the worker retries.
-
-// postAs POSTs body to path with worker w's token.
 func (e *apResultEnv) postAs(w, path string, body any) (int, string) {
 	e.t.Helper()
 	b, _ := json.Marshal(body)
@@ -32,7 +28,6 @@ func (e *apResultEnv) postAs(w, path string, body any) (int, string) {
 	return resp.StatusCode, string(out)
 }
 
-// failUpdates makes every UPDATE on table fail until the returned func runs.
 func (e *apResultEnv) failUpdates(table string) (restore func()) {
 	e.t.Helper()
 	if _, err := e.db.Exec(`CREATE TRIGGER fail_upd BEFORE UPDATE ON ` + table + ` BEGIN SELECT RAISE(ABORT,'injected'); END;`); err != nil {
@@ -78,11 +73,9 @@ func TestRunUpdateStoreFailure(t *testing.T) {
 	if got, _ := e.s.store.GetRun(run.ID); got.Status != protocol.StatusSucceeded {
 		t.Fatalf("run = %+v", got)
 	}
-	// already terminal: a repeated (lost-response) update is a conflict
 	code, body = e.postAs("w1", path, up)
 	e.expect("repeat", 409, code, body)
 
-	// a closed store is a 500 too, not a lost lease
 	e.s.store.Close()
 	code, body = e.postAs("w1", path, up)
 	e.expect("closed store", 500, code, body)
@@ -189,13 +182,11 @@ func TestAutopilotFailedResultStoreFailure(t *testing.T) {
 
 	code, body = e.post("w1", "nope", res)
 	e.expect("unknown cycle", 404, code, body)
-	// GetCycle failing (closed store) is a 500, not a 404
 	e.s.store.Close()
 	code, body = e.post("w1", c.ID, res)
 	e.expect("closed store", 500, code, body)
 }
 
-// repoSetEvents counts the "repo set to" admin events of a run.
 func (e *apResultEnv) repoSetEvents(runID string) int {
 	e.t.Helper()
 	evs, err := e.s.store.Events(runID, 0, 1000)
@@ -211,8 +202,6 @@ func (e *apResultEnv) repoSetEvents(runID string) int {
 	return n
 }
 
-// TestSetRepoByStatus: only pending/queued runs can be re-routed; the event
-// is written only when the repo actually changed.
 func TestSetRepoByStatus(t *testing.T) {
 	e := newAPResultEnv(t)
 	for _, st := range []string{protocol.StatusPending, protocol.StatusQueued, protocol.StatusRunning,

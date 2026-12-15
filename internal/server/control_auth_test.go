@@ -16,9 +16,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// TestControlOwnership: GET /api/worker/runs/{id}/control only serves the
-// worker holding the run; other workers get 403 without any decision data and
-// unknown runs get 404.
 func TestControlOwnership(t *testing.T) {
 	root := t.TempDir()
 	for _, p := range []struct{ id, host string }{{"acme", "w1"}, {"beta", "w2"}} {
@@ -90,14 +87,12 @@ func TestControlOwnership(t *testing.T) {
 		}
 	}
 
-	// Not leased yet: nobody may read it.
 	expectDenied(w1Tok, "unleased w1")
 	expectDenied(w2Tok, "unleased w2")
 
 	if l, err := s.store.Lease("w1", "", []string{"acme"}, -time.Minute, time.Minute, nil); err != nil || l == nil || l.ID != run.ID {
 		t.Fatalf("lease: %v %v", l, err)
 	}
-	// The run must be waiting on approve#1 for the decision to be accepted.
 	if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "approve",
 		WaitingFor: "approval", State: []byte(`{"visits":{"approve":1}}`)}); err != nil {
 		t.Fatal(err)
@@ -117,8 +112,6 @@ func TestControlOwnership(t *testing.T) {
 	}
 	expectOwner("running")
 
-	// The lease was taken already expired: requeue keeps worker_id, so the
-	// owner can still poll while the run is transiently queued.
 	if n, err := s.store.RequeueExpired(); err != nil || n != 1 {
 		t.Fatalf("requeue: %d %v", n, err)
 	}
@@ -128,7 +121,6 @@ func TestControlOwnership(t *testing.T) {
 	expectOwner("requeued")
 	expectDenied(w2Tok, "requeued cross-worker")
 
-	// Terminal runs keep worker_id: the owner can still read its control.
 	if l, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil); err != nil || l == nil || l.ID != run.ID {
 		t.Fatalf("re-lease: %v %v", l, err)
 	}

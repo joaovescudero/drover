@@ -16,12 +16,8 @@ const (
 	maxDeviceTokenLen = 400
 	maxBundleIDLen    = 255
 
-	// deviceSweepEvery is how often Server.loop cleans device tokens.
-	deviceSweepEvery = time.Hour
-	// deviceStaleAfter drops tokens the app has not registered for this long.
-	deviceStaleAfter = 60 * 24 * time.Hour
-	// liveActivityGrace keeps a Live Activity token after its run ends, so
-	// the final "end" push can still reach it.
+	deviceSweepEvery  = time.Hour
+	deviceStaleAfter  = 60 * 24 * time.Hour
 	liveActivityGrace = 10 * time.Minute
 )
 
@@ -30,8 +26,6 @@ var (
 	bundleID = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
 )
 
-// validDeviceToken checks a token from the body or the path and returns it
-// lowercased.
 func validDeviceToken(tok string) (string, error) {
 	switch {
 	case tok == "":
@@ -44,8 +38,6 @@ func validDeviceToken(tok string) (string, error) {
 	return strings.ToLower(tok), nil
 }
 
-// validateDevice checks a registration and fills its defaults (kind, token
-// lowercase). It does not look at the run.
 func validateDevice(in *protocol.DeviceRegistration) error {
 	tok, err := validDeviceToken(in.Token)
 	if err != nil {
@@ -97,7 +89,6 @@ func validateDevice(in *protocol.DeviceRegistration) error {
 	return nil
 }
 
-// hRegisterDevice: POST /api/devices — upsert a push token (204).
 func (s *Server) hRegisterDevice(w http.ResponseWriter, r *http.Request) {
 	var in protocol.DeviceRegistration
 	if err := decode(r, &in); err != nil {
@@ -134,14 +125,11 @@ func (s *Server) hRegisterDevice(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("device registered", "token", tokenPrefix(in.Token), "platform", in.Platform, "kind", in.Kind, "run", in.RunID,
 		"replaced", replaced)
 	if run != nil {
-		// The activity may have been started from a stale run: bring it to
-		// the current state.
 		s.liveActivityRegistered(run, d)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// hDeleteDevice: DELETE /api/devices/{token} — logout; idempotent (204).
 func (s *Server) hDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	tok, err := validDeviceToken(r.PathValue("token"))
 	if err != nil {
@@ -155,7 +143,6 @@ func (s *Server) hDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// tokenPrefix is what may be logged of a push token.
 func tokenPrefix(tok string) string {
 	if len(tok) > 8 {
 		return tok[:8] + "…"
@@ -163,8 +150,6 @@ func tokenPrefix(tok string) string {
 	return tok
 }
 
-// sweepDevices drops stale device tokens and the Live Activity tokens of
-// finished runs, at most once per deviceSweepEvery (and on the first call).
 func (s *Server) sweepDevices(now time.Time) {
 	if !s.lastDeviceSweep.IsZero() && now.Sub(s.lastDeviceSweep) < deviceSweepEvery {
 		return

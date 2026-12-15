@@ -17,31 +17,20 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-// Extras are what a worker host adds to every agent run on top of the
-// project's config (worker settings edited from the dashboard).
 type Extras struct {
-	Skills     []Skill
-	MCPServers map[string]config.MCPServer
-	// SkillsCache is where the host's external skill entries are cached.
+	Skills      []Skill
+	MCPServers  map[string]config.MCPServer
 	SkillsCache string
 }
 
-// Skill is a Claude Code skill: installed as <config dir>/skills/<name>/SKILL.md.
-// With Dir, the skill is a materialized tree (an external entry's output)
-// copied as a whole. With Source, it is an external entry not expanded yet
-// (Name is the entry's label).
 type Skill struct {
 	Name, Description, Body string
 	Dir                     string
 	Source                  *config.SkillSource
 }
 
-// stampFile, inside an installed external skill, records the cache dir it
-// was copied from: the same dir is not copied again.
 const stampFile = ".drover-source"
 
-// SkillSourceError is an external skill entry that could not be fetched (a
-// host environment failure for the run).
 type SkillSourceError struct {
 	Entry string
 	Err   error
@@ -50,11 +39,8 @@ type SkillSourceError struct {
 func (e *SkillSourceError) Error() string { return "skill " + e.Entry + ": " + e.Err.Error() }
 func (e *SkillSourceError) Unwrap() error { return e.Err }
 
-// SkillResolver expands an external entry into its skills (Name, Dir); root
-// is the cache dir of the entry's owner (project or host).
 type SkillResolver func(ctx context.Context, root, entry string, src config.SkillSource) ([]skillsrc.Skill, error)
 
-// errNotCached stops a cache-only expansion.
 var errNotCached = errors.New("not cached")
 
 func cachedOnly(_ context.Context, root, _ string, src config.SkillSource) ([]skillsrc.Skill, error) {
@@ -64,11 +50,8 @@ func cachedOnly(_ context.Context, root, _ string, src config.SkillSource) ([]sk
 	return nil, errNotCached
 }
 
-// ProjectSkillsCache is where a project's external skill entries are cached.
 func ProjectSkillsCache(l workspace.Layout) string { return filepath.Join(l.Root, "skills-src") }
 
-// HasSkillSources reports whether any enabled skill entry of the project or
-// the host is external.
 func HasSkillSources(p *config.Project, ex Extras) bool {
 	for _, s := range p.Skills {
 		if s.Source != nil && !s.Disabled {
@@ -83,10 +66,6 @@ func HasSkillSources(p *config.Project, ex Extras) bool {
 	return false
 }
 
-// SyncSkills installs the project's and the host's skills for a
-// claude-code project, expanding external entries with resolve (which
-// fetches what is not cached). warn gets name clashes between entries of
-// the same owner. A fetch failure is a *SkillSourceError.
 func SyncSkills(ctx context.Context, p *config.Project, layout workspace.Layout, ex Extras, resolve SkillResolver, warn func(string)) error {
 	if p.AI.Provider != "claude-code" {
 		return nil
@@ -123,12 +102,9 @@ func SyncSkills(ctx context.Context, p *config.Project, layout workspace.Layout,
 	return nil
 }
 
-// mergeSkills expands and merges the host's skills with the project's: on a
-// name clash the project's wins; between entries of the same owner the
-// first in the list wins (warned).
 func mergeSkills(ctx context.Context, ex Extras, project []config.Skill, projectCache string, resolve SkillResolver, warn func(string)) ([]Skill, error) {
 	var out []Skill
-	from := map[string]string{} // skill name -> entry that gave it
+	from := map[string]string{}
 	add := func(owner string, entries []Skill, root string) error {
 		mine := map[string]bool{}
 		for _, e := range entries {
@@ -177,15 +153,10 @@ func mergeSkills(ctx context.Context, ex Extras, project []config.Skill, project
 	return out, nil
 }
 
-// managedFile lists the skill dirs drover wrote, so it removes only
-// its own skills and never touches ones the user installed by hand.
 const managedFile = ".drover-managed.json"
 
 var skillsMu sync.Mutex
 
-// installSkills makes <cfgDir>/skills hold exactly the given managed skills.
-// A skill dir that exists but was not written by drover is left
-// alone (the user's own skill wins).
 func installSkills(cfgDir string, skills []Skill) error {
 	skillsMu.Lock()
 	defer skillsMu.Unlock()
@@ -207,7 +178,7 @@ func installSkills(cfgDir string, skills []Skill) error {
 		}
 		dir := filepath.Join(root, s.Name)
 		if _, err := os.Stat(dir); err == nil && !slices.Contains(managed, s.Name) {
-			continue // user's own skill with the same name
+			continue
 		}
 		stamp, _ := os.ReadFile(filepath.Join(dir, stampFile))
 		if s.Dir != "" {
@@ -220,12 +191,12 @@ func installSkills(cfgDir string, skills []Skill) error {
 			continue
 		}
 		if stamp != nil {
-			os.RemoveAll(dir) // was an external tree: drop its other files
+			os.RemoveAll(dir)
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		desc, _ := json.Marshal(s.Description) // a JSON string is valid YAML
+		desc, _ := json.Marshal(s.Description)
 		body := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n%s\n", s.Name, desc, strings.TrimSpace(s.Body))
 		if err := writeFileAtomic(filepath.Join(dir, "SKILL.md"), []byte(body)); err != nil {
 			return err
@@ -241,8 +212,6 @@ func installSkills(cfgDir string, skills []Skill) error {
 	return writeFileAtomic(filepath.Join(root, managedFile), b)
 }
 
-// installTree replaces <root>/<name> with a copy of src (copied aside, then
-// renamed in place).
 func installTree(root, name, src string) error {
 	tmp, err := os.MkdirTemp(root, ".tmp-"+name+"-")
 	if err != nil {

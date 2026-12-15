@@ -12,7 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-// Real output of Claude Code 2.1.336 (`claude -p --output-format stream-json --verbose`).
 const realRateLimitEvent = `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796403000,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.34,"resetsAt":1796403000,"status":"allowed"},"seven_day":{"utilization":0.22,"resetsAt":1796652000,"status":"allowed"}}},"uuid":"fc1c7568-3dc2-42c4-a1f6-3bb4481e4213","session_id":"56c384e8-fd0b-48ca-8c5f-c764abe47983"}`
 
 func rateInfo(t *testing.T, line string) json.RawMessage {
@@ -41,7 +40,6 @@ func TestParseRateLimitHighestWindowAndStatus(t *testing.T) {
 }
 
 func TestParseRateLimitWithoutUtilization(t *testing.T) {
-	// headless/API-key mode: only status and reset time are reported
 	u := ParseRateLimit(json.RawMessage(`{"status":"rejected","resetsAt":1796403000,"rateLimitType":"five_hour"}`))
 	if u == nil || u.HasPct || u.Status != "rejected" || u.ResetsAt.IsZero() {
 		t.Fatalf("usage = %+v", u)
@@ -49,13 +47,11 @@ func TestParseRateLimitWithoutUtilization(t *testing.T) {
 	if ParseRateLimit(json.RawMessage(`{}`)) != nil || ParseRateLimit(nil) != nil {
 		t.Fatal("empty payload must yield nil")
 	}
-	// top-level utilization already in percent
 	if u := ParseRateLimit(json.RawMessage(`{"status":"allowed","utilization":55}`)); u == nil || u.Pct != 55 {
 		t.Fatalf("usage = %+v", u)
 	}
 }
 
-// TestClaudeCodeEmitsUsage runs a fake `claude` that prints stream-json.
 func TestClaudeCodeEmitsUsage(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "claude")
@@ -89,7 +85,6 @@ func TestParseRateLimitKeepsFiveHourWindow(t *testing.T) {
 	if u.FiveHourResetsAt.Unix() != 100 || u.FiveHourStatus != "allowed" {
 		t.Fatalf("five hour = %v %q", u.FiveHourResetsAt, u.FiveHourStatus)
 	}
-	// Only the top-level fields (no unifiedWindows) for a five_hour event.
 	u = ParseRateLimit(json.RawMessage(`{"status":"rejected","resetsAt":200,"rateLimitType":"five_hour"}`))
 	if u == nil || u.FiveHourResetsAt.Unix() != 200 || u.FiveHourStatus != "rejected" {
 		t.Fatalf("usage = %+v", u)
@@ -105,7 +100,6 @@ func TestParseRateLimitPerWindow(t *testing.T) {
 		u.SevenDayResetsAt.Unix() != 1796652000 || u.SevenDayStatus != "allowed" {
 		t.Fatalf("usage = %+v", u)
 	}
-	// seven_day_opus above seven_day becomes the 7-day reading; Pct stays the max
 	u = ParseRateLimit(json.RawMessage(`{"status":"allowed","rateLimitType":"five_hour","unifiedWindows":{
 		"five_hour":{"utilization":0.10,"resetsAt":100},
 		"seven_day":{"utilization":0.40,"resetsAt":900,"status":"allowed"},
@@ -113,7 +107,6 @@ func TestParseRateLimitPerWindow(t *testing.T) {
 	if u.SevenDayPct != 75 || u.SevenDayResetsAt.Unix() != 950 || u.SevenDayStatus != "allowed_warning" || u.Pct != 75 || u.FiveHourPct != 10 {
 		t.Fatalf("usage = %+v", u)
 	}
-	// only the top-level utilization: it goes to the window in rateLimitType
 	u = ParseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":900,"rateLimitType":"seven_day","utilization":0.72}`))
 	if !u.SevenDayHasPct || u.SevenDayPct != 72 || u.SevenDayResetsAt.Unix() != 900 || u.FiveHourHasPct {
 		t.Fatalf("usage = %+v", u)
@@ -122,7 +115,6 @@ func TestParseRateLimitPerWindow(t *testing.T) {
 	if !u.FiveHourHasPct || u.FiveHourPct != 50 || u.SevenDayHasPct {
 		t.Fatalf("usage = %+v", u)
 	}
-	// without utilization: no per-window %
 	u = ParseRateLimit(json.RawMessage(`{"status":"rejected","resetsAt":100,"rateLimitType":"seven_day"}`))
 	if u.SevenDayHasPct || u.FiveHourHasPct || u.SevenDayStatus != "rejected" {
 		t.Fatalf("usage = %+v", u)

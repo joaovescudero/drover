@@ -34,7 +34,6 @@ func relocateAgent() *fakeAgent {
 	}}
 }
 
-// pushMain advances main on origin with an unrelated commit.
 func pushMain(t *testing.T, origin string) {
 	c := filepath.Join(t.TempDir(), "c")
 	git(t, filepath.Dir(c), "clone", "-q", origin, c)
@@ -44,9 +43,6 @@ func pushMain(t *testing.T, origin string) {
 	git(t, c, "push", "-q", "origin", "main")
 }
 
-// moveHost runs the first engine's run to completion, then hands its state
-// to a fresh engine (another host: its own data dir) whose State.Dir points
-// at a path that does not exist here, as a retry from step from.
 func moveHost(t *testing.T, fv *fakeVCS) (*Engine, *memReporter, *fakeAgent, string) {
 	t.Helper()
 	e, rep, _ := setup(t, relocateFlow, nil, fv, relocateAgent())
@@ -75,8 +71,6 @@ func warnsOf(rep *memReporter, sub string) []string {
 	return out
 }
 
-// TestResumeOnOtherHostRecreatesWorkspace is a regression test: a run prepared on
-// one worker is retried from sync on another, where State.Dir does not exist.
 func TestResumeOnOtherHostRecreatesWorkspace(t *testing.T) {
 	origin := newOrigin(t)
 	fv := &fakeVCS{origin: origin}
@@ -93,7 +87,6 @@ func TestResumeOnOtherHostRecreatesWorkspace(t *testing.T) {
 	if e.State.Steps["sync"]["updated"] != true {
 		t.Fatalf("sync = %v", e.State.Steps["sync"])
 	}
-	// the branch's pushed commit and main's new commit are both there
 	for _, f := range []string{"feature.txt", "other.txt"} {
 		if _, err := os.Stat(filepath.Join(want, f)); err != nil {
 			t.Fatalf("%s missing in re-created workspace: %v", f, err)
@@ -103,7 +96,6 @@ func TestResumeOnOtherHostRecreatesWorkspace(t *testing.T) {
 		!strings.Contains(w[0], "origin/"+e.State.Branch) || !strings.HasPrefix(w[0], "[sync]") {
 		t.Fatalf("warn events = %v\n%s", w, strings.Join(rep.events, "\n"))
 	}
-	// sessions from the old host are dropped: continue starts a new one
 	if len(ag.reqs) != 1 || ag.reqs[0].SessionID != "" {
 		t.Fatalf("agent reqs = %+v", ag.reqs)
 	}
@@ -158,8 +150,6 @@ func TestResumeOtherHostBranchNotPushedNoPR(t *testing.T) {
 	}
 }
 
-// A git step needs a prepared workspace, and a missing one can only be
-// re-created when the run knows its branch.
 func TestWorkspaceRequired(t *testing.T) {
 	e, _, _ := setup(t, "steps:\n  - {id: push, type: git.commit_push}\n", nil, &fakeVCS{origin: newOrigin(t)}, relocateAgent())
 	if status, err := e.Execute(context.Background()); status != protocol.StatusFailed || err == nil ||
@@ -179,9 +169,6 @@ func TestWorkspaceRequired(t *testing.T) {
 	}
 }
 
-// TestRetryAfterCleanupRecreatesWorkspace: the worker deleted the workspace
-// of a finished run; a retry on the same host re-creates it from
-// origin at the same path.
 func TestRetryAfterCleanupRecreatesWorkspace(t *testing.T) {
 	origin := newOrigin(t)
 	fv := &fakeVCS{origin: origin}

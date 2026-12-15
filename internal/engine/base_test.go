@@ -21,8 +21,6 @@ repos:
 git: {author_name: Bot, author_email: bot@example.com}
 `
 
-// newOriginWithRelease is newOrigin plus a release/1.0 branch and a main
-// that moved on after it: each has a file the other lacks.
 func newOriginWithRelease(t *testing.T) string {
 	origin := newOrigin(t)
 	w := filepath.Join(t.TempDir(), "w")
@@ -40,7 +38,6 @@ func newOriginWithRelease(t *testing.T) string {
 	return origin
 }
 
-// filesOn lists the files at the tip of branch in the bare origin.
 func filesOn(t *testing.T, origin, branch string) string {
 	t.Helper()
 	out, err := exec.Command("git", "-C", origin, "ls-tree", "--name-only", "refs/heads/"+branch).Output()
@@ -84,9 +81,6 @@ steps:
   - {id: done, type: log, with: {message: "ok"}, next: end}
 `
 
-// A refinement that names a release branch moves the run there before any
-// code is written: the branch is cut from the release, the PR targets it and
-// the prompts see it as the base.
 func TestRefineSetsRunBase(t *testing.T) {
 	origin := newOriginWithRelease(t)
 	fv := &fakeVCS{origin: origin}
@@ -107,7 +101,6 @@ func TestRefineSetsRunBase(t *testing.T) {
 	}
 }
 
-// A base outside base_branches fails the step instead of moving the run.
 func TestRefineBaseNotAllowed(t *testing.T) {
 	origin := newOriginWithRelease(t)
 	fv := &fakeVCS{origin: origin}
@@ -125,8 +118,6 @@ func TestRefineBaseNotAllowed(t *testing.T) {
 	}
 }
 
-// The dev retargets the open PR on the host: the run follows it, replaying
-// only its own commits on the new base and force-pushing the branch.
 func TestRetargetedPRMovesRun(t *testing.T) {
 	origin := newOriginWithRelease(t)
 	pending := make([]string, 30)
@@ -167,9 +158,6 @@ func TestRetargetedPRMovesRun(t *testing.T) {
 	}
 }
 
-// The run's commits build on a file only the old base has (a release cut
-// before main moved on): replaying them on the release conflicts, so the run
-// moves by merging the release in, keeping its history and retargeting the PR.
 func TestRetargetMovesByMergeWhenReplayConflicts(t *testing.T) {
 	origin := newOriginWithRelease(t)
 	pending := make([]string, 30)

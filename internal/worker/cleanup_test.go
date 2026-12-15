@@ -14,12 +14,10 @@ import (
 )
 
 type cleanupCase struct {
-	w      *Worker
-	rs     *resultServer
-	log    *logBuf
-	layout workspace.Layout
-	// seenAtUpdate records whether the run dir existed when the terminal
-	// status reached the server.
+	w            *Worker
+	rs           *resultServer
+	log          *logBuf
+	layout       workspace.Layout
 	seenAtUpdate []bool
 }
 
@@ -50,8 +48,6 @@ func newCleanupCase(t *testing.T) *cleanupCase {
 	return c
 }
 
-// run executes startRun with a fake execution and waits until it is done
-// (and the trash removed).
 func (c *cleanupCase) run(t *testing.T, ctx context.Context, status string, err error) {
 	t.Helper()
 	c.w.runExec = func(context.Context, *protocol.Run, json.RawMessage, *reporter) (string, error) { return status, err }
@@ -108,8 +104,6 @@ func (c *cleanupCase) sentStatus(t *testing.T) string {
 	return u.Status
 }
 
-// TestCleanupFinishedRun: succeeded and cancelled runs lose their workspace
-// (all repos) and attachments before the terminal status is reported.
 func TestCleanupFinishedRun(t *testing.T) {
 	for _, status := range []string{protocol.StatusSucceeded, protocol.StatusCancelled} {
 		t.Run(status, func(t *testing.T) {
@@ -178,8 +172,6 @@ func TestCleanupKeepsWorkspace(t *testing.T) {
 	})
 }
 
-// TestCleanupErrorIsOnlyLogged: a removal that fails leaves a warn log and
-// the reported status untouched.
 func TestCleanupErrorIsOnlyLogged(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores permissions")
@@ -199,14 +191,12 @@ func TestCleanupErrorIsOnlyLogged(t *testing.T) {
 		!strings.Contains(l, "could not remove run attachments") {
 		t.Fatalf("log:\n%s", l)
 	}
-	// the rename failed: the checkout is intact (attachments may be partly gone)
 	if !c.has("workspaces", "r1", "app", "a.txt") || !c.has("workspaces", "r1", "extra", "b.txt") {
 		t.Fatal("run workspace changed")
 	}
 	c.othersIntact(t)
 }
 
-// TestPurgeTrashAtStart: trash left by a crash is removed for every project.
 func TestPurgeTrashAtStart(t *testing.T) {
 	c := newCleanupCase(t)
 	ro := filepath.Join(c.layout.Workspaces(), ".trash-r0-1", "app", "ro")

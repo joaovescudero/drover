@@ -10,7 +10,7 @@ import (
 )
 
 func TestParseUsageQuery(t *testing.T) {
-	now := time.Date(2026, 12, 6, 2, 0, 0, 0, time.UTC) // Dec 5, 23:00 in São Paulo
+	now := time.Date(2026, 12, 6, 2, 0, 0, 0, time.UTC)
 	q, err := parseUsageQuery(httptest.NewRequest("GET", "/api/usage?tz=America/Sao_Paulo", nil), now)
 	if err != nil {
 		t.Fatal(err)
@@ -36,7 +36,7 @@ func TestBuildUsageReport(t *testing.T) {
 		{RunID: "r2", Project: "beta", WorkerID: "w1", Step: "implement", Provider: "command", At: day(2, 9), TaskKey: "BE-1"},
 		{RunID: "r3", Project: "beta", WorkerID: "w1", CostUSD: 4, Measured: true, Legacy: true, At: day(2, 10), TaskKey: "BE-2"},
 		{CycleID: "c1", Project: "acme", WorkerID: "w1", Step: "autopilot", Provider: "claude-code", Model: "haiku", CostUSD: 0.5, Measured: true, At: day(2, 11)},
-		{RunID: "r0", Project: "acme", WorkerID: "w1", CostUSD: 7, Measured: true, At: day(1, 0).Add(-time.Hour)}, // previous period
+		{RunID: "r0", Project: "acme", WorkerID: "w1", CostUSD: 7, Measured: true, At: day(1, 0).Add(-time.Hour)},
 	}
 	projects := map[string]usageProject{
 		"acme": {Name: "Acme", Provider: "claude-code", SubID: "team", MonthlyUSD: 100},
@@ -56,7 +56,6 @@ func TestBuildUsageReport(t *testing.T) {
 	if rep.Workers[0].Key != "w1" || rep.Workers[0].Label != "mac" || rep.Workers[0].Runs != 3 {
 		t.Fatalf("workers = %+v", rep.Workers)
 	}
-	// The legacy row takes the project's provider, with no model.
 	if rep.Providers[0].Key != "claude-code/" || rep.Providers[0].CostUSD != 4 {
 		t.Fatalf("providers = %+v", rep.Providers)
 	}
@@ -66,24 +65,19 @@ func TestBuildUsageReport(t *testing.T) {
 	if rep.Tasks[0].TaskKey != "BE-2" || rep.Tasks[1].RunID != "r1" || len(rep.Tasks[1].Steps) != 2 || len(rep.Tasks[1].Workers) != 2 || !rep.Tasks[1].At.Equal(day(3, 9)) {
 		t.Fatalf("tasks = %+v", rep.Tasks)
 	}
-	// Both projects share one fee: 3 days of $100/month.
 	if len(rep.Subscriptions) != 1 || len(rep.Subscriptions[0].Projects) != 2 || rep.Subscriptions[0].CostUSD != 7.5 ||
 		math.Abs(rep.Subscriptions[0].FeeUSD-100*3/daysPerMonth) > 1e-9 {
 		t.Fatalf("subscriptions = %+v", rep.Subscriptions)
 	}
 
-	// Filters narrow everything but the options and the subscription value.
 	q.Worker, q.Provider = "w1", "claude-code/opus"
 	rep = buildUsageReport(rows, q, prev, projects, nil)
 	if rep.Total.CostUSD != 2 || len(rep.Tasks) != 1 || len(rep.Options.Workers) != 2 || rep.Subscriptions[0].CostUSD != 7.5 {
 		t.Fatalf("filtered = %+v", rep)
 	}
-	// A breakdown ignores its own filter: the providers list shows every
-	// model w1 used, the workers list every worker that used opus (only w1).
 	if len(rep.Workers) != 1 || rep.Workers[0].Key != "w1" || len(rep.Providers) != 4 || len(rep.Projects) != 1 {
 		t.Fatalf("breakdowns = %+v / %+v / %+v", rep.Workers, rep.Providers, rep.Projects)
 	}
-	// Past 92 days the series is weekly, starting on a Monday.
 	q = usageQuery{From: day(1, 0).AddDate(0, -4, 0), To: day(4, 0), Loc: loc}
 	rep = buildUsageReport(nil, q, q.From, projects, nil)
 	if rep.Bucket != "week" || rep.Series[0].Start.Weekday() != time.Monday || len(rep.Tasks) != 0 {

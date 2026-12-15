@@ -12,8 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// The git/curl network errors of run 261211-f11a9137a3d7 are transient;
-// credential errors and server refusals are not.
 func TestIsTransientGitNetwork(t *testing.T) {
 	for _, m := range []string{
 		"git push -u origin HEAD:refs/heads/x: exit status 1: pre-push: lint\nerror: RPC failed; curl 56 Recv failure: Connection reset by peer\nsend-pack: unexpected disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly\nEverything up-to-date",
@@ -53,8 +51,6 @@ func TestIsTransientGitNetwork(t *testing.T) {
 	}
 }
 
-// netFailFlow pushes with a pre-push hook that prints curl's network error
-// for the first `fails` attempts; on_failure would send it to an agent.
 const netFailFlow = `
 steps:
   - {id: prepare, type: workspace.prepare}
@@ -101,9 +97,6 @@ fi
 	}
 }
 
-// A push that keeps failing on the network is retried, then fails the run as
-// an environment failure resumable at the push step, never running the
-// on_failure agent nor spending its visits.
 func TestPushNetworkFailureIsEnvFailure(t *testing.T) {
 	e, rep, agentCalls, attempts := netFailSetup(t, 100, netFailFlow)
 	status, err := e.Execute(context.Background())
@@ -128,7 +121,6 @@ func TestPushNetworkFailureIsEnvFailure(t *testing.T) {
 	}
 }
 
-// A push whose network recovers within the retries continues normally.
 func TestPushNetworkRecovers(t *testing.T) {
 	e, rep, agentCalls, attempts := netFailSetup(t, 2, netFailFlow)
 	status, err := e.Execute(context.Background())
@@ -140,9 +132,6 @@ func TestPushNetworkRecovers(t *testing.T) {
 	}
 }
 
-// Best-effort steps keep being skipped when they fail on the network: the
-// environment failure only replaces failures that would have failed the run
-// or routed to on_failure.
 func TestTransientBestEffortStepsContinue(t *testing.T) {
 	for name, opt := range map[string]string{
 		"continue_on_error": "continue_on_error: true",

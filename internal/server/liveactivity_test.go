@@ -11,7 +11,6 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// laBody is the decoded aps of a liveactivity push.
 type laBody struct {
 	Timestamp     float64        `json:"timestamp"`
 	Event         string         `json:"event"`
@@ -38,7 +37,6 @@ func (e *pushEnv) registerLA(tok, bundle, run, previous string) int {
 	return e.post(e.adminTok, "/api/devices", body, nil)
 }
 
-// expectNoLA fails if a Live Activity job finishes within a short wait.
 func (e *pushEnv) expectNoLA() {
 	e.t.Helper()
 	deadline := time.After(300 * time.Millisecond)
@@ -72,8 +70,6 @@ func checkHeaders(t *testing.T, r apnsReq, prio string, ttl time.Duration) {
 	}
 }
 
-// settleLA waits until the Live Activity watcher handled every change
-// written so far (its pushes are queued).
 func (e *pushEnv) settleLA() {
 	e.t.Helper()
 	_, max, err := e.s.store.ChangeBounds()
@@ -89,7 +85,6 @@ func (e *pushEnv) settleLA() {
 	}
 }
 
-// laDevice stores a Live Activity token created at `at`.
 func (e *pushEnv) laDevice(tok, run string, at time.Time) {
 	e.t.Helper()
 	d := store.Device{Token: tok, Platform: "ios", Environment: "sandbox", BundleID: pushBundle,
@@ -111,12 +106,11 @@ func TestLiveActivityDispatch(t *testing.T) {
 	if code := e.registerLA("bb02", pushBundle, other.ID, ""); code != 204 {
 		t.Fatal(code)
 	}
-	j, _ := e.nextLA() // the registration of bb02 sends the current state
+	j, _ := e.nextLA()
 	if j.run.ID != other.ID || j.to == nil || j.to.Token != "bb02" {
 		t.Fatalf("registration push: %+v", j)
 	}
 
-	// Registering sends the current state to the new token only.
 	if code := e.registerLA("aa01", pushBundle, run.ID, ""); code != 204 {
 		t.Fatal(code)
 	}
@@ -126,7 +120,6 @@ func TestLiveActivityDispatch(t *testing.T) {
 	}
 	checkHeaders(t, reqs[0], "5", time.Hour)
 
-	// A step change: one update, priority 5, to the run's token only.
 	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "coding"})
 	j, reqs = e.nextLA()
 	if j.event != push.LAEventUpdate || len(reqs) != 1 || reqs[0].token != "aa01" || reqs[0].env != "sandbox" {
@@ -143,11 +136,9 @@ func TestLiveActivityDispatch(t *testing.T) {
 		t.Fatalf("timestamp %v", b.Timestamp)
 	}
 
-	// The same state again (another message): no push.
 	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "still coding"})
 	e.expectNoLA()
 
-	// Waiting for approval: priority 10.
 	e.update(run.ID, waiting("gate", "approval", 1))
 	j, reqs = e.nextLA()
 	if len(reqs) != 1 || laAPS(t, reqs[0]).ContentState["waiting_for"] != "approval" {
@@ -155,8 +146,6 @@ func TestLiveActivityDispatch(t *testing.T) {
 	}
 	checkHeaders(t, reqs[0], "10", time.Hour)
 
-	// Lease expiry (no handler involved): update with status queued. The
-	// worker's lease is renewed by updates; take it again with a short one.
 	if n, err := e.s.store.RequeueExpired(); err != nil || n != 0 {
 		t.Fatalf("requeue before expiry: %d %v", n, err)
 	}
@@ -172,7 +161,6 @@ func TestLiveActivityDispatch(t *testing.T) {
 		t.Fatalf("requeue: %s %d", j.event, len(reqs))
 	}
 
-	// Cancel: end, priority 10, dismissal in 30 min, 8 h expiration.
 	if code := e.post(e.adminTok, "/api/runs/"+run.ID+"/cancel", nil, nil); code != 204 && code != 200 {
 		t.Fatalf("cancel: %d", code)
 	}
@@ -190,7 +178,6 @@ func TestLiveActivityDispatch(t *testing.T) {
 	}
 	e.expectNoLA()
 
-	// A run finished: registering is refused (409), nothing sent.
 	if code := e.registerLA("ee05", pushBundle, run.ID, ""); code != 409 {
 		t.Fatalf("finished run: %d", code)
 	}
@@ -263,7 +250,6 @@ func TestLiveActivityExpiry(t *testing.T) {
 	if toks["aa01"] || !toks["bb02"] || !toks["cc03"] {
 		t.Fatalf("tokens: %v", toks)
 	}
-	// At most once a minute: bb02 crosses the limit 1 min later.
 	e.s.expireLiveActivities(now.Add(90 * time.Second).Add(-time.Minute))
 	e.expectNoLA()
 	if !e.tokens()["bb02"] {
@@ -275,7 +261,6 @@ func TestLiveActivityExpiry(t *testing.T) {
 	}
 }
 
-// Without push, nothing is sent nor expired.
 func TestLiveActivityPushOff(t *testing.T) {
 	e := newAdminStatusEnv(t)
 	run, err := e.s.store.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)

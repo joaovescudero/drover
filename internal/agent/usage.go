@@ -7,12 +7,6 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 )
 
-// Usage is a quota reading (see model.Usage), parsed from the
-// `rate_limit_event` messages Claude Code emits in stream-json:
-//
-//	{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796403000,
-//	  "rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.34,
-//	  "resetsAt":1796403000,"status":"allowed"},"seven_day":{"utilization":0.22,...}}}}
 type Usage = model.Usage
 
 type rateWindow struct {
@@ -29,8 +23,6 @@ type rateLimitInfo struct {
 	UnifiedWindows map[string]rateWindow `json:"unifiedWindows"`
 }
 
-// pct normalizes utilization: the CLI reports a 0-1 fraction; values above
-// 1 are taken as already being a percentage.
 func pct(v float64) float64 {
 	if v <= 1 {
 		return v * 100
@@ -42,14 +34,12 @@ func unixTime(s int64) time.Time {
 	if s <= 0 {
 		return time.Time{}
 	}
-	if s > 1e12 { // milliseconds
+	if s > 1e12 {
 		return time.UnixMilli(s).UTC()
 	}
 	return time.Unix(s, 0).UTC()
 }
 
-// ParseRateLimit converts a rate_limit_info object into a Usage. It returns
-// nil when the payload carries nothing usable.
 func ParseRateLimit(raw json.RawMessage) *Usage {
 	var info rateLimitInfo
 	if len(raw) == 0 || json.Unmarshal(raw, &info) != nil {
@@ -71,9 +61,7 @@ func ParseRateLimit(raw json.RawMessage) *Usage {
 			u.SevenDayPct, u.SevenDayHasPct = u.Pct, true
 		}
 	}
-	// Windows with utilization supersede the top-level fields of their own
-	// window; the 7-day one is the highest of seven_day and its variants.
-	sevenFromWindows := u.SevenDayHasPct // a top-level 7-day value competes with the windows
+	sevenFromWindows := u.SevenDayHasPct
 	for name, w := range info.UnifiedWindows {
 		if name == "five_hour" {
 			if t := unixTime(w.ResetsAt); !t.IsZero() {
@@ -107,7 +95,6 @@ func ParseRateLimit(raw json.RawMessage) *Usage {
 			u.Status = w.Status
 		}
 	}
-	// A rejected variant without utilization still marks the 7-day window.
 	for name, w := range info.UnifiedWindows {
 		if model.IsSevenDay(name) && w.Status == "rejected" {
 			u.SevenDayStatus = "rejected"
@@ -122,6 +109,4 @@ func ParseRateLimit(raw json.RawMessage) *Usage {
 	return u
 }
 
-// mergeUsage keeps the windows of prev that next does not carry (see
-// model.MergeUsage).
 func mergeUsage(prev, next *Usage) *Usage { return model.MergeUsage(prev, next, next.At) }

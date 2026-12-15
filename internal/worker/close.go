@@ -17,7 +17,6 @@ import (
 	"github.com/joaovescudero/drover/internal/vcs"
 )
 
-// triggerClose starts a close pass in the background unless one is running.
 func (w *Worker) triggerClose(ctx context.Context) {
 	if w.draining() {
 		return
@@ -51,9 +50,6 @@ func (w *Worker) setClosing(id string, on bool) {
 	}
 }
 
-// processClose claims the closed runs of the projects this worker owns and
-// carries out their external part: comment on the task, `closed` transition,
-// comment on and close the PR.
 func (w *Worker) processClose(ctx context.Context) {
 	var jobs []protocol.CloseJob
 	if _, err := w.api.Do(ctx, "GET", "/api/worker/closes", nil, &jobs); err != nil {
@@ -80,7 +76,7 @@ func (w *Worker) processCloseJob(ctx context.Context, j protocol.CloseJob) {
 	rep.setRedact(redact)
 	var notes []protocol.Note
 	res := protocol.CloseResult{OK: true}
-	done := j.Done // early errors report what the job carried, unchanged
+	done := j.Done
 	b := w.bundle(run.Project)
 	if b == nil {
 		res = protocol.CloseResult{Error: "project config not loaded on worker"}
@@ -111,13 +107,8 @@ func (w *Worker) processCloseJob(ctx context.Context, j protocol.CloseJob) {
 	}
 	res.Notes = notes
 	res.Done = done
-	rep.Close() // events first, so they are recorded while the job is still ours
-	// postResult retries temporary failures while the deferred
-	// setClosing(false) keeps the run in the heartbeat (lease renewed), so the
-	// done list is not lost and a later attempt does not repeat the writes.
+	rep.Close()
 	if err := w.postResult(ctx, "/api/worker/closes/"+run.ID+"/result", res); err != nil {
-		// On a retry, a 409 may also mean an earlier attempt was stored
-		// and only its response was lost.
 		if isConflict(err) {
 			w.log.Warn("close claim lost", "run", run.ID, "err", err)
 			return
@@ -132,19 +123,15 @@ func (w *Worker) processCloseJob(ctx context.Context, j protocol.CloseJob) {
 	w.log.Info("close processed", "project", run.Project, "run", run.ID, "err", res.Error)
 }
 
-// closer does the external part of closing one failed run. Every write goes
-// through the external_writes guards: blocked writes become notes (rec).
-// Steps listed in job.Done (finished by an earlier attempt) are skipped; the
-// steps finished now are added to done (a blocked write counts as finished).
 type closer struct {
 	job     protocol.CloseJob
 	project *config.Project
-	tracker tracker.Tracker // unguarded; run wraps it
+	tracker tracker.Tracker
 	newVCS  func(config.RepoConfig) (vcs.Provider, error)
 	rec     func(kind, what, content string)
 	redact  func(string) string
 	event   func(kind, msg string)
-	done    map[string]bool // nil until first use; seeded from job.Done
+	done    map[string]bool
 }
 
 func (c *closer) isDone(step string) bool {
@@ -167,7 +154,6 @@ func (c *closer) seed() {
 	}
 }
 
-// doneList is the finished steps (job.Done plus this attempt's), in step order.
 func (c *closer) doneList() []string {
 	c.seed()
 	var out []string
@@ -176,7 +162,7 @@ func (c *closer) doneList() []string {
 			out = append(out, s)
 		}
 	}
-	for _, s := range c.job.Done { // unknown steps from a newer peer: keep them
+	for _, s := range c.job.Done {
 		if !slices.Contains(out, s) {
 			out = append(out, s)
 		}
@@ -184,8 +170,6 @@ func (c *closer) doneList() []string {
 	return out
 }
 
-// run executes each step; a failing step does not stop the next ones. The
-// returned error joins every API error.
 func (c *closer) run(ctx context.Context) error {
 	run := c.job.Run
 	st, _ := engine.LoadState(run.State)
@@ -230,8 +214,6 @@ func (c *closer) run(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// closePR comments on and closes the run's PR when the operator asked for it
-// and the PR is still open.
 func (c *closer) closePR(ctx context.Context, st *engine.State) error {
 	run := c.job.Run
 	if !c.job.ClosePR || run.PRURL == "" {
@@ -289,7 +271,6 @@ func (c *closer) closePR(ctx context.Context, st *engine.State) error {
 
 var prNumberRe = regexp.MustCompile(`/(?:pull|pulls|pull-requests|pullrequests)/(\d+)`)
 
-// prID is the PR id stored in the run state, else the number in its URL.
 func prID(st *engine.State, url string) string {
 	if st != nil && st.PR != nil {
 		if st.PR.ID != "" {
@@ -312,7 +293,6 @@ func nonEmptyStr(a, b string) string {
 	return b
 }
 
-// taskComment is the comment posted on the task (pt-BR, like the dashboard).
 func (c *closer) taskComment() string {
 	run := c.job.Run
 	var b strings.Builder
@@ -329,7 +309,6 @@ func (c *closer) taskComment() string {
 	return b.String()
 }
 
-// prComment is the comment posted on the PR before closing it.
 func (c *closer) prComment() string {
 	run := c.job.Run
 	var b strings.Builder

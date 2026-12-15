@@ -29,15 +29,12 @@ import (
 var defaultAutopilotPrompt string
 
 const (
-	outputLines   = 200   // lines of each command/app output given to the agent
-	outputMaxSize = 24000 // bytes cap per output
+	outputLines   = 200
+	outputMaxSize = 24000
 	probeEvery    = time.Hour
 	maxBriefing   = 20000
 )
 
-// ------------------------------------------------------------------ usage
-
-// noteUsage returns a callback storing the latest quota reading of a project.
 func (w *Worker) noteUsage(project string) func(*model.Usage) {
 	return func(u *model.Usage) {
 		if u == nil {
@@ -52,9 +49,6 @@ func (w *Worker) noteUsage(project string) func(*model.Usage) {
 	}
 }
 
-// quotaGate is the engine's QuotaGate for a project: the server's ai.quota
-// state of its subscription (caps, reading, costs), re-evaluated now with
-// the newest reading this host has from any project on that subscription.
 func (w *Worker) quotaGate(project string) func() (bool, string) {
 	return func() (bool, string) {
 		now := time.Now()
@@ -96,8 +90,6 @@ func (w *Worker) usageSnapshot() map[string]*model.Usage {
 	return out
 }
 
-// syncUsageProbes runs a minimal prompt for projects whose quota is unknown,
-// so the autopilot guard gets a reading (at most once an hour per project).
 func (w *Worker) syncUsageProbes(ctx context.Context, projects []string) {
 	if w.draining() {
 		return
@@ -120,10 +112,6 @@ func (w *Worker) syncUsageProbes(ctx context.Context, projects []string) {
 	}
 }
 
-// syncUsagePings pings the subscription of each project the server asked
-// for (ai.ping slot or manual ping). Unlike the probe there is no hourly
-// limit: the server decides when; only one ping per project runs at a time.
-// The outcome goes back to the server on the next heartbeat.
 func (w *Worker) syncUsagePings(ctx context.Context, projects []string) {
 	for _, p := range projects {
 		w.mu.Lock()
@@ -169,7 +157,6 @@ func (w *Worker) syncUsagePings(ctx context.Context, projects []string) {
 	}
 }
 
-// takePingResults returns the finished pings to report and forgets them.
 func (w *Worker) takePingResults() map[string]protocol.PingResult {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -181,8 +168,6 @@ func (w *Worker) takePingResults() map[string]protocol.PingResult {
 	return out
 }
 
-// restorePingResults puts back results a failed heartbeat did not deliver
-// (unless a newer one replaced them).
 func (w *Worker) restorePingResults(rs map[string]protocol.PingResult) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -193,10 +178,6 @@ func (w *Worker) restorePingResults(rs map[string]protocol.PingResult) {
 	}
 }
 
-// runPing sends the minimal prompt ("Reply with OK.", haiku) with the
-// project's credentials through the agent slots; the quota reading it
-// yields is stored like any other. Shared by the usage probe and the
-// subscription ping. Not a run: nothing is reported besides the reading.
 func (w *Worker) runPing(ctx context.Context, project string) (*agent.Result, error) {
 	b := w.bundle(project)
 	if b == nil {
@@ -216,7 +197,6 @@ func (w *Worker) runPing(ctx context.Context, project string) (*agent.Result, er
 	return r.Run(pctx, agent.Request{Prompt: "Reply with OK.", Dir: dir, Model: "haiku", Timeout: 2 * time.Minute}, nil)
 }
 
-// agentFor builds the project's agent runner and its scratch dir.
 func (w *Worker) agentFor(b *config.Bundle) (agent.Runner, string, error) {
 	sec, layout, env, err := w.projectDeps(b)
 	if err != nil {
@@ -229,7 +209,6 @@ func (w *Worker) agentFor(b *config.Bundle) (agent.Runner, string, error) {
 	return r, layout.Tmp(), nil
 }
 
-// logSink sends progress lines to the worker log.
 type logSink struct{ log *slog.Logger }
 
 func (l logSink) Event(step, kind, msg string) {
@@ -239,8 +218,6 @@ func (l logSink) Event(step, kind, msg string) {
 	}
 	l.log.Debug(msg, "step", step, "kind", kind)
 }
-
-// ------------------------------------------------------------------ cycles
 
 func (w *Worker) cycleIDs() []string {
 	w.mu.Lock()
@@ -254,7 +231,6 @@ func (w *Worker) cycleIDs() []string {
 	return out
 }
 
-// syncAutopilot starts a cycle for each due project not already running one.
 func (w *Worker) syncAutopilot(ctx context.Context, due []string) {
 	if w.draining() {
 		return
@@ -309,7 +285,6 @@ func (w *Worker) processAutopilot(ctx context.Context, project string) {
 	log.Info("autopilot cycle finished", "findings", len(res.Findings), "err", res.Error, "report_err", err)
 }
 
-// CmdOutput is the (truncated, redacted) result of one command.
 type CmdOutput struct {
 	Name     string
 	Command  string
@@ -319,7 +294,6 @@ type CmdOutput struct {
 	Output   string
 }
 
-// AppInfo describes the application started for the cycle.
 type AppInfo struct {
 	Enabled bool
 	URL     string
@@ -329,7 +303,6 @@ type AppInfo struct {
 	E2E     []CmdOutput
 }
 
-// promptData is what prompts/autopilot.md is rendered with.
 type promptData struct {
 	Project  string
 	Repo     config.RepoConfig
@@ -340,7 +313,6 @@ type promptData struct {
 	Max      int
 }
 
-// cycleEnv is what one cycle needs on this host.
 type cycleEnv struct {
 	b      *config.Bundle
 	sec    *secrets.Resolver
@@ -367,7 +339,6 @@ func (w *Worker) runCycle(ctx context.Context, b *config.Bundle, claim protocol.
 	if err != nil {
 		return protocol.AutopilotResult{Error: err.Error()}
 	}
-	// The discovery agent must never publish anything.
 	p.AI.DisallowedTools = append(append([]string{}, p.AI.DisallowedTools...), "Bash(git push:*)")
 	runner, err := agent.New(&p, layout, env, sec, w.hostExtras())
 	if err != nil {
@@ -413,8 +384,6 @@ func (w *Worker) runCycle(ctx context.Context, b *config.Bundle, claim protocol.
 	return res
 }
 
-// analyzeRepo prepares the dedicated workspace, runs the commands and the
-// app, then asks the agent for findings.
 func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max int) ([]protocol.AutopilotFinding, string, error) {
 	p := &ce.b.Project
 	a := p.Autopilot
@@ -442,7 +411,7 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 	if a.App != nil {
 		app.Enabled, app.URL = true, a.App.URL
 		stop := ce.startApp(ctx, work, a.App, &app)
-		defer stop() // always kill the process group, also on error/cancel
+		defer stop()
 		if app.Error != "" {
 			findings = append(findings, protocol.AutopilotFinding{
 				Title:       "The application does not start in autopilot (" + repo.Name + ")",
@@ -497,8 +466,6 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 	return append(findings, parsed...), summary, nil
 }
 
-// prepareWorkspace clones/fetches the repo into the dedicated workspace and
-// resets it to origin/<base>. Pushing is disabled in the checkout.
 func (ce *cycleEnv) prepareWorkspace(ctx context.Context, repo config.RepoConfig, dir string) error {
 	newVCS := ce.newVCS
 	if newVCS == nil {
@@ -530,8 +497,6 @@ func (ce *cycleEnv) prepareWorkspace(ctx context.Context, repo config.RepoConfig
 	return nil
 }
 
-// run executes a shell command with the project env; output is redacted
-// and truncated.
 func (ce *cycleEnv) run(ctx context.Context, dir, name, script string, extra map[string]string, timeout time.Duration) CmdOutput {
 	if timeout <= 0 {
 		timeout = 45 * time.Minute
@@ -564,7 +529,6 @@ func (ce *cycleEnv) run(ctx context.Context, dir, name, script string, extra map
 	return out
 }
 
-// syncBuffer is a goroutine-safe output buffer.
 type syncBuffer struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -573,7 +537,7 @@ type syncBuffer struct {
 func (s *syncBuffer) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.b.Len() > 4<<20 { // keep memory bounded
+	if s.b.Len() > 4<<20 {
 		tail := s.b.Bytes()[s.b.Len()-(1<<20):]
 		s.b = *bytes.NewBuffer(append([]byte(nil), tail...))
 	}
@@ -586,10 +550,6 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-// startApp launches app.start in its own process group, waits for `ready`
-// and runs the e2e commands. The returned stop func kills the whole group.
-// When `ready` is a URL, it must not answer before app.start runs: otherwise
-// a stale process holds the port and we would be testing it, not our app.
 func (ce *cycleEnv) startApp(ctx context.Context, dir string, cfg *config.AutopilotApp, info *AppInfo) (stop func()) {
 	stop = func() {}
 	extra := map[string]string{}
@@ -629,8 +589,6 @@ func (ce *cycleEnv) startApp(ctx context.Context, dir string, cfg *config.Autopi
 				case <-exited.done:
 				case <-time.After(10 * time.Second):
 				}
-				// SIGKILL whatever is left in the group (children that ignored
-				// SIGTERM or outlived the shell); the group is ours only.
 				procgroup.Kill(cmd)
 				select {
 				case <-exited.done:
@@ -660,23 +618,18 @@ func (ce *cycleEnv) startApp(ctx context.Context, dir string, cfg *config.Autopi
 	return stop
 }
 
-// procExit is closed when the app process exits.
 type procExit struct {
 	done chan struct{}
 	err  error
 }
 
-// readyProbeTimeout bounds the pre-start probe of a URL-style `ready`.
 const readyProbeTimeout = 2 * time.Second
 
-// isReadyURL reports whether `ready` is an http(s) URL rather than a command.
 func isReadyURL(ready string) bool {
 	ready = strings.TrimSpace(ready)
 	return strings.HasPrefix(ready, "http://") || strings.HasPrefix(ready, "https://")
 }
 
-// readyURLAnswers reports whether anything answers the ready URL with any
-// HTTP response. Transport errors (refused, timeout, TLS...) count as no.
 func readyURLAnswers(ctx context.Context, url string) bool {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -690,9 +643,6 @@ func readyURLAnswers(ctx context.Context, url string) bool {
 	return true
 }
 
-// waitReady polls `ready` (URL returning 2xx, or a command exiting 0). With
-// a started app, it must still be alive a moment after `ready` succeeds (a
-// port taken by another process would otherwise look ready).
 func (ce *cycleEnv) waitReady(ctx context.Context, dir string, cfg *config.AutopilotApp, exited *procExit, extra map[string]string) error {
 	timeout := cfg.ReadyTimeout.D()
 	if timeout <= 0 {
@@ -753,8 +703,6 @@ func (ce *cycleEnv) waitReady(ctx context.Context, dir string, cfg *config.Autop
 	}
 }
 
-// ------------------------------------------------------------------ prompt / parsing
-
 func renderPrompt(tmpl string, data promptData) (string, error) {
 	t, err := config.ParseAutopilotPrompt(tmpl)
 	if err != nil {
@@ -767,9 +715,6 @@ func renderPrompt(tmpl string, data promptData) (string, error) {
 	return b.String(), nil
 }
 
-// ParseFindings extracts {"findings":[...]} (or a bare [...]) from the
-// agent's final message. Anything else is an error: the cycle fails and
-// creates nothing.
 func ParseFindings(out string) ([]protocol.AutopilotFinding, string, error) {
 	s := strings.TrimSpace(out)
 	if i := strings.Index(s, "```json"); i >= 0 {
@@ -802,7 +747,6 @@ func ParseFindings(out string) ([]protocol.AutopilotFinding, string, error) {
 	return nil, "", fmt.Errorf("no findings JSON in agent output: %s", truncateStr(s, 300))
 }
 
-// tailLines keeps the last n lines (and at most outputMaxSize bytes).
 func tailLines(s string, n int) string {
 	s = strings.TrimRight(s, "\n")
 	lines := strings.Split(s, "\n")

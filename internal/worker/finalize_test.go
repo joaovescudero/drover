@@ -11,9 +11,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// TestFinalizeRetries: the final run update follows postResult's rules:
-// temporary failures (5xx, 429, transport) are retried, 409 and other 4xx
-// stop after one attempt.
 func TestFinalizeRetries(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

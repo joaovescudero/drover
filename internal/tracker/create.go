@@ -23,9 +23,6 @@ func mergeLabels(a, b []string) []string {
 	return out
 }
 
-// ---------------------------------------------------------------- Jira
-
-// Create opens a Jira issue in tracker.create.project_key.
 func (j *Jira) Create(ctx context.Context, d model.TaskDraft) (model.Task, error) {
 	c := j.cfg.Create
 	if c.ProjectKey == "" {
@@ -70,8 +67,6 @@ func (j *Jira) Create(ctx context.Context, d model.TaskDraft) (model.Task, error
 	return t, nil
 }
 
-// uploadAttachments adds the draft's images to the issue. Failures never
-// fail the create: the issue exists and its description keeps the refs.
 func (j *Jira) uploadAttachments(ctx context.Context, key string, d model.TaskDraft) {
 	seen := map[string]bool{}
 	n := 0
@@ -93,7 +88,6 @@ func (j *Jira) uploadAttachments(ctx context.Context, key string, d model.TaskDr
 	}
 }
 
-// Update changes summary and/or description.
 func (j *Jira) Update(ctx context.Context, key string, u model.TaskUpdate) error {
 	fields := map[string]any{}
 	if u.Title != nil {
@@ -111,11 +105,6 @@ func (j *Jira) Update(ctx context.Context, key string, u model.TaskUpdate) error
 	return nil
 }
 
-// ---------------------------------------------------------------- GitHub Issues
-
-// Create opens a GitHub issue with tracker.create labels/assignee. With
-// images, it uses `gh issue create --attach` when available so they render
-// inline; otherwise (or if gh fails) the REST API with the textual refs.
 func (g *GitHubIssues) Create(ctx context.Context, d model.TaskDraft) (model.Task, error) {
 	labels := mergeLabels(g.cfg.Create.Labels, d.Labels)
 	if len(d.Attachments) > 0 {
@@ -145,7 +134,6 @@ func (g *GitHubIssues) Create(ctx context.Context, d model.TaskDraft) (model.Tas
 	return ghToTask(is), nil
 }
 
-// Update edits the issue title and/or body.
 func (g *GitHubIssues) Update(ctx context.Context, key string, u model.TaskUpdate) error {
 	path, _, err := g.issuePath(key)
 	if err != nil {

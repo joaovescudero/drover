@@ -34,7 +34,6 @@ func TestErrTrackerThresholds(t *testing.T) {
 	tr := newErrTracker(quietLog(), nil)
 	tr.now = func() time.Time { return now }
 
-	// 1-4 failures then a success: nothing reported.
 	for i := 0; i < 4; i++ {
 		tr.fail("intake", "acme", "poll failed", false)
 	}
@@ -43,7 +42,6 @@ func TestErrTrackerThresholds(t *testing.T) {
 	if q := tr.take(); len(q) != 0 {
 		t.Fatalf("reported before threshold: %+v", q)
 	}
-	// 5 in a row: reported once per streak.
 	for i := 0; i < 8; i++ {
 		tr.fail("intake", "acme", "poll failed", false)
 	}
@@ -51,14 +49,12 @@ func TestErrTrackerThresholds(t *testing.T) {
 	if len(q) != 1 || q[0].Op != "intake" || q[0].Project != "acme" || q[0].Count != 5 || q[0].Kind != "process" {
 		t.Fatalf("queue = %+v", q)
 	}
-	// Failing for 10 minutes, even with few attempts.
 	tr.fail("lease", "", "lease failed", false)
 	now = now.Add(repeatFor)
 	tr.fail("lease", "", "lease failed", false)
 	if q := tr.take(); len(q) != 1 || q[0].Op != "lease" || q[0].Count != 2 {
 		t.Fatalf("time threshold: %+v", q)
 	}
-	// Config errors: first occurrence; again only after a success.
 	tr.fail("bundle", "acme", "invalid bundle", true)
 	tr.fail("bundle", "acme", "invalid bundle", true)
 	if q := tr.take(); len(q) != 1 {
@@ -82,8 +78,6 @@ func TestErrTrackerQueueBounded(t *testing.T) {
 	}
 }
 
-// TestErrTrackerFlushAfterReconnect: heartbeat failures pile up while the
-// server is down; once it answers, exactly one report is sent.
 func TestErrTrackerFlushAfterReconnect(t *testing.T) {
 	var mu sync.Mutex
 	down := true
@@ -107,7 +101,7 @@ func TestErrTrackerFlushAfterReconnect(t *testing.T) {
 	tr := newErrTracker(quietLog(), w.redactFor)
 	for i := 0; i < 7; i++ {
 		tr.fail("heartbeat", "", "heartbeat failed: Post \"http://x/api/worker/heartbeat\": Authorization: Bearer "+tok+" connection refused", false)
-		tr.flush(context.Background(), api) // server still down: stays queued
+		tr.flush(context.Background(), api)
 	}
 	mu.Lock()
 	down = false
@@ -151,7 +145,6 @@ func TestClassify(t *testing.T) {
 	if fi := classify(protocol.StatusFailed, quota); fi != (failureInfo{protocol.FailureTask, "refine", "agent"}) {
 		t.Errorf("quota = %+v", fi)
 	}
-	// An agent running past the step timeout is a failure of the work.
 	timeout := runTimedOutAgent(t)
 	if fi := classify(protocol.StatusFailed, timeout); fi != (failureInfo{protocol.FailureTask, "implement", "agent"}) {
 		t.Errorf("agent timeout = %+v (%v)", fi, timeout)
@@ -164,9 +157,6 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-// TestErrTrackerNetworkBlip is a regression test: the worker loses DNS for ~50s and
-// every heartbeat fails with "no such host". That is not a bug report; only
-// a network outage lasting netRepeatFor is.
 func TestErrTrackerNetworkBlip(t *testing.T) {
 	start := time.Now()
 	now := start
@@ -175,14 +165,13 @@ func TestErrTrackerNetworkBlip(t *testing.T) {
 	dnsErr := &url.Error{Op: "Post", URL: "https://agents.example/api/worker/heartbeat",
 		Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "agents.example", IsNotFound: true}}}
 
-	for i := 0; i < 6; i++ { // ~50s at the default 10s heartbeat interval
+	for i := 0; i < 6; i++ {
 		tr.failErr("heartbeat", "", "heartbeat failed: ", dnsErr, false)
 		now = now.Add(10 * time.Second)
 	}
 	if q := tr.take(); len(q) != 0 {
 		t.Fatalf("network blip reported: %+v", q)
 	}
-	// A success in the middle restarts the streak.
 	tr.ok("heartbeat", "")
 	start = now
 	n := 0
@@ -203,7 +192,6 @@ func TestErrTrackerNetworkBlip(t *testing.T) {
 		t.Fatalf("long outage: n=%d queue=%+v", n, q)
 	}
 
-	// Non-network errors keep the 5-in-a-row rule.
 	httpErr := fmt.Errorf("POST /api/worker/heartbeat: 500 boom")
 	for i := 0; i < repeatCount; i++ {
 		tr.failErr("lease", "", "lease failed: ", httpErr, false)
@@ -211,7 +199,6 @@ func TestErrTrackerNetworkBlip(t *testing.T) {
 	if q := tr.take(); len(q) != 1 || q[0].Op != "lease" || q[0].Count != repeatCount {
 		t.Fatalf("http 500: %+v", q)
 	}
-	// The latest error decides: a 5xx after network failures counts.
 	for i := 0; i < repeatCount-1; i++ {
 		tr.failErr("intake", "acme", "intake poll failed: ", dnsErr, false)
 	}
@@ -222,15 +209,12 @@ func TestErrTrackerNetworkBlip(t *testing.T) {
 	if q := tr.take(); len(q) != 1 || q[0].Count != repeatCount {
 		t.Fatalf("mixed streak: %+v", q)
 	}
-	// immediate is unchanged, even for network errors.
 	tr.failErr("bundle", "acme", "fetch bundle: ", dnsErr, true)
 	if q := tr.take(); len(q) != 1 {
 		t.Fatalf("immediate: %+v", q)
 	}
 }
 
-// TestIsNetErrRealClient checks the classification against the errors
-// client.Do really returns, i.e. that their type survives the wrapping.
 func TestIsNetErrRealClient(t *testing.T) {
 	ctx := context.Background()
 	tok := strings.Repeat("t", 20)
@@ -276,7 +260,6 @@ func TestIsNetErrRealClient(t *testing.T) {
 	}
 }
 
-// timedOutAgent is an agent that ran past the step timeout.
 type timedOutAgent struct{}
 
 func (timedOutAgent) Run(context.Context, agent.Request, func(agent.Event)) (*agent.Result, error) {
@@ -291,8 +274,6 @@ func (nopReporter) Control(context.Context) (protocol.Control, error) {
 	return protocol.Control{}, nil
 }
 
-// runTimedOutAgent runs a real engine whose `implement` agent step times out
-// and returns the error Execute gives the worker.
 func runTimedOutAgent(t *testing.T) error {
 	t.Helper()
 	b, err := config.BundleFromFiles(map[string]string{
@@ -303,7 +284,7 @@ func runTimedOutAgent(t *testing.T) error {
 		t.Fatal(err)
 	}
 	st := engine.NewState(model.Task{Key: "DEMO-1"}, "")
-	st.Dir = t.TempDir() // as left by workspace.prepare
+	st.Dir = t.TempDir()
 	e := &engine.Engine{RunID: "run1", Bundle: b, Project: &b.Project, Workflow: b.WorkflowFor(""),
 		State: st, Layout: workspace.NewLayout(t.TempDir(), "demo"),
 		Agent: timedOutAgent{}, Reporter: nopReporter{}}

@@ -12,12 +12,7 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// Inbox briefings sent without a title get one written by the agent before
-// the task is created. Any failure keeps the fallback title
-// (the briefing's first line) and never fails the ingest.
-
 const (
-	// UsageRecord.Step of the title generation.
 	stepIngestTitle = "ingest_title"
 	maxTitleRunes   = 80
 	maxTitleBrief   = 8000
@@ -43,8 +38,6 @@ var (
 	titlePfxRe = regexp.MustCompile(`(?i)^(t[íi]tulo|title)\s*:\s*`)
 )
 
-// titleBriefing is the briefing as sent to the agent: pasted images become
-// "[image]", links keep their text, markers are dropped, cut to a size.
 func titleBriefing(s string) string {
 	s = imageRe.ReplaceAllString(s, "[image]")
 	s = linkRe.ReplaceAllString(s, "$1")
@@ -56,9 +49,6 @@ func titleBriefing(s string) string {
 	return s
 }
 
-// cleanTitle keeps the first line of the agent's answer as a plain title:
-// no markdown marks, quotes or "Title:" prefix, no final period, at most
-// maxTitleRunes. It returns "" when nothing usable is left.
 func cleanTitle(out string) string {
 	line := ""
 	for _, l := range strings.Split(out, "\n") {
@@ -84,10 +74,6 @@ func cleanTitle(out string) string {
 	return line
 }
 
-// ingestTitle is the title of the task an ingest creates: the one the
-// user typed, or for an inbox briefing sent without one, a title from the
-// agent (the first-line fallback when that fails). It also returns the
-// usage records of the agent call, if any.
 func (w *Worker) ingestTitle(ctx context.Context, b *config.Bundle, in protocol.Ingest) (string, []protocol.UsageRecord) {
 	if in.Source != protocol.SourceInbox || !in.TitleAuto {
 		return in.Title, nil
@@ -99,10 +85,6 @@ func (w *Worker) ingestTitle(ctx context.Context, b *config.Bundle, in protocol.
 	return title, calls
 }
 
-// suggestTitle asks the project's agent (haiku, short timeout, like the
-// subscription ping) for a title for an inbox briefing; the answer is only
-// used as a sanitized one-line title. It returns "" on any failure (logged
-// as a warning) and the usage records of the call, if it was made.
 func (w *Worker) suggestTitle(ctx context.Context, b *config.Bundle, in protocol.Ingest) (string, []protocol.UsageRecord) {
 	log := w.log.With("project", b.Project.ID, "ingest", in.ID)
 	brief := titleBriefing(in.Briefing)
@@ -125,7 +107,6 @@ func (w *Worker) suggestTitle(ctx context.Context, b *config.Bundle, in protocol
 		return "", nil
 	}
 	r = &slotRunner{Runner: r, slots: w.slots, rep: logSink{log}, onUsage: w.noteUsage(b.Project.ID)}
-	// haiku is a claude-code alias; other providers use the project's model.
 	model := ""
 	if b.Project.AI.Provider == "" || b.Project.AI.Provider == "claude-code" {
 		model = "haiku"

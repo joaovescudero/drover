@@ -1,6 +1,3 @@
-// Package server is the control plane: run state, scheduling, config
-// distribution, the REST API and the web dashboard. It never holds project
-// secrets; those stay on worker hosts.
 package server
 
 import (
@@ -37,43 +34,26 @@ import (
 )
 
 const (
-	leaseFor     = 2 * time.Minute  // run lease, renewed by heartbeats
-	onlineWithin = 45 * time.Second // worker considered online
-	stickyFor    = 15 * time.Minute // runs stay pinned to their worker this long after it goes offline
-	// yieldGrace is how long a queued run is held for a less loaded worker
-	// before any worker may lease it (see leaseYield).
-	yieldGrace = 15 * time.Second
+	leaseFor     = 2 * time.Minute
+	onlineWithin = 45 * time.Second
+	stickyFor    = 15 * time.Minute
+	yieldGrace   = 15 * time.Second
 )
 
-// Config is server.yaml.
 type Config struct {
-	Listen      string            `yaml:"listen"`
-	DataDir     string            `yaml:"data_dir"`
-	ProjectsDir string            `yaml:"projects_dir"`
-	AdminToken  string            `yaml:"admin_token"` // ref: osenv:X | file:/path
-	Workers     map[string]string `yaml:"workers"`     // worker id -> token ref
-	// ErrorReports turns unexpected drover failures into issues of a
-	// project (absent or disabled = off).
-	ErrorReports *ErrorReportsConfig `yaml:"error_reports"`
-	// WorkerBinariesDir holds drover-<os>-<arch> builds that workers
-	// update themselves from (absent: DefaultWorkerBinariesDir; "" or a
-	// missing dir: worker auto-update off).
-	WorkerBinariesDir *string `yaml:"worker_binaries_dir"`
-	// Push sends APNs alerts to the apps (absent or disabled = off).
-	Push *PushConfig `yaml:"push"`
-	// ProjectsSource is an external source of project configs (git or an
-	// archive over HTTPS), loaded next to ProjectsDir (absent = off).
-	ProjectsSource *ProjectsSourceConfig `yaml:"projects_source"`
-	// WebDir is a directory of static files served at / (the web dashboard
-	// from the drover-ui repo, its web/ folder). Absent or "": the server only
-	// serves the API, and / answers with a short notice.
-	WebDir string `yaml:"web_dir"`
-	// Version is the server binary's version (set by main, shown to workers
-	// and on the dashboard).
-	Version string `yaml:"-"`
+	Listen            string                `yaml:"listen"`
+	DataDir           string                `yaml:"data_dir"`
+	ProjectsDir       string                `yaml:"projects_dir"`
+	AdminToken        string                `yaml:"admin_token"`
+	Workers           map[string]string     `yaml:"workers"`
+	ErrorReports      *ErrorReportsConfig   `yaml:"error_reports"`
+	WorkerBinariesDir *string               `yaml:"worker_binaries_dir"`
+	Push              *PushConfig           `yaml:"push"`
+	ProjectsSource    *ProjectsSourceConfig `yaml:"projects_source"`
+	WebDir            string                `yaml:"web_dir"`
+	Version           string                `yaml:"-"`
 }
 
-// LoadConfig reads server.yaml (paths relative to the file).
 func LoadConfig(path string) (*Config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -131,17 +111,16 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 type projectEntry struct {
-	origin   string         // protocol.ProjectSource*: local (projects_dir), git or archive
-	root     string         // directory holding the project's dir
-	conflict string         // the same id also exists in the other origin (local wins)
-	bundle   *config.Bundle // in use: project.yaml + dashboard settings (last good one on error)
-	base     *config.Bundle // project.yaml alone; nil while the files on disk are invalid
+	origin   string
+	root     string
+	conflict string
+	bundle   *config.Bundle
+	base     *config.Bundle
 	err      error
-	errSince time.Time // first reload that saw err
-	reported bool      // err already returned for reporting
+	errSince time.Time
+	reported bool
 }
 
-// configGrace is how long a project config error must persist to be reported.
 func (s *Server) configGrace() time.Duration {
 	if c := s.cfg.ErrorReports; c != nil && c.ConfigGrace > 0 {
 		return c.ConfigGrace.D()
@@ -149,54 +128,51 @@ func (s *Server) configGrace() time.Duration {
 	return defaultConfigGrace
 }
 
-// Server is the control plane.
 type Server struct {
 	cfg     *Config
 	store   *store.Store
 	log     *slog.Logger
 	admin   string
-	workers map[string]string // token -> worker id
+	workers map[string]string
 
 	mu       sync.RWMutex
 	projects map[string]projectEntry
-	reloadMu sync.Mutex // serializes project reloads (disk + settings) and source swaps
+	reloadMu sync.Mutex
 
-	src         *sourceManager       // external projects source (nil = projects_dir only)
-	projGen     atomic.Int64         // bumped when the projects change: streams send "projects"
-	projSig     string               // ids/versions/errors of the last reload (reloadMu)
-	conflictAt  map[string]time.Time // id -> first reload that saw the conflict (reloadMu)
-	conflictRep map[string]bool      // conflicts already reported (reloadMu)
+	src         *sourceManager
+	projGen     atomic.Int64
+	projSig     string
+	conflictAt  map[string]time.Time
+	conflictRep map[string]bool
 
-	hist workerHistory // recent CPU/RAM samples per worker (memory only)
+	hist workerHistory
 
-	bins binaryIndex // worker binaries by os/arch (nil: auto-update off)
+	bins binaryIndex
 
-	reports     *ErrorReportsConfig // nil = error reports disabled
-	syncReports bool                // tests: report inline instead of in a goroutine
-	onReport    func(errorReport)   // tests: sees every report, even with reports disabled
+	reports     *ErrorReportsConfig
+	syncReports bool
+	onReport    func(errorReport)
 
-	afterProjectsFor func()           // tests: runs after each projectsFor (nil in production)
-	leaseWait        time.Duration    // tests: lease long-poll length (0 = 20s)
-	clock            func() time.Time // tests: the quota gate's clock (nil = time.Now)
-	qcMu             sync.Mutex       // guards qc
+	afterProjectsFor func()
+	leaseWait        time.Duration
+	clock            func() time.Time
+	qcMu             sync.Mutex
 	qc               map[string]quotaCacheEntry
 
-	hub      *hub          // wakes GET /api/stream after store changes
-	stopping chan struct{} // closed on shutdown: ends the open streams
+	hub      *hub
+	stopping chan struct{}
 	stopOnce sync.Once
 
 	offlineMu      sync.Mutex
-	offlineChecked time.Time // last markWorkersOffline
+	offlineChecked time.Time
 
-	lastDeviceSweep time.Time // last sweepDevices run (loop goroutine only)
-	lastLAExpire    time.Time // last expireLiveActivities run (loop goroutine only)
+	lastDeviceSweep time.Time
+	lastLAExpire    time.Time
 
-	push *pusher // nil = push disabled
+	push *pusher
 }
 
 func New(cfg *Config, log *slog.Logger) (*Server, error) {
-	// Resolve and validate every token before touching the data dir so a bad
-	// config never leaks a DB handle.
 	admin, workers, err := resolveTokens(cfg)
 	if err != nil {
 		return nil, err
@@ -246,11 +222,6 @@ func (s *Server) version() string {
 	return s.cfg.Version
 }
 
-// resolveTokens resolves admin_token and every worker token. It rejects
-// short tokens, two workers sharing a token (one would silently shadow the
-// other) and a worker token equal to admin_token (privilege escalation).
-// Workers are checked in sorted id order so errors are deterministic. Errors
-// never include a resolved token value.
 func resolveTokens(cfg *Config) (string, map[string]string, error) {
 	res := secrets.NewStatic("server", nil)
 	admin, err := res.Resolve(cfg.AdminToken)
@@ -281,7 +252,6 @@ func resolveTokens(cfg *Config) (string, map[string]string, error) {
 	return admin, workers, nil
 }
 
-// Run serves HTTP and background loops until ctx is done.
 func (s *Server) Run(ctx context.Context) error {
 	go s.loop(ctx)
 	if s.src != nil {
@@ -344,11 +314,8 @@ func (s *Server) loop(ctx context.Context) {
 	}
 }
 
-// projectRoot is one directory with one dir per project.
 type projectRoot struct{ origin, dir string }
 
-// projectRoots are projects_dir and, once synced, the external source (in
-// this order: a local project wins over the source's one with the same id).
 func (s *Server) projectRoots() []projectRoot {
 	roots := []projectRoot{{protocol.ProjectSourceLocal, s.cfg.ProjectsDir}}
 	if s.src != nil {
@@ -359,8 +326,6 @@ func (s *Server) projectRoots() []projectRoot {
 	return roots
 }
 
-// reloadProjects re-reads every project config. It returns the failures to
-// report (a project config that became invalid or changed its error).
 func (s *Server) reloadProjects() []errorReport {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
@@ -377,12 +342,11 @@ func (s *Server) reloadProjects() []errorReport {
 		if err != nil {
 			if root.origin == protocol.ProjectSourceLocal {
 				if s.src != nil && errors.Is(err, fs.ErrNotExist) {
-					continue // only the external source is used
+					continue
 				}
 				s.log.Error("read projects dir", "err", err)
 				return []errorReport{{Kind: reportProcess, Op: "read_projects_dir", Message: err.Error()}}
 			}
-			// The source checkout went missing: keep what was loaded from it.
 			s.log.Error("read projects source dir", "err", err)
 			s.mu.RLock()
 			for id, e := range s.projects {
@@ -430,8 +394,6 @@ func (s *Server) reloadProjects() []errorReport {
 	return failures
 }
 
-// trackConflicts logs a new id conflict and reports it once it persisted for
-// configGrace (once per id). Callers hold reloadMu.
 func (s *Server) trackConflicts(next map[string]projectEntry, ids []string) []errorReport {
 	var out []errorReport
 	now := time.Now()
@@ -458,7 +420,6 @@ func (s *Server) trackConflicts(next map[string]projectEntry, ids []string) []er
 	return out
 }
 
-// projectsSig summarizes what the dashboard shows of the loaded projects.
 func projectsSig(ps map[string]projectEntry) string {
 	var b strings.Builder
 	for _, id := range sortedKeys(ps) {
@@ -476,8 +437,6 @@ func projectsSig(ps map[string]projectEntry) string {
 	return b.String()
 }
 
-// reloadProject re-reads one project (after its settings changed), so the
-// server uses the new config right away.
 func (s *Server) reloadProject(id string) {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
@@ -506,8 +465,6 @@ func (s *Server) reloadProject(id string) {
 	}
 }
 
-// loadProject loads project.yaml from disk (the base) and the effective
-// bundle with the saved settings on top. Callers hold reloadMu.
 func (s *Server) loadProject(id string, root projectRoot, ps protocol.ProjectSettings) (projectEntry, *errorReport) {
 	base, err := config.LoadBundle(os.DirFS(filepath.Join(root.dir, id)))
 	if err == nil {
@@ -530,8 +487,6 @@ func (s *Server) loadProject(id string, root projectRoot, ps protocol.ProjectSet
 			ent.errSince, ent.reported = prev.errSince, prev.reported
 		}
 		var fail *errorReport
-		// Transient errors (config pulled before the binary that understands
-		// it was rebuilt) fix themselves on restart: report only persistent ones.
 		if !ent.reported && time.Since(ent.errSince) >= s.configGrace() {
 			msg := "project config invalid: " + err.Error()
 			if strings.Contains(err.Error(), "not found in type") {
@@ -552,7 +507,6 @@ func (s *Server) loadProject(id string, root projectRoot, ps protocol.ProjectSet
 	return projectEntry{origin: root.origin, root: root.dir, bundle: b, base: base}, nil
 }
 
-// checkBundle runs the server-side checks every loaded bundle must pass.
 func (s *Server) checkBundle(b *config.Bundle, id string) error {
 	if problems := engine.Lint(b); len(problems) > 0 {
 		return fmt.Errorf("template problems: %s", strings.Join(problems, "; "))
@@ -577,9 +531,6 @@ func (s *Server) checkBundle(b *config.Bundle, id string) error {
 	return nil
 }
 
-// effectiveBundle builds the bundle workers get: the disk files plus the
-// settings as SettingsFile (so they change Version). Empty settings return
-// base itself.
 func (s *Server) effectiveBundle(base *config.Bundle, id string, ps protocol.ProjectSettings) (*config.Bundle, error) {
 	raw := ps.Canonical()
 	if raw == "" {
@@ -612,8 +563,6 @@ func (s *Server) projectIDs() []string {
 	return ids
 }
 
-// ------------------------------------------------------------------ routes
-
 type ctxKey int
 
 const workerKey ctxKey = 1
@@ -630,7 +579,6 @@ func (s *Server) routes() http.Handler {
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 
-	// worker API
 	mux.Handle("POST /api/worker/heartbeat", s.workerAuth(s.hHeartbeat))
 	mux.Handle("GET /api/worker/bundle/{project}", s.workerAuth(s.hBundle))
 	mux.Handle("POST /api/worker/intake", s.workerAuth(s.hIntake))
@@ -651,7 +599,6 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("POST /api/worker/runs/{id}/queue", s.workerAuth(s.hQueuePropose))
 	mux.Handle("GET /api/worker/binary/{os}/{arch}", s.workerAuth(s.hWorkerBinary))
 
-	// admin API (dashboard + CLI)
 	mux.Handle("GET /api/projects", s.adminAuth(s.hProjects))
 	mux.Handle("GET /api/projects/source", s.adminAuth(s.hProjectsSource))
 	mux.Handle("POST /api/projects/refresh", s.adminAuth(s.hProjectsRefresh))
@@ -751,9 +698,6 @@ func decode(r *http.Request, v any) error {
 	return json.NewDecoder(http.MaxBytesReader(nil, r.Body, 32<<20)).Decode(v)
 }
 
-// ------------------------------------------------------------------ worker handlers
-
-// projectsFor returns projects a worker may serve given its request filter.
 func (s *Server) projectsFor(worker string, wanted []string) []string {
 	want := map[string]bool{}
 	for _, p := range wanted {
@@ -807,15 +751,12 @@ func (s *Server) hHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notePings(id, mine, hb.Pings)
 	for _, p := range mine {
-		// The entry may have lost its bundle since projectsFor (reload):
-		// treat it as unassigned for this beat.
 		b, ok := s.bundle(p)
 		if !ok {
 			continue
 		}
 		resp.Projects[p] = b.Version
 	}
-	// Tracker owner (intake polling + ingest): first online worker (by id) serving the project.
 	owned := s.ownedProjects(id, mine)
 	for _, p := range owned {
 		b, ok := s.bundle(p)
@@ -846,7 +787,6 @@ func (s *Server) hHeartbeat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-// ownedProjects returns which of `mine` this worker owns the tracker for.
 func (s *Server) ownedProjects(id string, mine []string) []string {
 	workers, _ := s.store.Workers(onlineWithin)
 	var out []string
@@ -898,7 +838,6 @@ func (s *Server) hIntake(w http.ResponseWriter, r *http.Request) {
 		status = protocol.StatusQueued
 	}
 	created := 0
-	// Tasks of an open queue start when the queue frees them, not on intake.
 	queued, err := s.store.QueuedTaskKeys(req.Project)
 	if err != nil {
 		httpErr(w, 500, err.Error())
@@ -909,15 +848,11 @@ func (s *Server) hIntake(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		tj, _ := json.Marshal(t)
-		// Seen row and run are written together: a failed insert leaves the
-		// task unseen so the next intake poll retries it.
 		run, _, err := s.store.CreateRunIfUnseen(req.Project, t.Key, t.Title, t.URL, engine.RouteRepo(&b.Project, t), status, tj)
 		if err != nil {
 			httpErr(w, 500, err.Error())
 			return
 		}
-		// run is nil when the task was already seen or an active run for it
-		// exists: each task is picked up once; re-run manually from the dashboard
 		if run != nil {
 			created++
 			s.store.AddEvents(run.ID, []protocol.Event{{Kind: "info", Message: "discovered by intake on " + workerID(r)}})
@@ -940,8 +875,6 @@ func (s *Server) hLease(w http.ResponseWriter, r *http.Request) {
 	var projects []string
 	limits := map[string]int{}
 	for _, p := range req.Projects {
-		// The entry may have lost its bundle since projectsFor (reload):
-		// skip it for this request, like an unassigned project.
 		b, ok := s.bundle(p)
 		if !ok || !allowed[p] {
 			continue
@@ -955,8 +888,6 @@ func (s *Server) hLease(w http.ResponseWriter, r *http.Request) {
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		// Projects whose subscription reached an ai.quota cap stay out of the
-		// lease: their runs keep their place (and stickiness) in the queue.
 		open := projects
 		if held := s.quotaStates(projects, s.now(), true, false); len(held) > 0 {
 			open = nil
@@ -989,17 +920,11 @@ func (s *Server) hLease(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// leaseYield balances runs across workers: a lease is a race between the
-// workers polling, so without it the one closest to the server takes every
-// new run while the others sit idle. For each project, the caller steps aside
-// when another online worker serving it has free capacity and fewer active
-// runs, and that worker's OS can run the run (requires_os). Runs pinned to
-// the caller are never yielded.
 func (s *Server) leaseYield(caller string) store.Yield {
 	y := store.Yield{Grace: yieldGrace}
 	workers, err := s.store.Workers(onlineWithin)
 	if err != nil {
-		return y // no balancing beats no lease
+		return y
 	}
 	mine := -1
 	for _, wk := range workers {
@@ -1031,7 +956,7 @@ func (s *Server) leaseYield(caller string) store.Yield {
 		}
 	}
 	if mine < 0 {
-		return y // no heartbeat yet: load unknown
+		return y
 	}
 	for _, wk := range workers {
 		if wk.ID == caller || !wk.Online || len(wk.ActiveRuns) >= wk.Capacity || len(wk.ActiveRuns) >= mine {
@@ -1062,8 +987,6 @@ func (s *Server) hRunUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	// The wait the run was in before this update: a repeated "still waiting"
-	// update must not notify again.
 	var prevKey string
 	if s.push != nil && u.Status == protocol.StatusRunning && (u.WaitingFor == "approval" || u.WaitingFor == "input") {
 		if prev, err := s.store.GetRun(id); err == nil {
@@ -1074,7 +997,6 @@ func (s *Server) hRunUpdate(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 409, err.Error())
 		return
 	} else if err != nil {
-		// A store failure, not a lost lease: 500 so the worker retries.
 		httpErr(w, 500, err.Error())
 		return
 	}
@@ -1094,7 +1016,6 @@ func (s *Server) hAddEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, err := s.store.GetRun(r.PathValue("id"))
-	// The run's worker, or the worker doing the tracker/PR part of its close.
 	if err != nil || (run.WorkerID != workerID(r) && !s.store.ClosingBy(run.ID, workerID(r))) {
 		httpErr(w, 403, "run not leased by this worker")
 		return
@@ -1106,10 +1027,6 @@ func (s *Server) hAddEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-// hControl returns the cancel flag and human decisions of a run. Only the
-// worker holding the run (runs.worker_id) may read them; status is not
-// checked because the owner keeps polling through transient states (e.g.
-// queued after RequeueExpired, or around the final update).
 func (s *Server) hControl(w http.ResponseWriter, r *http.Request) {
 	run, err := s.store.GetRun(r.PathValue("id"))
 	if errors.Is(err, store.ErrNotFound) {
@@ -1131,8 +1048,6 @@ func (s *Server) hControl(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, c)
 }
-
-// ------------------------------------------------------------------ admin handlers
 
 func (s *Server) hProjects(w http.ResponseWriter, r *http.Request) {
 	settings, err := s.store.AllProjectSettings()
@@ -1197,14 +1112,11 @@ func (s *Server) hWorkers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, ws)
 }
 
-// workerList is GET /api/workers: known workers with their history and
-// update state, plus configured workers that never checked in.
 func (s *Server) workerList() ([]protocol.Worker, error) {
 	ws, err := s.store.Workers(onlineWithin)
 	if err != nil {
 		return nil, err
 	}
-	// Configured workers that never checked in still show up (to be set up).
 	seen := map[string]bool{}
 	for i := range ws {
 		seen[ws[i].ID] = true
@@ -1241,9 +1153,6 @@ func (s *Server) hListRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, runs)
 }
 
-// withOSAvailability sets Run.OSUnavailable on queued runs requiring an OS
-// that no online worker serving their project has. Workers are read once
-// per call, and only when some run needs them.
 func (s *Server) withOSAvailability(runs ...*protocol.Run) {
 	need := false
 	for _, r := range runs {
@@ -1259,7 +1168,6 @@ func (s *Server) withOSAvailability(runs ...*protocol.Run) {
 	if err != nil {
 		return
 	}
-	// os -> project -> served by an online worker of that os
 	avail := map[string]map[string]bool{}
 	for _, wk := range ws {
 		goos := strings.ToLower(wk.OS)
@@ -1280,10 +1188,6 @@ func (s *Server) withOSAvailability(runs ...*protocol.Run) {
 	}
 }
 
-// hRequeueOS is called by the worker that leased a run when the refreshed
-// task requires an OS (os: label) other than its own: the run goes back to
-// the queue for a worker of that OS. With requeue=false it only records the
-// requirement (same OS as the worker, which keeps running it).
 func (s *Server) hRequeueOS(w http.ResponseWriter, r *http.Request) {
 	var req protocol.RequeueOSRequest
 	if err := decode(r, &req); err != nil {
@@ -1356,8 +1260,6 @@ func (s *Server) hGetRun(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"run": run, "control": c}
 	key := approvalKey(run)
 	if d, ok := c.Decisions[key]; ok && key != "" {
-		// Already decided; the worker just hasn't consumed it yet. Hide the
-		// form so the dashboard doesn't ask again.
 		key = ""
 		resp["decision_pending"] = map[string]any{"key": d.Key, "approved": d.Approved, "changes": d.Changes, "at": d.At}
 	}
@@ -1365,7 +1267,6 @@ func (s *Server) hGetRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-// approvalKey derives the key of the approval the run is waiting on.
 func approvalKey(run *protocol.Run) string {
 	if run.WaitingFor != "approval" && run.WaitingFor != "input" {
 		return ""
@@ -1383,8 +1284,6 @@ func approvalKey(run *protocol.Run) string {
 	return fmt.Sprintf("%s#%d", run.CurrentStep, st.Visits[run.CurrentStep])
 }
 
-// acceptsChanges reports whether the approval the run waits on takes "request
-// changes" (built-in spec review, or an approval step with changes_to).
 func acceptsChanges(run *protocol.Run) bool {
 	if run.WaitingFor != "approval" {
 		return false
@@ -1415,7 +1314,6 @@ func (s *Server) adminEvent(id, msg string) {
 	s.store.AddEvents(id, []protocol.Event{{Kind: "info", Message: msg}})
 }
 
-// statusErr maps a store status-transition error to an HTTP response.
 func statusErr(w http.ResponseWriter, err error, conflictMsg string) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -1423,7 +1321,7 @@ func statusErr(w http.ResponseWriter, err error, conflictMsg string) {
 	case errors.Is(err, store.ErrConflict):
 		httpErr(w, 409, conflictMsg)
 	case strings.Contains(err.Error(), "UNIQUE"):
-		httpErr(w, 409, err.Error()) // e.g. another active run for the same task
+		httpErr(w, 409, err.Error())
 	default:
 		httpErr(w, 500, err.Error())
 	}
@@ -1442,9 +1340,6 @@ func (s *Server) hStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) hCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	idle := []string{protocol.StatusPending, protocol.StatusQueued}
-	// Try the status transition first; if the run moved on meanwhile, look at
-	// its new status. One extra attempt covers a running run requeued between
-	// the two reads; anything still racing after that gets a 409.
 	for attempt := 0; ; attempt++ {
 		err := s.store.SetStatus(id, idle, protocol.StatusCancelled, "", "cancelled")
 		if err == nil {
@@ -1460,7 +1355,6 @@ func (s *Server) hCancel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if run.Status == protocol.StatusRunning {
-			// Never overwrite running: flag it so the worker aborts on heartbeat.
 			if err := s.store.Cancel(id); err != nil {
 				httpErr(w, 500, err.Error())
 				return
@@ -1492,7 +1386,7 @@ func (s *Server) hRetry(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errRunActive), errors.Is(err, errCloseInProgress):
 		httpErr(w, 409, err.Error())
 	case err != nil:
-		statusErr(w, err, "run still active") // 404, 409 for another active run for the task, else 500
+		statusErr(w, err, "run still active")
 	default:
 		w.WriteHeader(204)
 	}
@@ -1500,13 +1394,9 @@ func (s *Server) hRetry(w http.ResponseWriter, r *http.Request) {
 
 var (
 	errRunActive       = errors.New("run still active")
-	errCloseInProgress = errors.New("close in progress") // a worker is closing it right now
+	errCloseInProgress = errors.New("close in progress")
 )
 
-// retryOne requeues a finished run from fromStep ("" = the step it stopped
-// at; "end" or none = the start). Errors: errRunActive, errCloseInProgress,
-// store.ErrNotFound, or the store's error (e.g. another active run for the
-// same task). note tags the "retry from" event (e.g. "bulk").
 func (s *Server) retryOne(run *protocol.Run, fromStep, note string) error {
 	if !protocol.Terminal(run.Status) {
 		return errRunActive
@@ -1518,14 +1408,12 @@ func (s *Server) retryOne(run *protocol.Run, fromStep, note string) error {
 	if from == "end" {
 		from = ""
 	}
-	// Visits restart on retry, so stale decisions would match the new
-	// attempt's keys; RetryRun drops them together with the requeue.
 	cleared, err := s.store.RetryRun(run.ID, nonEmpty(from, "@start"))
 	if errors.Is(err, store.ErrCloseInProgress) {
 		return errCloseInProgress
 	}
 	if errors.Is(err, store.ErrConflict) {
-		return errRunActive // it left its terminal status concurrently
+		return errRunActive
 	}
 	if err != nil {
 		return err
@@ -1541,10 +1429,6 @@ func (s *Server) retryOne(run *protocol.Run, fromStep, note string) error {
 	return nil
 }
 
-// hRetryFailed requeues open failed runs in bulk, each from the step it
-// failed at. Every run is checked again here (a dashboard list may be stale)
-// and retried in its own transaction: a run that cannot be retried is
-// reported in skipped and does not stop the others.
 func (s *Server) hRetryFailed(w http.ResponseWriter, r *http.Request) {
 	var req protocol.RetryFailedRequest
 	if err := decode(r, &req); err != nil && !errors.Is(err, io.EOF) {
@@ -1621,7 +1505,6 @@ func (s *Server) hDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if d.Changes {
-		// "Request changes": the feedback is what goes back to the refinement.
 		d.Comment = strings.TrimSpace(d.Comment)
 		if d.Comment == "" {
 			httpErr(w, 400, "changes requires a comment with the feedback")
@@ -1634,9 +1517,6 @@ func (s *Server) hDecision(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 404, err.Error())
 		return
 	}
-	// Only the key the run is waiting on right now may be decided, and only
-	// once: a stale tab or a click racing a retry must not store a decision
-	// for a key the worker would later meet again without asking.
 	want := approvalKey(run)
 	if want == "" || run.Status != protocol.StatusRunning {
 		httpErr(w, 409, "run is not waiting for approval or answers")
@@ -1647,7 +1527,6 @@ func (s *Server) hDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if d.Changes && !acceptsChanges(run) {
-		// The worker would treat it as a rejection and fail the run.
 		httpErr(w, 409, "this gate does not accept change requests")
 		return
 	}
@@ -1696,7 +1575,6 @@ func (s *Server) hSetRepo(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 409, "cannot change repo: run is "+run.Status+" (only pending/queued runs)")
 		return
 	}
-	// the store re-checks the status in the update (a lease may win the race)
 	switch err := s.store.SetRepo(run.ID, req.Repo); {
 	case errors.Is(err, store.ErrNotFound):
 		httpErr(w, 404, err.Error())
@@ -1712,9 +1590,6 @@ func (s *Server) hSetRepo(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-// ------------------------------------------------------------------ ingest
-
-// ingestTitle derives a title from the first meaningful briefing line.
 func ingestTitle(briefing string) string {
 	for _, l := range strings.Split(briefing, "\n") {
 		l = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), "#*-> "))
@@ -1745,8 +1620,6 @@ func (s *Server) hCreateIngest(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "briefing is empty")
 		return
 	}
-	// Without a typed title, the first line stands in until the worker
-	// generates one (title_auto).
 	title := strings.TrimSpace(req.Title)
 	auto := title == ""
 	if auto {
@@ -1780,9 +1653,6 @@ func (s *Server) hListIngest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, list)
 }
 
-// hRetryIngest retries a failed ingest (requeued for a worker: a new
-// tracker task) or a run_failed one (the run is created from the stored task,
-// with no worker or tracker call).
 func (s *Server) hRetryIngest(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	in, err := s.store.GetIngest(id)
@@ -1796,8 +1666,6 @@ func (s *Server) hRetryIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	switch in.Status {
 	case "failed":
-		// Conditional requeue: a concurrent retry (or a status change since
-		// the read) leaves nothing to requeue, reported as 404/409.
 		err := s.store.RetryIngest(id)
 		switch {
 		case err == nil:
@@ -1816,10 +1684,7 @@ func (s *Server) hRetryIngest(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// retryIngestRun creates the missing run of a run_failed ingest. On failure
-// the ingest goes back to run_failed with the new error.
 func (s *Server) retryIngestRun(w http.ResponseWriter, id string) {
-	// Conditional claim: of two concurrent retries only one gets here.
 	in, tj, err := s.store.BeginIngestRunRetry(id)
 	if errors.Is(err, store.ErrNotRetryable) || errors.Is(err, store.ErrNotFound) {
 		httpErr(w, 409, "ingest not retryable")
@@ -1856,12 +1721,6 @@ func (s *Server) retryIngestRun(w http.ResponseWriter, id string) {
 
 var errProjectNotLoaded = errors.New("project not loaded")
 
-// startIngestRun creates and links the run of a finished ingest when one is
-// required (ingest.start_run, internal task, error report, autopilot) or
-// force (operator retry of a run_failed ingest). It returns an error only
-// when a run was due and could not be created; an active run for the task
-// (CreateRun nil/nil) is not an error. With force, that active run is linked
-// to the ingest instead.
 func (s *Server) startIngestRun(in *protocol.Ingest, t *model.Task, force bool) (string, error) {
 	isReport := in.Source == protocol.SourceErrorReport
 	autopilot := in.Source == protocol.SourceAutopilot
@@ -1870,17 +1729,12 @@ func (s *Server) startIngestRun(in *protocol.Ingest, t *model.Task, force bool) 
 	if !ok && force {
 		return "", errProjectNotLoaded
 	}
-	// Internal tasks exist nowhere else and error reports must fix
-	// drover on their own: always start their run. Autopilot tasks
-	// too: the loop waits on them.
 	if ok && (force || b.Project.Ingest.StartRun || t.Internal || isReport || autopilot) {
 		status := protocol.StatusPending
 		if b.Project.Intake.AutoStart || isReport {
 			status = protocol.StatusQueued
 		}
 		s.store.MarkSeen(in.Project, t.Key)
-		// Lets workflows gate Inbox runs (.Task.Origin); error reports and
-		// autopilot tasks skip that gate.
 		t.Origin = model.OriginIngest
 		if isReport {
 			t.Origin = model.OriginErrorReport
@@ -1956,10 +1810,6 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	// Quick reject before any side effect: only the worker holding the
-	// ingest, and still allowed to serve its project, may post a result.
-	// Same message whatever the reason, so it does not leak the owner or
-	// whether the project exists.
 	wid := workerID(r)
 	if in.WorkerID != wid || in.Status != "processing" || !slices.Contains(s.projectsFor(wid, nil), in.Project) {
 		httpErr(w, 409, "ingest not claimed by this worker")
@@ -1975,7 +1825,6 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.addIngestCalls(in, wid, res.Calls)
-		// A report that fails to become a task is not reported again (anti-loop).
 		if in.Source != protocol.SourceErrorReport {
 			s.report(errorReport{Kind: reportIngest, Project: in.Project, IngestID: in.ID, Worker: wid, Op: "ingest", Message: msg})
 		}
@@ -1983,12 +1832,6 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := res.Task
-	// Commit the finish first: FinishIngest is a conditional single-row
-	// update (worker_id + status='processing'), so of two racing or stale
-	// results only one gets here; the other gets 409 with no side effect.
-	// A store failure gets 500 (nothing committed): the worker retries with
-	// the same task instead of giving up and having the ingest redone.
-	// A title the worker generated replaces the first-line fallback.
 	title := ""
 	if in.TitleAuto && strings.TrimSpace(t.Title) != "" && t.Title != in.Title {
 		title = t.Title
@@ -2009,15 +1852,11 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 		s.store.SetErrorReportTask(in.ID, t.Key, t.URL)
 	}
 	if _, err := s.startIngestRun(in, t, false); err != nil {
-		// The tracker task exists but no run will execute it: make it visible
-		// (run_failed) and retryable from the stored task. Still 204: the
-		// worker did its job and a 5xx would make it create a second task.
 		s.log.Warn("ingest: create run failed", "ingest", in.ID, "project", in.Project, "task", t.Key, "err", err)
 		tj, _ := json.Marshal(t)
 		if err := s.store.MarkIngestRunFailed(in.ID, string(tj), err.Error()); err != nil {
 			s.log.Warn("ingest: mark run failed", "ingest", in.ID, "err", err)
 		}
-		// A report whose run fails is not reported again (anti-loop).
 		if !isReport {
 			s.report(errorReport{Kind: reportIngest, Project: in.Project, IngestID: in.ID, Worker: wid, Op: "create_run", Message: err.Error()})
 		}
@@ -2025,19 +1864,14 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-// addIngestCalls stores the agent calls a worker made for an ingest (its
-// title) in the usage ledger. Resent records are ignored by id.
 func (s *Server) addIngestCalls(in *protocol.Ingest, wid string, calls []protocol.UsageRecord) {
 	if err := s.store.AddIngestCalls(in.Project, wid, calls); err != nil {
 		s.log.Warn("ingest: store usage", "ingest", in.ID, "err", err)
 	}
 }
 
-// ------------------------------------------------------------------ attachments
-
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
-// attachmentName keeps a safe base name with an extension matching mime.
 func attachmentName(name, mime string) string {
 	name = filepath.Base(strings.TrimSpace(name))
 	name = strings.Trim(unsafeName.ReplaceAllString(name, "-"), "-.")
@@ -2054,7 +1888,6 @@ func attachmentName(name, mime string) string {
 	return name
 }
 
-// hUploadAttachment stores a pasted image: raw body, type detected from the bytes.
 func (s *Server) hUploadAttachment(w http.ResponseWriter, r *http.Request) {
 	project := r.URL.Query().Get("project")
 	if _, ok := s.bundle(project); !ok {
@@ -2105,7 +1938,6 @@ func (s *Server) hGetAttachment(w http.ResponseWriter, r *http.Request) {
 	s.serveAttachment(w, a, data)
 }
 
-// hWorkerAttachment serves only attachments of projects this worker serves.
 func (s *Server) hWorkerAttachment(w http.ResponseWriter, r *http.Request) {
 	a, data, err := s.store.GetAttachment(r.PathValue("id"))
 	if err != nil || !serves(s.projectsFor(workerID(r), nil), a.Project) {

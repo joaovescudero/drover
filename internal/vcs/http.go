@@ -24,20 +24,17 @@ const (
 	maxRespBody     = 32 << 20
 )
 
-// APIError is a non-2xx response from a code host API.
 type APIError struct {
 	Method string
-	Path   string // request path (no host, no credentials)
+	Path   string
 	Status int
-	Body   string // truncated response body
+	Body   string
 }
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("%s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Body)
 }
 
-// RateLimitError means the host refused the request because a rate limit was
-// hit. Reset is when the caller may retry.
 type RateLimitError struct {
 	Method string
 	Path   string
@@ -50,14 +47,12 @@ func (e *RateLimitError) Error() string {
 		e.Method, e.Path, e.Status, e.Reset.UTC().Format(time.RFC3339))
 }
 
-// IsRateLimit reports whether err is (or wraps) a *RateLimitError and returns it.
 func IsRateLimit(err error) (*RateLimitError, bool) {
 	var rl *RateLimitError
 	ok := errors.As(err, &rl)
 	return rl, ok
 }
 
-// HTTPStatus returns the HTTP status of an *APIError in err's chain, or 0.
 func HTTPStatus(err error) int {
 	var ae *APIError
 	if errors.As(err, &ae) {
@@ -76,9 +71,6 @@ type cacheEntry struct {
 	header http.Header
 }
 
-// apiClient is a small JSON-over-HTTP helper with ETag caching for GETs.
-// Conditional requests answered with 304 do not count against GitHub's rate
-// limit, which matters because the engine polls every ~30s.
 type apiClient struct {
 	base string
 	hc   *http.Client
@@ -97,7 +89,6 @@ func newAPIClient(base string, auth func(*http.Request)) *apiClient {
 	}
 }
 
-// url resolves a path (or absolute URL, e.g. a pagination link) against base.
 func (c *apiClient) url(p string) string {
 	if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
 		return p
@@ -108,8 +99,6 @@ func (c *apiClient) url(p string) string {
 	return c.base + p
 }
 
-// do performs a request. in (if non-nil) is JSON-encoded; out (if non-nil)
-// receives the decoded JSON response. Returns the response headers.
 func (c *apiClient) do(ctx context.Context, method, p string, in, out any) (http.Header, error) {
 	body, hdr, err := c.raw(ctx, method, p, in, nil)
 	if err != nil {
@@ -123,7 +112,6 @@ func (c *apiClient) do(ctx context.Context, method, p string, in, out any) (http
 	return hdr, nil
 }
 
-// raw performs a request and returns the raw body. GETs use the ETag cache.
 func (c *apiClient) raw(ctx context.Context, method, p string, in any, extra http.Header) ([]byte, http.Header, error) {
 	u := c.url(p)
 	var rd io.Reader
@@ -187,7 +175,7 @@ func (c *apiClient) raw(ctx context.Context, method, p string, in any, extra htt
 		if et := resp.Header.Get("ETag"); et != "" {
 			c.mu.Lock()
 			if len(c.cache) >= maxCacheEntries {
-				for k := range c.cache { // evict an arbitrary entry
+				for k := range c.cache {
 					delete(c.cache, k)
 					break
 				}
@@ -225,7 +213,6 @@ func rateLimitFrom(resp *http.Response) *RateLimitError {
 	return nil
 }
 
-// safePath strips scheme, host, userinfo and query from a URL for error messages.
 func safePath(u string) string {
 	pu, err := url.Parse(u)
 	if err != nil {
@@ -234,7 +221,6 @@ func safePath(u string) string {
 	return pu.Path
 }
 
-// scrubURLError removes the URL (which may carry a query) from *url.Error.
 func scrubURLError(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
@@ -248,7 +234,6 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	// avoid cutting a UTF-8 sequence in half
 	cut := n
 	for cut > 0 && cut < len(s) && s[cut]&0xC0 == 0x80 {
 		cut--
@@ -256,7 +241,6 @@ func truncate(s string, n int) string {
 	return s[:cut] + "…"
 }
 
-// truncateTail keeps the last n bytes of s.
 func truncateTail(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -268,12 +252,6 @@ func truncateTail(s string, n int) string {
 	return "…" + s[start:]
 }
 
-// aggregateChecks computes the overall state from individual checks.
-//
-//	failure: any completed check concluded failure/timed_out/cancelled/action_required
-//	pending: any check not completed
-//	success: at least one check and all ok (success/neutral/skipped)
-//	none:    no checks at all
 func aggregateChecks(checks []model.Check) string {
 	if len(checks) == 0 {
 		return model.CheckNone
@@ -287,7 +265,7 @@ func aggregateChecks(checks []model.Check) string {
 		switch {
 		case c.Conclusion == "success" || c.Conclusion == "neutral" || c.Conclusion == "skipped":
 		case c.Conclusion == "" || c.Conclusion == "stale":
-			pending = true // no verdict yet; never treat as success
+			pending = true
 		default:
 			return model.CheckFailure
 		}
@@ -306,7 +284,6 @@ func isFailedConclusion(c string) bool {
 	return false
 }
 
-// quote formats text as a markdown blockquote (first maxLines lines).
 func quote(author, text string, maxLines int) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	if len(lines) > maxLines {

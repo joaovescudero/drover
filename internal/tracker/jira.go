@@ -22,14 +22,12 @@ const (
 
 var jiraFields = []string{"summary", "description", "status", "labels", "components", "issuetype", "assignee", "priority"}
 
-// Jira is a Jira Cloud (REST v3) tracker.
 type Jira struct {
 	cfg  config.TrackerConfig
 	base string
 	api  *apiClient
 }
 
-// NewJira builds a Jira Cloud tracker using basic auth (email + API token).
 func NewJira(cfg config.TrackerConfig, sec *secrets.Resolver) (*Jira, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
@@ -100,8 +98,6 @@ func (j *Jira) toTask(is jiraIssue) model.Task {
 	return t
 }
 
-// ListReady runs the configured JQL through /rest/api/3/search/jql,
-// following nextPageToken up to jiraMaxIssues results.
 func (j *Jira) ListReady(ctx context.Context) ([]model.Task, error) {
 	if strings.TrimSpace(j.cfg.Query) == "" {
 		return nil, errors.New("jira: tracker.query (JQL) is required")
@@ -143,7 +139,6 @@ func (j *Jira) issuePath(key string) string {
 	return "/rest/api/3/issue/" + url.PathEscape(key)
 }
 
-// Get fetches an issue and appends its latest comments to the description.
 func (j *Jira) Get(ctx context.Context, key string) (model.Task, error) {
 	var is jiraIssue
 	path := j.issuePath(key) + "?fields=" + url.QueryEscape(strings.Join(jiraFields, ","))
@@ -161,7 +156,6 @@ func (j *Jira) Get(ctx context.Context, key string) (model.Task, error) {
 	return t, nil
 }
 
-// comments returns the latest jiraMaxComments comments, oldest first.
 func (j *Jira) comments(ctx context.Context, key string) ([]string, error) {
 	var resp struct {
 		Comments []struct {
@@ -190,8 +184,6 @@ func (j *Jira) comments(ctx context.Context, key string) ([]string, error) {
 	return out, nil
 }
 
-// Transition moves the issue by transition name or target status name
-// (case-insensitive). No-op when the issue is already in that status.
 func (j *Jira) Transition(ctx context.Context, key, to string) error {
 	to = strings.TrimSpace(to)
 	if to == "" {
@@ -248,7 +240,6 @@ func (j *Jira) Transition(ctx context.Context, key, to string) error {
 	return nil
 }
 
-// Comment posts a markdown-ish comment (converted to ADF).
 func (j *Jira) Comment(ctx context.Context, key, body string) error {
 	req := map[string]any{"body": TextToADF(body)}
 	if err := j.api.do(ctx, http.MethodPost, j.issuePath(key)+"/comment", req, nil); err != nil {

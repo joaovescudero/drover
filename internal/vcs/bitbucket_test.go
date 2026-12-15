@@ -182,7 +182,7 @@ func TestBitbucketCommentsReplyMerge(t *testing.T) {
 			writeJSON(w, map[string]any{"id": 9})
 		case r.Method == http.MethodPost && r.URL.Path == "/repositories/ws/app/pullrequests/5/comments/2/resolve":
 			resolvedPath = r.URL.Path
-			w.WriteHeader(http.StatusForbidden) // best-effort: must not fail Reply
+			w.WriteHeader(http.StatusForbidden)
 		case r.Method == http.MethodPost && r.URL.Path == "/repositories/ws/app/pullrequests/5/merge":
 			_ = json.NewDecoder(r.Body).Decode(&merge)
 			writeJSON(w, map[string]any{"id": 5, "state": "MERGED"})

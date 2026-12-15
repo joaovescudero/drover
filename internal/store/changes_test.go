@@ -7,7 +7,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// changesSince returns the (kind, ref) of the changes after seq.
 func changesSince(t *testing.T, s *Store, after int64) []string {
 	t.Helper()
 	cs, err := s.Changes(after, 0)
@@ -64,18 +63,16 @@ func TestChangesRecordedByMutations(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Decide(protocol.Decision{RunID: r.ID, Key: "k"})
-	s.Decide(protocol.Decision{RunID: r.ID, Key: "k"}) // already decided: no change
+	s.Decide(protocol.Decision{RunID: r.ID, Key: "k"})
 	s.Cancel(r.ID)
 	expect("lease/update/decide/cancel", at, "run:"+r.ID, "run:"+r.ID, "run:"+r.ID, "run:"+r.ID)
 
-	// a refused transition records nothing
 	at = lastChange(t, s)
 	if err := s.SetStatus(r.ID, []string{protocol.StatusPending}, protocol.StatusQueued, "", ""); err == nil {
 		t.Fatal("expected conflict")
 	}
 	expect("conflict", at)
 
-	// multi-row requeue records one change per run
 	r2, _ := s.CreateRun("p", "K-2", "", "", "", protocol.StatusQueued, nil)
 	s.Lease("w1", "", []string{"p"}, -time.Minute, time.Minute, nil)
 	s.db.Exec(`UPDATE runs SET lease_until=1 WHERE status='running'`)
@@ -89,7 +86,6 @@ func TestChangesRecordedByMutations(t *testing.T) {
 		t.Fatalf("requeue changes %v (%s %s)", got, r.ID, r2.ID)
 	}
 
-	// events wake the hub without a change row
 	at, before := lastChange(t, s), notified
 	s.AddEvents(r.ID, []protocol.Event{{Kind: "info", Message: "x"}})
 	expect("events", at)
@@ -118,14 +114,12 @@ func TestHeartbeatChangesOnlyWhenRelevant(t *testing.T) {
 	if got := changesSince(t, s, at); len(got) != 1 || got[0] != "worker:w1" {
 		t.Fatalf("capacity change: %v", got)
 	}
-	// back online after the window
 	at = lastChange(t, s)
 	s.db.Exec(`UPDATE workers SET last_seen=? WHERE id='w1'`, time.Now().Add(-time.Hour).UnixMilli())
 	s.Heartbeat("w1", hb)
 	if got := changesSince(t, s, at); len(got) != 1 {
 		t.Fatalf("back online: %v", got)
 	}
-	// offline detection covers (from, to] once
 	at = lastChange(t, s)
 	now := time.Now()
 	if n, err := s.MarkWorkersOffline(now.Add(-time.Minute), now.Add(time.Second)); err != nil || n != 1 {
@@ -154,7 +148,6 @@ func TestPruneChangesAndBounds(t *testing.T) {
 	if n, _ := s.PruneChanges(time.Hour, 0); n != 2 {
 		t.Fatalf("prune age: %d", n)
 	}
-	// a full prune keeps the sequence: the next seq is still 11
 	s.PruneChanges(time.Nanosecond, 0)
 	time.Sleep(time.Millisecond)
 	s.PruneChanges(time.Nanosecond, 0)

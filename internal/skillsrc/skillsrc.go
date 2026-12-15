@@ -1,7 +1,3 @@
-// Package skillsrc materializes external skill entries (config.SkillSource):
-// it runs the entry's command (or clones its git repository) in a temp dir,
-// collects the skill dirs it produced and keeps them in a cache keyed by the
-// entry's content, so later runs reuse them until the entry changes.
 package skillsrc
 
 import (
@@ -28,33 +24,23 @@ import (
 	"github.com/joaovescudero/drover/internal/config"
 )
 
-// MaxBytes bounds the total size of the files one entry produces.
 const MaxBytes = 20 << 20
 
-// NameRe is a valid skill directory name.
 var NameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
-// markerFile is written in a cache dir after it is complete: a dir without
-// it (crash mid-fetch) is not a valid cache.
 const markerFile = ".drover-skills.json"
 
-// Skill is one skill a source produced, materialized in Dir.
 type Skill struct {
 	Name, Dir string
 }
 
-// Runner runs script with bash in dir, with env set on top of the steps'
-// environment, and returns its combined output (secrets redacted).
 type Runner func(ctx context.Context, dir, script string, env map[string]string, timeout time.Duration) (string, error)
 
-// Key identifies the content of a source: changing any of these fields makes
-// the entry fetch again.
 func Key(src config.SkillSource) string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{src.Type, src.Run, src.URL, src.Ref, src.Path}, "\x00")))
 	return hex.EncodeToString(sum[:8])
 }
 
-// Cached returns the skills of the valid cache of src under root.
 func Cached(root string, src config.SkillSource) ([]Skill, bool) {
 	dir := filepath.Join(root, Key(src))
 	b, err := os.ReadFile(filepath.Join(dir, markerFile))
@@ -76,21 +62,17 @@ func Cached(root string, src config.SkillSource) ([]Skill, bool) {
 		out = append(out, Skill{Name: n, Dir: filepath.Join(dir, n)})
 	}
 	now := time.Now()
-	os.Chtimes(filepath.Join(dir, markerFile), now, now) // last use, for Prune
+	os.Chtimes(filepath.Join(dir, markerFile), now, now)
 	return out, true
 }
 
-// locks serialise fetches of the same cache dir across the runs of this
-// worker process: two runs starting together fetch once.
-var locks sync.Map // path -> chan struct{}
+var locks sync.Map
 
 func lockOf(k string) chan struct{} {
 	ch, _ := locks.LoadOrStore(k, make(chan struct{}, 1))
 	return ch.(chan struct{})
 }
 
-// Ensure returns the skills of src, fetching them into the cache under root
-// when there is no valid cache yet.
 func Ensure(ctx context.Context, root string, src config.SkillSource, run Runner) ([]Skill, error) {
 	key := Key(src)
 	l := lockOf(filepath.Join(root, key))
@@ -128,7 +110,7 @@ func Ensure(ctx context.Context, root string, src config.SkillSource, run Runner
 		names = append(names, f.Name)
 	}
 	dst := filepath.Join(root, key)
-	removeAll(dst) // an incomplete earlier attempt (no marker)
+	removeAll(dst)
 	if err := os.Rename(out, dst); err != nil {
 		return nil, err
 	}
@@ -143,8 +125,6 @@ func Ensure(ctx context.Context, root string, src config.SkillSource, run Runner
 	return s, nil
 }
 
-// Prune removes the cache dirs under root whose key is not in keep and that
-// were not used for minAge (an older run may still be about to copy one).
 func Prune(root string, keep map[string]bool, minAge time.Duration) {
 	ents, err := os.ReadDir(root)
 	if err != nil {
@@ -161,7 +141,7 @@ func Prune(root string, keep map[string]bool, minAge time.Duration) {
 				continue
 			}
 		} else if fi, err := e.Info(); err != nil || time.Since(fi.ModTime()) < minAge {
-			continue // a fetch in progress (.tmp-*) or one that just failed
+			continue
 		}
 		l := lockOf(dir)
 		select {
@@ -173,7 +153,6 @@ func Prune(root string, keep map[string]bool, minAge time.Duration) {
 	}
 }
 
-// fetch runs the source in tmp and returns the skill dirs it produced.
 func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) ([]Skill, error) {
 	timeout := src.Timeout.D()
 	if timeout <= 0 {
@@ -187,8 +166,6 @@ func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) 
 	}
 	switch src.Type {
 	case config.SkillSourceCommand:
-		// A throwaway HOME (and config dirs): `-g` installs and tool caches
-		// land in tmp, never in the real or the project's HOME.
 		env := map[string]string{
 			"HOME": home, "USERPROFILE": home, "CLAUDE_CONFIG_DIR": filepath.Join(home, ".claude"),
 			"XDG_CONFIG_HOME": filepath.Join(home, ".config"), "XDG_CACHE_HOME": filepath.Join(home, ".cache"),
@@ -231,8 +208,6 @@ func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) 
 			return nil, err
 		}
 		repo := filepath.Join(cwd, "repo")
-		// Resolve the repo itself too: the temp dir may sit behind a
-		// symlink (/var -> /private/var on macOS).
 		if r, err := filepath.EvalSymlinks(repo); err == nil {
 			repo = r
 		}
@@ -297,9 +272,6 @@ func runCmd(ctx context.Context, run Runner, dir, script string, env map[string]
 	return out, fmt.Errorf("%v: %s", err, Tail(out))
 }
 
-// collectDir returns the subdirs of base holding a SKILL.md. A subdir that
-// is a symlink counts only when it points inside tmp (tools that install a
-// canonical copy and link it); symlinks inside a skill are never followed.
 func collectDir(tmp, base string) ([]Skill, error) {
 	ents, err := os.ReadDir(base)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -339,8 +311,6 @@ func collectDir(tmp, base string) ([]Skill, error) {
 	return out, nil
 }
 
-// checkSkillMD requires the frontmatter name and description Claude Code
-// needs to list the skill.
 func checkSkillMD(name, dir string) error {
 	b, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
 	if err != nil {
@@ -359,7 +329,6 @@ func checkSkillMD(name, dir string) error {
 	return nil
 }
 
-// Frontmatter parses the YAML block between the leading --- lines.
 func Frontmatter(s string) (map[string]any, bool) {
 	s = strings.TrimPrefix(strings.ReplaceAll(s, "\r\n", "\n"), "\ufeff")
 	if !strings.HasPrefix(s, "---\n") {
@@ -377,9 +346,6 @@ func Frontmatter(s string) (map[string]any, bool) {
 	return m, true
 }
 
-// CopyTree copies the regular files and dirs of src into dst (created),
-// skipping symlinks, other special files and .git dirs. budget, when not
-// nil, is decremented by each file's size; going below 0 fails.
 func CopyTree(src, dst string, budget *int64) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -397,7 +363,7 @@ func CopyTree(src, dst string, budget *int64) error {
 			}
 			return os.MkdirAll(to, 0o700)
 		case !d.Type().IsRegular():
-			return nil // symlinks and special files are never copied
+			return nil
 		}
 		fi, err := d.Info()
 		if err != nil {
@@ -429,7 +395,6 @@ func copyFile(from, to string, mode fs.FileMode) error {
 	return out.Close()
 }
 
-// Tail is the end of a command output for error messages.
 func Tail(s string) string {
 	s = strings.TrimSpace(s)
 	if len(s) > 1500 {
@@ -456,7 +421,6 @@ func repoName(u string) string {
 	return strings.ToLower(u)
 }
 
-// removeAll also removes read-only trees (tool caches mark files 0444).
 func removeAll(dir string) {
 	if os.RemoveAll(dir) == nil {
 		return

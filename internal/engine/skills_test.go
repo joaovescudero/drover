@@ -12,8 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// skillCmd writes skills a and b in the command's dir and g in its HOME
-// (like `skills add -g`), counting its executions in count.
 func skillCmd(count string) string {
 	mk := func(base, name string) string {
 		return `mkdir -p ` + base + `/.claude/skills/` + name + `/scripts && printf -- '---\nname: ` + name +
@@ -58,19 +56,15 @@ func TestExternalSkillsFetchedCachedAndInstalled(t *testing.T) {
 		t.Fatalf("cache dirs = %v", ents)
 	}
 
-	// Cached: the command does not run again.
 	exec([]config.Skill{{Name: "pack", Source: src}})
 	if b, _ := os.ReadFile(count); string(b) != "x\n" {
 		t.Fatalf("runs = %q, want 1", b)
 	}
-	// Edited entry: fetched again.
 	src2 := &config.SkillSource{Type: "command", Run: skillCmd(count) + " && true"}
 	exec([]config.Skill{{Name: "pack", Source: src2}})
 	if b, _ := os.ReadFile(count); string(b) != "x\nx\n" {
 		t.Fatalf("runs = %q, want 2", b)
 	}
-	// Disabled: its skills go away; an inline one with a clashing name stays
-	// inline (first entry wins, warned).
 	_, ev = exec([]config.Skill{{Name: "a", Description: "inline", Body: "mine"}, {Name: "pack", Source: src2}})
 	if !strings.Contains(ev, "skill a from project entry pack ignored") {
 		t.Fatalf("no clash warning:\n%s", ev)
@@ -81,7 +75,6 @@ func TestExternalSkillsFetchedCachedAndInstalled(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(skills, "a", "scripts")); !os.IsNotExist(err) {
 		t.Fatal("old external files left in the inline skill")
 	}
-	// Without enabled external entries the worker's agent.New syncs them.
 	e, _ = exec([]config.Skill{{Name: "pack", Source: src2, Disabled: true}})
 	if _, err := agent.New(e.Project, e.Layout, e.Env, e.Secrets); err != nil {
 		t.Fatal(err)
@@ -93,7 +86,6 @@ func TestExternalSkillsFetchedCachedAndInstalled(t *testing.T) {
 	}
 }
 
-// Host entries are cached in the host's dir; the project's skill wins.
 func TestExternalHostSkills(t *testing.T) {
 	data := t.TempDir()
 	e, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
@@ -117,8 +109,6 @@ func TestExternalHostSkills(t *testing.T) {
 	}
 }
 
-// A failed fetch without cache stops the run before its first step as a host
-// environment failure, citing the entry and the output.
 func TestExternalSkillFailureIsEnvironment(t *testing.T) {
 	for _, c := range []struct{ run, want string }{
 		{"echo offline; exit 7", "skill project pack: exit 7: offline"},

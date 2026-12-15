@@ -21,7 +21,6 @@ func (r *nopRunner) Run(ctx context.Context, req agent.Request, on func(agent.Ev
 	return &agent.Result{Output: "ok"}, nil
 }
 
-// With every slot busy, a deadline hit while waiting says so.
 func TestSlotRunnerWaitError(t *testing.T) {
 	slots := newSlotSem(1)
 	if !slots.tryAcquire() {

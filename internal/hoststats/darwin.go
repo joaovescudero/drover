@@ -14,7 +14,6 @@ import (
 type cpuState struct{}
 
 func readHost(ctx context.Context, st *protocol.HostStats, _ *cpuState) {
-	// top's first sample is since boot; the second (1s later) is current.
 	if v, ok := parseTopCPU(run(ctx, "top", "-l", "2", "-n", "0", "-s", "1")); ok {
 		st.CPUPct = pct(v)
 	}
@@ -33,7 +32,6 @@ func readHost(ctx context.Context, st *protocol.HostStats, _ *cpuState) {
 
 var topCPURe = regexp.MustCompile(`CPU usage: [\d.]+% user, [\d.]+% sys, ([\d.]+)% idle`)
 
-// parseTopCPU returns the busy % of the last "CPU usage" line.
 func parseTopCPU(s string) (float64, bool) {
 	m := topCPURe.FindAllStringSubmatch(s, -1)
 	if len(m) == 0 {
@@ -51,8 +49,6 @@ var (
 	vmLineRe   = regexp.MustCompile(`^"?([^":]+)"?:\s+(\d+)\.?$`)
 )
 
-// parseVMStat returns memory used the way Activity Monitor counts it:
-// app memory (anonymous - purgeable) + wired + compressed.
 func parseVMStat(s string) uint64 {
 	ps := uint64(4096)
 	if m := pageSizeRe.FindStringSubmatch(s); m != nil {
@@ -77,7 +73,6 @@ func parseVMStat(s string) uint64 {
 
 var battRe = regexp.MustCompile(`(\d+)%;\s*([^;]+);\s*(\S+)?`)
 
-// parsePmset reads `pmset -g batt`; nil when the host has no battery.
 func parsePmset(s string) *protocol.Battery {
 	if !strings.Contains(s, "InternalBattery") {
 		return nil

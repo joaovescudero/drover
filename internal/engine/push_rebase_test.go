@@ -11,7 +11,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// commitUpstream pushes one commit writing file=content to branch on origin.
 func commitUpstream(t *testing.T, origin, branch, file, content string) string {
 	t.Helper()
 	c := filepath.Join(t.TempDir(), "c")
@@ -50,9 +49,6 @@ steps:
   - {id: pr, type: vcs.open_pr, with: {body: "body"}, next: end}
 `
 
-// The base moves while the agent works (e.g. a CI workflow change): the
-// first push replays the branch on the new base, so the PR does not revert
-// it. Later pushes of the already-pushed branch are plain fast-forwards.
 func TestCommitPushRebasesOnMovedBase(t *testing.T) {
 	origin := newOrigin(t)
 	fv := &fakeVCS{origin: origin}
@@ -88,7 +84,6 @@ func TestCommitPushRebasesOnMovedBase(t *testing.T) {
 	}
 }
 
-// A conflicting base change aborts the rebase and pushes the branch as is.
 func TestCommitPushRebaseConflictPushesAsIs(t *testing.T) {
 	origin := newOrigin(t)
 	fv := &fakeVCS{origin: origin}
@@ -126,8 +121,6 @@ steps:
 	}
 }
 
-// With workspace.prepare on another base, the rebase (and the PR) use that
-// base, never the repo's base_branch.
 func TestCommitPushRebasesOnRunBase(t *testing.T) {
 	origin := newOrigin(t)
 	seed := filepath.Join(t.TempDir(), "s")

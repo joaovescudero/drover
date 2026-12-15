@@ -10,8 +10,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// pushFlow turns off the rebase before the first push, so these tests
-// exercise the fallback for a push refused for the workflow scope.
 const pushFlow = `
 steps:
   - {id: prepare, type: workspace.prepare}
@@ -23,11 +21,6 @@ steps:
 
 const refusal = "refusing to allow an OAuth App to create or update workflow `.github/workflows/x.yml` without `workflow` scope"
 
-// workflowHook installs a pre-receive hook on origin that counts push
-// attempts to branches other than main and, per mode, refuses them:
-// "stale" refuses a new ref that doesn't contain main (what GitHub does when
-// the base changed a workflow), "always" refuses with the workflow message,
-// "generic" refuses with another message.
 func workflowHook(t *testing.T, origin, mode string) (attempts func() int) {
 	t.Helper()
 	count := filepath.Join(origin, "attempts")
@@ -54,8 +47,6 @@ done
 	}
 }
 
-// upstreamWorkflow advances main on origin with a workflow change (and,
-// when readme != "", a README change).
 func upstreamWorkflow(t *testing.T, origin, readme string) {
 	c := filepath.Join(t.TempDir(), "c")
 	git(t, filepath.Dir(c), "clone", "-q", origin, c)
@@ -73,8 +64,6 @@ func runPushFlow(t *testing.T, mode, readme string) (status string, err error, e
 	return runPushFlowWith(t, mode, readme, "")
 }
 
-// runPushFlowWith runs pushFlow; existing != "" creates that branch on
-// origin (from main) before the run.
 func runPushFlowWith(t *testing.T, mode, readme, existing string) (status string, err error, e *Engine, attempts int, events string) {
 	return runFlowWith(t, pushFlow, mode, readme, existing)
 }
@@ -92,7 +81,6 @@ func runFlowWith(t *testing.T, flow, mode, readme, existing string) (status stri
 			os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello feature\n"), 0o644)
 		}
 		os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("ok\n"), 0o644)
-		// the base moves with a workflow change while the agent works
 		upstreamWorkflow(t, origin, readme)
 		return "```json\n{\"summary\": \"x\"}\n```"
 	}
@@ -123,8 +111,6 @@ func TestPushWorkflowScopeMergesBase(t *testing.T) {
 	}
 }
 
-// With the default rebase before the first push, a base that moved with a
-// workflow change is never refused: the first push already contains it.
 func TestPushRebaseAvoidsWorkflowRefusal(t *testing.T) {
 	flow := strings.Replace(pushFlow, ", rebase: false", "", 1)
 	status, err, e, attempts, events := runFlowWith(t, flow, "stale", "", "")

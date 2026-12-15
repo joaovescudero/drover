@@ -7,10 +7,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// Initech #2184/#2186: runs last executed on mac were retried after mac left
-// the project's hosts. They stayed sticky to mac, an online worker that never
-// asks for the project again, and waited 2h queued. A run sticky to a worker
-// in Yield.Unassigned for its project is free for any worker.
 func TestLeaseRunStickyToUnassignedWorker(t *testing.T) {
 	s := openTest(t)
 	r, err := s.CreateRun("acme", "T-1", "a", "", "", protocol.StatusQueued, nil)

@@ -39,7 +39,6 @@ func TestGuardPolicy(t *testing.T) {
 	var kept []string
 	rec := func(kind, what, content string) { kept = append(kept, kind+":"+content) }
 
-	// internal mode with status allowed, on GitHub issues
 	spy := &spyTracker{}
 	g := Guard(spy, config.TrackerConfig{Type: "github_issues"}, config.ExternalWrites{Mode: "internal", TaskStatus: yes()}, rec)
 	g.Transition(ctx, "1", "label:in-progress,-label:ai-agent,close")
@@ -56,7 +55,6 @@ func TestGuardPolicy(t *testing.T) {
 		t.Errorf("kept = %q", got)
 	}
 
-	// default mode (all) with labels blocked, on Jira
 	spy, kept = &spyTracker{}, nil
 	g = Guard(spy, config.TrackerConfig{Type: "jira"}, config.ExternalWrites{TaskLabels: no()}, rec)
 	g.Transition(ctx, "H-1", "In Progress")
@@ -65,7 +63,6 @@ func TestGuardPolicy(t *testing.T) {
 		t.Errorf("sent = %s", got)
 	}
 
-	// everything blocked for Jira status
 	spy, kept = &spyTracker{}, nil
 	g = Guard(spy, config.TrackerConfig{Type: "jira"}, config.ExternalWrites{Mode: "internal"}, rec)
 	g.Transition(ctx, "H-1", "Done")

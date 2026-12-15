@@ -76,7 +76,6 @@ func (e *projEnv) info(t *testing.T) protocol.ProjectInfo {
 	return protocol.ProjectInfo{}
 }
 
-// workerBundle fetches the bundle like a worker and parses it the same way.
 func (e *projEnv) workerBundle(t *testing.T, wk string) (*config.Bundle, error) {
 	t.Helper()
 	var raw struct {
@@ -114,7 +113,6 @@ func TestProjectSettingsAPI(t *testing.T) {
 		t.Fatalf("heartbeat before: %+v", r)
 	}
 
-	// auth
 	if _, err := client.New(e.ts.URL, "nope-nope-nope-nope").Do(e.ctx, "PUT", "/api/projects/alpha/settings", map[string]any{}, nil); err == nil {
 		t.Fatal("PUT without admin token accepted")
 	}
@@ -125,7 +123,6 @@ func TestProjectSettingsAPI(t *testing.T) {
 		t.Fatalf("unknown project: %v", err)
 	}
 
-	// invalid overrides: 400 and nothing stored
 	for name, bad := range map[string]string{
 		"review_spec without refine": `{"ingest":{"enabled":true}}`,
 		"unknown host":               `{"hosts":["ghost"]}`,
@@ -152,7 +149,6 @@ func TestProjectSettingsAPI(t *testing.T) {
 		t.Fatalf("invalid settings stored: %+v", st)
 	}
 
-	// valid: applied on the server at once, version changes
 	ps := protocol.ProjectSettings{
 		Hosts:          &[]string{"w2"},
 		AI:             &config.AISettings{Model: ptrOf("sonnet")},
@@ -173,7 +169,6 @@ func TestProjectSettingsAPI(t *testing.T) {
 	if b1.Version == v0 || p.Intake.MaxConcurrent != 1 || p.Intake.Enabled || p.AI.Model != "sonnet" || p.ExternalWrites.Allow(config.WriteTaskComments) {
 		t.Fatalf("not applied on server: %+v", p)
 	}
-	// hosts override moves the project to w2
 	if r := beat("w2"); len(r.Intake) != 0 || r.Projects["alpha"] != b1.Version {
 		t.Fatalf("heartbeat after (intake disabled, new version): %+v", r)
 	}
@@ -188,7 +183,6 @@ func TestProjectSettingsAPI(t *testing.T) {
 		t.Fatalf("worker bundle not overridden: %+v skills=%+v", wb.Project.AI, wb.Project.Skills)
 	}
 
-	// GET /api/projects: settings, base, effective
 	pi := e.info(t)
 	if pi.Settings.Version != saved.Version || pi.Base == nil || pi.Effective == nil {
 		t.Fatalf("info = %+v", pi)
@@ -198,9 +192,7 @@ func TestProjectSettingsAPI(t *testing.T) {
 		t.Fatalf("base=%+v effective=%+v", pi.Base, pi.Effective)
 	}
 
-	// editing project.yaml on disk keeps the overrides on top
 	writeFile(t, filepath.Join(e.proj, "project.yaml"), strings.Replace(projYAML, "max_concurrent: 3", "max_concurrent: 4", 1)+"name: Alpha Two\n")
-	// a settings file dropped in the project dir is ignored
 	writeFile(t, filepath.Join(e.proj, config.SettingsFile), `{"ai":{"model":"haiku"}}`)
 	e.s.reloadProjects()
 	b2, _ := e.s.bundle("alpha")
@@ -211,7 +203,6 @@ func TestProjectSettingsAPI(t *testing.T) {
 		t.Fatalf("base after disk edit = %+v", pi.Base.Intake)
 	}
 
-	// DELETE goes back to project.yaml and the file-only hash
 	if _, err := e.admin.Do(e.ctx, "DELETE", "/api/projects/alpha/settings", nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +219,6 @@ func TestProjectSettingsAPI(t *testing.T) {
 	}
 }
 
-// A project invalid on disk keeps its last good version and refuses edits.
 func TestProjectSettingsInvalidOnDisk(t *testing.T) {
 	e := newProjEnv(t)
 	if _, err := e.admin.Do(e.ctx, "PUT", "/api/projects/alpha/settings", protocol.ProjectSettings{AI: &config.AISettings{Model: ptrOf("sonnet")}}, nil); err != nil {
@@ -248,15 +238,12 @@ func TestProjectSettingsInvalidOnDisk(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "409") {
 		t.Fatalf("edit on invalid project: %v", err)
 	}
-	// reset still works
 	if _, err := e.admin.Do(e.ctx, "DELETE", "/api/projects/alpha/settings", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	os.Remove(filepath.Join(e.proj, "project.yaml"))
 }
 
-// Health hosts must be "*" or a server.yaml worker; a typo makes the project
-// config invalid instead of silently disabling the check.
 func TestHealthHostsValidated(t *testing.T) {
 	e := newProjEnv(t)
 	base, _ := e.s.bundle("alpha")
@@ -279,7 +266,6 @@ func TestHealthHostsValidated(t *testing.T) {
 		}
 	}
 
-	// Through the reload path: the error is reported and the last good version kept.
 	writeFile(t, filepath.Join(e.proj, "project.yaml"), projYAML+"health: [{name: net, check: \"true\", steps: [gate], hosts: [unknown-worker]}]\n")
 	e.s.reloadProjects()
 	if _, ok := e.s.bundle("alpha"); !ok {
@@ -295,7 +281,6 @@ func TestHealthHostsValidated(t *testing.T) {
 	}
 }
 
-// host_setup hosts follow the same rule as health hosts.
 func TestHostSetupHostsValidated(t *testing.T) {
 	e := newProjEnv(t)
 	base, _ := e.s.bundle("alpha")

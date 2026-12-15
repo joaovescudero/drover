@@ -16,31 +16,20 @@ import (
 	"github.com/joaovescudero/drover/internal/config"
 )
 
-// hostSetupLocks serialise each host_setup entry, by name, across all runs
-// of this worker process: two runs starting together install once, the
-// second one sees the check pass (or the marker) after waiting.
-var hostSetupLocks sync.Map // name -> *sync.Mutex
+var hostSetupLocks sync.Map
 
 func hostSetupLock(name string) *sync.Mutex {
 	m, _ := hostSetupLocks.LoadOrStore(name, &sync.Mutex{})
 	return m.(*sync.Mutex)
 }
 
-// hostSetupWait bounds how long a run waits for another run's install of the
-// same entry before failing as environment.
 var hostSetupWait = 30 * time.Minute
 
-// hostSetupMarker is where a check-less entry records that it ran on this
-// host: keyed by the entry's content, so editing run makes it run again.
 func (e *Engine) hostSetupMarker(h config.HostSetup) string {
 	sum := sha256.Sum256([]byte(h.Name + "\x00" + h.Run))
 	return filepath.Join(e.Layout.Root, "host_setup", h.Name+"-"+hex.EncodeToString(sum[:8])+".done")
 }
 
-// ensureHostSetup makes every host_setup entry that applies to this worker
-// present, in project.yaml order, once per Execute (before its first step).
-// A failure is a host environment failure: the run stops at stepID without
-// routing to fix steps, and a retry starts again from there.
 func (e *Engine) ensureHostSetup(ctx context.Context, stepID string) error {
 	if e.hostSetupDone || e.Project == nil {
 		return nil

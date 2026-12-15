@@ -17,7 +17,6 @@ func TestMergeUsageKeepsValidWindows(t *testing.T) {
 	if next.SevenDayHasPct {
 		t.Fatal("next modified")
 	}
-	// a window present in next wins; nothing to keep returns next itself
 	next = &Usage{At: now, SevenDayPct: 5, SevenDayHasPct: true, FiveHourPct: 1, FiveHourHasPct: true}
 	if got := MergeUsage(prev, next, now); got != next {
 		t.Fatalf("merged = %+v", got)

@@ -60,7 +60,6 @@ func TestConcurrentEnsureFetchesOnce(t *testing.T) {
 	}
 }
 
-// A partial cache (no marker) is not valid.
 func TestCachedNeedsMarker(t *testing.T) {
 	root := t.TempDir()
 	src := config.SkillSource{Type: "command", Run: "x"}
@@ -131,7 +130,6 @@ func TestSizeLimitAndSymlinkedSkillDir(t *testing.T) {
 	if _, err := Ensure(context.Background(), root, big, bash); err == nil || !strings.Contains(err.Error(), "larger than 20 MB") {
 		t.Fatalf("err = %v", err)
 	}
-	// A canonical copy linked from .claude/skills (inside the temp dir) counts.
 	linked := config.SkillSource{Type: "command", Run: `mkdir -p .agents/skills/y .claude/skills && printf -- '---\nname: y\ndescription: d\n---\n' > .agents/skills/y/SKILL.md && ln -s ../../.agents/skills/y .claude/skills/y && ln -s /etc .claude/skills/etc`}
 	s, err := Ensure(context.Background(), root, linked, bash)
 	if err != nil || len(s) != 1 || s[0].Name != "y" {

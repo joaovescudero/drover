@@ -109,11 +109,9 @@ func TestAutopilotValidation(t *testing.T) {
 			t.Errorf("%s: expected validation error", name)
 		}
 	}
-	// a disabled block is not validated beyond YAML shape
 	if _, err := load(t, "autopilot: {enabled: false, max_usage_pct: 500}\n", nil); err != nil {
 		t.Errorf("disabled block should not fail: %v", err)
 	}
-	// tracker none cannot run autopilot (tasks go through ingest)
 	_, err := BundleFromFiles(map[string]string{"workflow.yaml": "steps: [{id: a, type: log}]", "project.yaml": `
 id: x
 repos: [{name: a, type: github, owner: o, repo: r, token: t}]

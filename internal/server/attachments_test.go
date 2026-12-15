@@ -87,7 +87,6 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 			t.Errorf("%s: got %d %s, want %d", c.name, resp.StatusCode, b, c.code)
 		}
 	}
-	// weird names are sanitized and get the right extension
 	resp, body = rawReq(t, "POST", ts.URL+"/api/attachments?project=acme&name=../../evil%20name", adminTok, pngBytes)
 	var b2 protocol.Attachment
 	json.Unmarshal(body, &b2)
@@ -118,8 +117,6 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 	}
 }
 
-// TestIngestWithImageToJira: an image pasted in the briefing is downloaded by
-// the worker and uploaded as a Jira attachment of the new issue.
 func TestIngestWithImageToJira(t *testing.T) {
 	var mu sync.Mutex
 	var uploads []string

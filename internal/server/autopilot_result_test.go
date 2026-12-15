@@ -18,8 +18,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// apResultEnv: project "auto" with autopilot enabled, hosted by w1, plus a
-// direct DB handle for counts and fault injection.
 type apResultEnv struct {
 	t    *testing.T
 	s    *Server
@@ -61,7 +59,6 @@ autopilot: {enabled: true}
 	}
 	t.Cleanup(func() { db.Close() })
 	e.db = db
-	// a fresh quota reading so recheck does not block on quota_unknown
 	now := time.Now()
 	if err := s.store.SetUsage("auto", &model.Usage{Pct: 10, HasPct: true, Status: "allowed", ResetsAt: now.Add(time.Hour), At: now}); err != nil {
 		t.Fatal(err)
@@ -127,12 +124,9 @@ func twoFindings() protocol.AutopilotResult {
 	}}
 }
 
-// TestAutopilotResultLostLease: a result posted after the lease expired
-// creates nothing and gets 409, whether or not a sweep already failed it.
 func TestAutopilotResultLostLease(t *testing.T) {
 	e := newAPResultEnv(t)
 
-	// expired but not swept yet: stays as it is
 	c := e.claim("w1", time.Millisecond)
 	time.Sleep(5 * time.Millisecond)
 	if code, body := e.post("w1", c.ID, twoFindings()); code != 409 {
@@ -145,7 +139,6 @@ func TestAutopilotResultLostLease(t *testing.T) {
 		t.Fatalf("expired, unswept cycle changed: %+v", got)
 	}
 
-	// a new claim for the project fails the stale cycle
 	c2 := e.claim("w1", time.Hour)
 	if got := e.cycle(c.ID); got.Status != protocol.CycleFailed {
 		t.Fatalf("stale cycle not failed: %+v", got)
@@ -160,7 +153,6 @@ func TestAutopilotResultLostLease(t *testing.T) {
 		t.Fatalf("failed cycle changed: %+v", got)
 	}
 
-	// another worker cannot finish c2, and the owner then can, exactly once
 	if code, _ := e.post("w2", c2.ID, twoFindings()); code != 409 {
 		t.Fatalf("other worker: %d", code)
 	}
@@ -175,8 +167,6 @@ func TestAutopilotResultLostLease(t *testing.T) {
 	}
 }
 
-// TestAutopilotResultConcurrent: two simultaneous POSTs of the same result
-// create each finding's ingest exactly once.
 func TestAutopilotResultConcurrent(t *testing.T) {
 	e := newAPResultEnv(t)
 	c := e.claim("w1", time.Hour)
@@ -212,8 +202,6 @@ func TestAutopilotResultConcurrent(t *testing.T) {
 	}
 }
 
-// TestAutopilotResultRollback: a DB error on the second finding rolls back
-// the whole result; a retry afterwards creates exactly one ingest per finding.
 func TestAutopilotResultRollback(t *testing.T) {
 	e := newAPResultEnv(t)
 	c := e.claim("w1", time.Hour)
@@ -252,9 +240,6 @@ func TestAutopilotResultRollback(t *testing.T) {
 	}
 }
 
-// TestAutopilotResultOutcomes keeps the per-finding outcomes: invalid,
-// duplicate within a result and against earlier cycles, repo sanitising,
-// over_limit, plus the summary and findings_json.
 func TestAutopilotResultOutcomes(t *testing.T) {
 	e := newAPResultEnv(t)
 	c := e.claim("w1", time.Hour)
@@ -289,7 +274,6 @@ func TestAutopilotResultOutcomes(t *testing.T) {
 		t.Fatalf("summary %q", got.Summary)
 	}
 
-	// a later cycle sees the earlier findings as duplicates
 	c2 := e.claim("w1", time.Hour)
 	if code, body := e.post("w1", c2.ID, protocol.AutopilotResult{Findings: []protocol.AutopilotFinding{
 		{Title: "Fix lint", Briefing: "b", Fingerprint: "lint"}}}); code != 204 {

@@ -1,6 +1,3 @@
-// Package push sends alert and Live Activity notifications to the iOS/macOS apps. APNs talks
-// to Apple directly (HTTP/2, token-based auth with an ES256 JWT); Sender
-// leaves room for a relay later.
 package push
 
 import (
@@ -24,30 +21,22 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// APNs base URLs.
 const (
 	ProductionURL = "https://api.push.apple.com"
 	SandboxURL    = "https://api.sandbox.push.apple.com"
 )
 
-// Device environments (protocol.DeviceEnv*).
 const (
 	EnvSandbox    = "sandbox"
 	EnvProduction = "production"
 )
 
 const (
-	// TokenTTL is how long a provider JWT is reused. Apple accepts one
-	// between 20 and 60 minutes old and rejects refreshing more than once per
-	// 20 minutes (TooManyProviderTokenUpdates).
-	TokenTTL = 45 * time.Minute
-	// RequestTimeout bounds one request to APNs.
+	TokenTTL       = 45 * time.Minute
 	RequestTimeout = 15 * time.Second
-	// MaxCollapseID is the APNs limit for apns-collapse-id.
-	MaxCollapseID = 64
+	MaxCollapseID  = 64
 )
 
-// APNs reasons the caller acts on.
 const (
 	ReasonUnregistered           = "Unregistered"
 	ReasonExpiredToken           = "ExpiredToken"
@@ -57,51 +46,42 @@ const (
 	ReasonInvalidProviderToken   = "InvalidProviderToken"
 )
 
-// APNs push types (apns-push-type).
 const (
 	PushTypeAlert        = "alert"
 	PushTypeLiveActivity = "liveactivity"
 )
 
-// APNs priorities (apns-priority).
 const (
-	PriorityLow  = 5  // delivered when convenient; does not use the Live Activity budget
-	PriorityHigh = 10 // immediate
+	PriorityLow  = 5
+	PriorityHigh = 10
 )
 
-// Notification is one push to one token.
 type Notification struct {
-	Token, Environment string // environment: sandbox|production (of the device)
-	CollapseID         string // run id
+	Token, Environment string
+	CollapseID         string
 	Expiration         time.Time
-	Payload            []byte // JSON <= MaxPayload bytes
-	PushType           string // "" = alert
-	Priority           int    // 0 = 10
+	Payload            []byte
+	PushType           string
+	Priority           int
 }
 
-// Result is APNs' answer to one request.
 type Result struct {
-	Status    int
-	Reason    string
-	Timestamp time.Time // 410: when the token stopped being valid
-	APNsID    string
-	// RetryAfter is the Retry-After header (429/503), 0 when absent.
+	Status     int
+	Reason     string
+	Timestamp  time.Time
+	APNsID     string
 	RetryAfter time.Duration
 }
 
-// Sender delivers one notification. err is a transport failure (no answer);
-// any APNs answer, success or not, comes back in Result.
 type Sender interface {
 	Send(ctx context.Context, n Notification) (Result, error)
 }
 
-// Config identifies the provider: the .p8 key and who it belongs to.
 type Config struct {
 	TeamID, KeyID, BundleID string
 	Key                     *ecdsa.PrivateKey
 }
 
-// LoadKey reads an APNs auth key (.p8: PEM, PKCS#8, ECDSA P-256).
 func LoadKey(path string) (*ecdsa.PrivateKey, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -117,12 +97,10 @@ func LoadKey(path string) (*ecdsa.PrivateKey, error) {
 	return k, nil
 }
 
-// APNs sends directly to Apple. The exported fields may be changed after
-// NewAPNs and before the first Send (tests point them to a fake server).
 type APNs struct {
 	cfg Config
 
-	Client        *http.Client // shared: keeps the HTTP/2 connection open
+	Client        *http.Client
 	ProductionURL string
 	SandboxURL    string
 	Now           func() time.Time
@@ -132,8 +110,6 @@ type APNs struct {
 	issued time.Time
 }
 
-// NewAPNs validates cfg. It does not connect: the connection is opened by
-// the first Send.
 func NewAPNs(cfg Config) (*APNs, error) {
 	switch {
 	case cfg.TeamID == "":
@@ -161,8 +137,6 @@ func NewAPNs(cfg Config) (*APNs, error) {
 	}, nil
 }
 
-// providerToken returns the cached JWT, signing a new one when it is older
-// than TokenTTL.
 func (a *APNs) providerToken() (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -180,8 +154,6 @@ func (a *APNs) providerToken() (string, error) {
 	return s, nil
 }
 
-// invalidate drops the cached JWT if it is still tok (another send may have
-// renewed it already).
 func (a *APNs) invalidate(tok string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -190,8 +162,6 @@ func (a *APNs) invalidate(tok string) {
 	}
 }
 
-// Send posts n. On 403 ExpiredProviderToken it signs a new JWT and tries
-// once more; every other answer is returned as is.
 func (a *APNs) Send(ctx context.Context, n Notification) (Result, error) {
 	res, tok, err := a.send(ctx, n)
 	if err == nil && res.Status == http.StatusForbidden && res.Reason == ReasonExpiredProviderToken {
@@ -246,8 +216,6 @@ func (a *APNs) send(ctx context.Context, n Notification) (Result, string, error)
 	}
 	resp, err := a.Client.Do(req)
 	if err != nil {
-		// The *url.Error carries the URL, i.e. the device token: keep only
-		// the cause.
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
@@ -265,7 +233,7 @@ func (a *APNs) send(ctx context.Context, n Notification) (Result, string, error)
 	if resp.StatusCode != http.StatusOK {
 		var e struct {
 			Reason    string `json:"reason"`
-			Timestamp int64  `json:"timestamp"` // ms since the epoch
+			Timestamp int64  `json:"timestamp"`
 		}
 		json.Unmarshal(body, &e)
 		res.Reason = e.Reason

@@ -16,9 +16,6 @@ import (
 	"github.com/joaovescudero/drover/internal/worker"
 )
 
-// TestWorkerSettingsRoundTrip: settings saved from the admin API reach the
-// worker in its heartbeat and come back as its effective config, with host
-// stats; bad input is refused and DELETE goes back to worker.yaml.
 func TestWorkerSettingsRoundTrip(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "alpha")
@@ -132,8 +129,6 @@ func statsAt(at time.Time) *protocol.HostStats {
 	return &protocol.HostStats{At: at, CPUPct: &cpu, MemUsed: 1, MemTotal: 2}
 }
 
-// checkServerTime asserts smp.At was taken by the server between before and
-// after, whatever the worker reported.
 func checkServerTime(t *testing.T, smp protocol.StatSample, before, after time.Time) {
 	t.Helper()
 	if smp.At.Before(before) || smp.At.After(after) || smp.At.Location() != time.UTC {
@@ -176,7 +171,7 @@ func TestWorkerHistoryDedup(t *testing.T) {
 	var h workerHistory
 	at := time.Now().Add(-time.Hour)
 	h.add("a", statsAt(at))
-	h.add("a", statsAt(at.UTC())) // same instant, other location
+	h.add("a", statsAt(at.UTC()))
 	if n := len(h.get("a")); n != 1 {
 		t.Fatalf("repeated sample: %d samples, want 1", n)
 	}

@@ -13,7 +13,6 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-// Project skills and MCP servers (dashboard settings) win over the host's.
 func TestProjectExtrasWinOverHost(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args")
@@ -77,8 +76,6 @@ func TestProjectExtrasWinOverHost(t *testing.T) {
 	}
 }
 
-// New installs external entries from their cache only; one not fetched yet
-// leaves the installed skills alone (the run's first step syncs them).
 func TestNewUsesCachedSkillSources(t *testing.T) {
 	dir := t.TempDir()
 	layout := workspace.NewLayout(dir, "demo")

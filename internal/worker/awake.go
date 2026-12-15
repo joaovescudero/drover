@@ -9,10 +9,8 @@ import (
 	"sync"
 )
 
-// keepAwakeOS: only macOS idle-sleeps in a way caffeinate prevents.
 var keepAwakeOS = runtime.GOOS == "darwin"
 
-// busyRuns counts runs executing here that are not waiting for a person.
 func (w *Worker) busyRuns() int {
 	w.mu.Lock()
 	reps := make([]*reporter, 0, len(w.reps))
@@ -31,8 +29,6 @@ func (w *Worker) busyRuns() int {
 	return n
 }
 
-// keepAwake holds a `caffeinate` assertion (macOS) while on. It is tied to
-// this process (-w), so it ends with the worker even if it crashes.
 type keepAwake struct {
 	mu  sync.Mutex
 	cmd *exec.Cmd

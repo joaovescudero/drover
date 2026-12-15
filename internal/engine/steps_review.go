@@ -11,26 +11,18 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// ReviewState is the approval a run is waiting on: the built-in spec review
-// of Inbox runs or an explicit `approval` step.
 type ReviewState struct {
 	Key     string `json:"key"`
 	Message string `json:"message"`
-	// Changes reports whether "request changes" is accepted (built-in spec
-	// review, or an approval step with `changes_to`).
-	Changes bool `json:"changes"`
+	Changes bool   `json:"changes"`
 }
 
-// SpecReviewMessage is shown while an Inbox run waits for the spec review.
 const SpecReviewMessage = "Spec ready — review it, request changes or approve to run the implementation"
 
-// ApprovalNotesHeading introduces the approval comment appended to the spec.
 const ApprovalNotesHeading = "**User notes on approval:**"
 
 const originalSep = "\n---\n## Original task text\n"
 
-// originalText recovers the tracker's text from a description that may
-// already carry a refined spec in front of it (see ApplySpec).
 func (s *State) originalText() string {
 	original := s.Task.Description
 	if s.Spec != "" {
@@ -41,10 +33,6 @@ func (s *State) originalText() string {
 	return original
 }
 
-// specReviewGate reports whether a task.update step that saved a spec must
-// stop for the user's review: Inbox runs only, unless disabled per project
-// or the workflow already has its own approval step right after it (before
-// the next agent step), so the run never stops twice.
 func (e *Engine) specReviewGate(step config.Step) bool {
 	if e.State.Task.Origin != model.OriginIngest || !e.Project.Ingest.ReviewSpecEnabled() {
 		return false
@@ -64,9 +52,6 @@ func (e *Engine) specReviewGate(step config.Step) bool {
 	return true
 }
 
-// stepWillRun evaluates a step's `when` now (empty = runs). An approval whose
-// condition excludes this run (e.g. autopilot-only) must not replace the
-// built-in review.
 func (e *Engine) stepWillRun(s config.Step) bool {
 	if s.When == "" {
 		return true
@@ -75,9 +60,6 @@ func (e *Engine) stepWillRun(s config.Step) bool {
 	return err == nil && strings.TrimSpace(v) == "true"
 }
 
-// followsSpecUpdate reports whether an approval step reviews the spec: a
-// task.update precedes it with no agent step in between. Only those
-// approvals add their comment to the spec.
 func (e *Engine) followsSpecUpdate(stepID string) bool {
 	idx := e.Workflow.StepIndex(stepID)
 	for i := idx - 1; i >= 0; i-- {
@@ -91,8 +73,6 @@ func (e *Engine) followsSpecUpdate(stepID string) bool {
 	return false
 }
 
-// reviewSpec waits for the user's decision on the spec just saved by step.
-// "Request changes" goes back to ingest.refine_step.
 func (e *Engine) reviewSpec(ctx context.Context, step config.Step, key string, out map[string]any) (map[string]any, error) {
 	d, err := e.waitDecision(ctx, step.ID, key, SpecReviewMessage, true)
 	if err != nil {
@@ -101,8 +81,6 @@ func (e *Engine) reviewSpec(ctx context.Context, step config.Step, key string, o
 	return e.applyDecision(step, d, out, e.Project.Ingest.RefineStep, true)
 }
 
-// waitDecision marks the run as waiting for approval on key and polls the
-// control plane until a decision for that key arrives.
 func (e *Engine) waitDecision(ctx context.Context, stepID, key, msg string, changes bool) (protocol.Decision, error) {
 	e.State.Review = &ReviewState{Key: key, Message: msg, Changes: changes}
 	e.Reporter.Event(stepID, "info", "waiting for approval: "+msg)
@@ -126,12 +104,8 @@ func (e *Engine) waitDecision(ctx context.Context, stepID, key, msg string, chan
 	}
 }
 
-// decisionPoll is how often approvals poll the control plane.
 var decisionPoll = 5 * time.Second
 
-// applyDecision turns an approval decision into the step result: approve
-// (with specNotes, the comment reaches the next agents through the spec), request changes
-// (jump to changesTo with the feedback) or reject (step failure).
 func (e *Engine) applyDecision(step config.Step, d protocol.Decision, out map[string]any, changesTo string, specNotes bool) (map[string]any, error) {
 	if out == nil {
 		out = map[string]any{}
@@ -158,8 +132,6 @@ func (e *Engine) applyDecision(step config.Step, d protocol.Decision, out map[st
 	}
 }
 
-// addApprovalNotes appends the approval comment to the refined spec, so the
-// agents that follow see it in Task.Description.
 func (e *Engine) addApprovalNotes(comment string) {
 	st := e.State
 	comment = strings.TrimSpace(comment)
@@ -171,8 +143,6 @@ func (e *Engine) addApprovalNotes(comment string) {
 	st.ApplySpec(original)
 }
 
-// specFeedbackPrompt appends the pending "request changes" feedback to the
-// prompt of the step it was sent to.
 func specFeedbackPrompt(prompt, feedback string) string {
 	return strings.TrimRight(prompt, "\n") + "\n\n# User feedback on the spec\n" + feedback +
 		"\n\nRevise the spec to incorporate this feedback and answer in the same JSON format."

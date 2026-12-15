@@ -17,8 +17,6 @@ import (
 	"github.com/joaovescudero/drover/internal/quota"
 )
 
-// quotaServer starts a server with projects a and b (same subscription
-// "shared", ai blocks given) and c (own subscription, no cap).
 func quotaServer(t *testing.T, aiA, aiB string) (*Server, *client.Client, *client.Client) {
 	t.Helper()
 	root := t.TempDir()
@@ -61,16 +59,12 @@ func leaseOne(t *testing.T, w *client.Client, projects ...string) *protocol.Run 
 	return resp.Run
 }
 
-// TestLeaseQuotaGate: a subscription at its 7-day cap gets no leases (its
-// runs stay queued), other projects still lease, and leases come back once
-// the blocking window resets.
 func TestLeaseQuotaGate(t *testing.T) {
 	sub := `{subscription: {id: shared}, quota: {max_7d_pct: 70, max_5h_pct: 90}}`
 	s, admin, w := quotaServer(t, sub, `{subscription: {id: shared}}`)
 	now := time.Now()
 	s.clock = func() time.Time { return now }
 	reset := now.Add(48 * time.Hour)
-	// the reading comes from b: the subscription's newest reading counts for a too
 	s.store.SetUsage("b", &model.Usage{At: now, Pct: 72, HasPct: true, Window: "seven_day", ResetsAt: reset,
 		FiveHourPct: 10, FiveHourHasPct: true, FiveHourResetsAt: now.Add(time.Hour),
 		SevenDayPct: 72, SevenDayHasPct: true, SevenDayResetsAt: reset})
@@ -83,7 +77,6 @@ func TestLeaseQuotaGate(t *testing.T) {
 	if r := leaseOne(t, w, "a", "b", "c"); r != nil {
 		t.Fatalf("leased %s of a blocked subscription", r.ID)
 	}
-	// the project JSON shows why
 	var ps []protocol.ProjectInfo
 	if _, err := admin.Do(context.Background(), "GET", "/api/projects", nil, &ps); err != nil {
 		t.Fatal(err)
@@ -97,7 +90,6 @@ func TestLeaseQuotaGate(t *testing.T) {
 			}
 		}
 	}
-	// after the reset the runs lease again, without any action
 	now = reset.Add(time.Second)
 	got := map[string]bool{}
 	for range 2 {
@@ -110,8 +102,6 @@ func TestLeaseQuotaGate(t *testing.T) {
 	}
 }
 
-// TestSubscriptionCapsMin: projects sharing a subscription stop at the
-// smallest cap; a cap set by only one applies to both.
 func TestSubscriptionCapsMin(t *testing.T) {
 	s, _, w := quotaServer(t, `{subscription: {id: shared}, quota: {max_5h_pct: 80, max_7d_pct: 60}}`,
 		`{subscription: {id: shared}, quota: {max_5h_pct: 90}}`)
@@ -126,7 +116,6 @@ func TestSubscriptionCapsMin(t *testing.T) {
 	}
 }
 
-// TestLeaseBudgetGate: a login without % stops at its USD/day budget.
 func TestLeaseBudgetGate(t *testing.T) {
 	s, _, w := quotaServer(t, `{provider: command, command: [x], quota: {budget_usd_per_day: 20}}`, `{}`)
 	now := time.Now()
@@ -138,14 +127,12 @@ func TestLeaseBudgetGate(t *testing.T) {
 	if r := leaseOne(t, w, "a"); r != nil {
 		t.Fatal("leased over the budget")
 	}
-	now = now.Add(23*time.Hour + time.Minute) // the cost leaves the 24h window
+	now = now.Add(23*time.Hour + time.Minute)
 	if r := leaseOne(t, w, "a"); r == nil || r.ID != r1.ID {
 		t.Fatalf("leased %+v after the budget window", r)
 	}
 }
 
-// TestLeaseWithoutQuotaUnchanged: no ai.quota, even a rejected reading does
-// not hold leases (the agent's quota wait handles it, as before).
 func TestLeaseWithoutQuotaUnchanged(t *testing.T) {
 	s, _, w := quotaServer(t, `{}`, `{}`)
 	now := time.Now()
@@ -159,8 +146,6 @@ func TestLeaseWithoutQuotaUnchanged(t *testing.T) {
 	}
 }
 
-// TestHeartbeatSendsQuota: the worker gets the state of capped
-// subscriptions, with costs when there is a budget.
 func TestHeartbeatSendsQuota(t *testing.T) {
 	_, _, w := quotaServer(t, `{quota: {max_7d_pct: 70, budget_usd_per_day: 5}}`, `{}`)
 	var resp protocol.HeartbeatResponse
@@ -172,9 +157,6 @@ func TestHeartbeatSendsQuota(t *testing.T) {
 	}
 }
 
-// TestAutopilotRespectsQuotaCaps: the autopilot guard also stops at the
-// ai.quota window caps (on the subscription's reading) and the fallback
-// budget (on the subscription's spend, only for logins without %).
 func TestAutopilotRespectsQuotaCaps(t *testing.T) {
 	now := time.Now()
 	lim := config.AutopilotLimits{MaxUsagePct: 95}
@@ -189,13 +171,11 @@ func TestAutopilotRespectsQuotaCaps(t *testing.T) {
 	if q := withCaps(lim, eval(quota.Caps{Max7dPct: 70}, u), u, 0, now); q.ok || q.reason != protocol.ReasonQuota || !q.resetsAt.Equal(u.SevenDayResetsAt) {
 		t.Fatalf("q = %+v", q)
 	}
-	// the subscription's spend (not the project's own cost) trips the ai.quota budget
 	over := quota.Spend{At: now.Add(-time.Hour), USD: 12}
 	if q := withCaps(config.AutopilotLimits{MaxUsagePct: 95}, eval(quota.Caps{BudgetUSDPerDay: 10}, nil, over), nil, 0, now); q.ok || q.reason != protocol.ReasonQuota ||
 		!strings.Contains(q.detail, "$10.00") || q.resetsAt.IsZero() {
 		t.Fatalf("q = %+v", q)
 	}
-	// ... and counts as a known quota, but a login reporting % ignores it
 	if q := withCaps(config.AutopilotLimits{MaxUsagePct: 95}, eval(quota.Caps{BudgetUSDPerDay: 10}, nil), nil, 0, now); !q.ok {
 		t.Fatalf("q = %+v", q)
 	}
@@ -203,20 +183,15 @@ func TestAutopilotRespectsQuotaCaps(t *testing.T) {
 	if q := withCaps(lim, eval(quota.Caps{BudgetUSDPerDay: 10}, low, over), low, 0, now); !q.ok {
 		t.Fatalf("budget applied to a login with %%: %+v", q)
 	}
-	// the autopilot's own budget stays on the project's cost
 	lim.BudgetUSDPerDay = 5
 	if q := withCaps(lim, eval(quota.Caps{}, nil), nil, 6, now); q.ok || !strings.Contains(q.detail, "budget $5.00") {
 		t.Fatalf("q = %+v", q)
 	}
-	// unknown quota stays quota_unknown for the autopilot
 	if q := withCaps(config.AutopilotLimits{MaxUsagePct: 95}, eval(quota.Caps{Max5hPct: 50}, nil), nil, 0, now); q.reason != protocol.ReasonQuotaUnknown {
 		t.Fatalf("q = %+v", q)
 	}
 }
 
-// TestSubscriptionUsageMergesMembers: two projects on one subscription
-// each carry a different window; the subscription sees both, so the 7-day
-// cap still holds leases when the newest reading only has the 5h window.
 func TestSubscriptionUsageMergesMembers(t *testing.T) {
 	s, _, w := quotaServer(t, `{subscription: {id: shared}, quota: {max_7d_pct: 70}}`, `{subscription: {id: shared}}`)
 	now := time.Now()
@@ -233,8 +208,6 @@ func TestSubscriptionUsageMergesMembers(t *testing.T) {
 	}
 }
 
-// TestSetUsageMergesWindows: a reading with one window keeps the other
-// from the stored reading while it is valid.
 func TestSetUsageMergesWindows(t *testing.T) {
 	s, _, _ := quotaServer(t, `{}`, `{}`)
 	now := time.Now()

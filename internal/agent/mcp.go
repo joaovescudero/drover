@@ -13,11 +13,8 @@ import (
 	"github.com/joaovescudero/drover/internal/secrets"
 )
 
-// WorkspaceVar names the run's checkout in MCP command/args/url and in the
-// agent's environment.
 const WorkspaceVar = "DROVER_WORKSPACE"
 
-// isRef reports whether v is a whole secret reference.
 func isRef(v string) bool {
 	for _, p := range []string{"secret:", "file:", "osenv:"} {
 		if strings.HasPrefix(v, p) {
@@ -45,7 +42,6 @@ func resolveMap(m map[string]string, sec *secrets.Resolver) (map[string]string, 
 	return out, nil
 }
 
-// resolveMCP resolves the secret refs in env/headers of every server.
 func resolveMCP(servers map[string]config.MCPServer, sec *secrets.Resolver) (map[string]config.MCPServer, error) {
 	if len(servers) == 0 {
 		return nil, nil
@@ -69,10 +65,6 @@ func resolveMCP(servers map[string]config.MCPServer, sec *secrets.Resolver) (map
 	return out, nil
 }
 
-// writeMCPConfig writes servers for one run to <dir>/mcp/<hash>.json (0600)
-// after expanding ${VAR} in command, args and url with lookup (unknown
-// variables are left for Claude Code). Env and header values are not
-// expanded: they hold resolved secrets.
 func writeMCPConfig(servers map[string]config.MCPServer, dir, workspace string, lookup func(string) (string, bool)) (string, error) {
 	if len(servers) == 0 {
 		return "", nil

@@ -35,8 +35,6 @@ type updServer struct {
 	root, binDir  string
 }
 
-// newUpdServer starts a control plane whose worker_binaries_dir holds
-// bins (file name -> content); bins nil = no dir at all.
 func newUpdServer(t *testing.T, workflow string, bins map[string]string) *updServer {
 	t.Helper()
 	root := realTempDir(t)
@@ -138,14 +136,12 @@ func TestHeartbeatOffersUpdate(t *testing.T) {
 	off := &protocol.WorkerConfig{AutoUpdate: false}
 	old := protocol.HeartbeatRequest{OS: "linux", Arch: "amd64", BinarySHA256: shaOf("v1"), Base: on, Config: on}
 
-	// older worker: no hash, no offer, shown as outdated
 	if up := hb(protocol.HeartbeatRequest{Version: "16fccb4"}); up != nil {
 		t.Fatalf("old worker offered %+v", up)
 	}
 	if w := u.get(t, "wk"); w.UpdateState != protocol.WorkerOutdated || w.ServerVersion != "abc1234" {
 		t.Fatalf("old worker: %s %s", w.UpdateState, w.ServerVersion)
 	}
-	// configured worker that never connected: no verdict; "update now" refused
 	if w := u.get(t, "never"); w.UpdateState != "" {
 		t.Fatalf("never: %q", w.UpdateState)
 	}
@@ -163,7 +159,6 @@ func TestHeartbeatOffersUpdate(t *testing.T) {
 	if w := u.get(t, "wk"); w.UpdateState != protocol.WorkerOutdated || w.ServerSHA256 != want || !w.AutoUpdate || w.OS != "linux" {
 		t.Fatalf("outdated worker: %+v", w)
 	}
-	// up to date
 	cur := old
 	cur.BinarySHA256 = want
 	if up := hb(cur); up != nil {
@@ -172,7 +167,6 @@ func TestHeartbeatOffersUpdate(t *testing.T) {
 	if w := u.get(t, "wk"); w.UpdateState != protocol.WorkerUpdated {
 		t.Fatalf("state %s", w.UpdateState)
 	}
-	// no binary for the OS/arch
 	mac := old
 	mac.OS, mac.Arch = "darwin", "arm64"
 	if up := hb(mac); up != nil {
@@ -181,7 +175,6 @@ func TestHeartbeatOffersUpdate(t *testing.T) {
 	if w := u.get(t, "wk"); w.UpdateState != protocol.WorkerNoBinary {
 		t.Fatalf("state %s", w.UpdateState)
 	}
-	// auto_update off in worker.yaml
 	yamlOff := old
 	yamlOff.Base, yamlOff.Config = off, off
 	if up := hb(yamlOff); up != nil {
@@ -190,7 +183,6 @@ func TestHeartbeatOffersUpdate(t *testing.T) {
 	if w := u.get(t, "wk"); w.UpdateState != protocol.WorkerDisabled || w.AutoUpdate {
 		t.Fatalf("state %s auto=%v", w.UpdateState, w.AutoUpdate)
 	}
-	// the server setting wins over worker.yaml (both ways)
 	tr := true
 	if _, err := u.admin.Do(ctx, "PUT", "/api/workers/wk/settings", protocol.WorkerSettings{AutoUpdate: &tr}, nil); err != nil {
 		t.Fatal(err)
@@ -205,7 +197,6 @@ func TestHeartbeatOffersUpdate(t *testing.T) {
 	if up := hb(old); up != nil {
 		t.Fatalf("setting auto_update=false ignored: %+v", up)
 	}
-	// "update now" works with auto_update off, is handed over once...
 	if _, err := u.admin.Do(ctx, "POST", "/api/workers/wk/update", nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +209,6 @@ func TestHeartbeatOffersUpdate(t *testing.T) {
 	if up := hb(old); up != nil {
 		t.Fatalf("force sent twice: %+v", up)
 	}
-	// ...and kept while the worker reports it is installing it
 	inProgress := old
 	inProgress.Update = &protocol.UpdateStatus{State: protocol.UpdateDraining, Target: want, Force: true, Waiting: 2}
 	if up := hb(inProgress); up == nil || !up.Force {
@@ -233,7 +223,6 @@ func TestHeartbeatOffersUpdate(t *testing.T) {
 	if w := u.get(t, "wk"); w.UpdateState != protocol.WorkerFailed || w.UpdateError != "sha256 mismatch" {
 		t.Fatalf("failed: %+v", w)
 	}
-	// an up-to-date worker drops a pending force
 	u.admin.Do(ctx, "POST", "/api/workers/wk/update", nil, nil)
 	hb(cur)
 	if w := u.get(t, "wk"); w.UpdateForce {
@@ -260,8 +249,6 @@ func TestNoWorkerBinariesDir(t *testing.T) {
 	}
 }
 
-// selfUpdateWorker starts a worker whose executable is a temp file ("old")
-// with a fake exec; execs receives each exec call.
 type selfUpdateWorker struct {
 	exe   string
 	execs chan string
@@ -340,8 +327,6 @@ func (u *updServer) run(t *testing.T, id string) protocol.Run {
 	return d.Run
 }
 
-// TestSelfUpdateIdleE2E: an idle worker installs the server's binary and
-// re-execs, with no one touching the host.
 func TestSelfUpdateIdleE2E(t *testing.T) {
 	bin := "drover-" + runtime.GOOS + "-" + runtime.GOARCH
 	u := newUpdServer(t, "steps:\n  - {id: hello, type: log}\n", map[string]string{bin: "new build"})
@@ -354,9 +339,6 @@ func TestSelfUpdateIdleE2E(t *testing.T) {
 	}
 }
 
-// TestSelfUpdateWaitsForStepE2E: a shell step executing holds the update
-// (pending, no new runs leased); it applies once the step ends and the run
-// only waits for approval, which survives the restart.
 func TestSelfUpdateWaitsForStepE2E(t *testing.T) {
 	bin := "drover-" + runtime.GOOS + "-" + runtime.GOARCH
 	release := filepath.Join(t.TempDir(), "release")
@@ -369,7 +351,6 @@ steps:
 	bare := gitInit(t, u.root)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// auto-update held off by the server setting until the step runs
 	off, on := false, true
 	if _, err := u.admin.Do(ctx, "PUT", "/api/workers/wk/settings", protocol.WorkerSettings{AutoUpdate: &off}, nil); err != nil {
 		t.Fatal(err)
@@ -397,9 +378,6 @@ steps:
 	}
 }
 
-// TestSelfUpdateForceE2E: with auto_update off nothing happens until "update
-// now", which interrupts the executing step; the run is not failed or
-// cancelled (it resumes after the restart).
 func TestSelfUpdateForceE2E(t *testing.T) {
 	bin := "drover-" + runtime.GOOS + "-" + runtime.GOARCH
 	u := newUpdServer(t, `
@@ -428,9 +406,6 @@ steps:
 	}
 }
 
-// realTempDir is t.TempDir with symlinks resolved: the worker's updater
-// resolves its executable's path, and on macOS the temp dir (/var/...) is a
-// symlink to /private/var/....
 func realTempDir(t *testing.T) string {
 	t.Helper()
 	d, err := filepath.EvalSymlinks(t.TempDir())

@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// gitFixture is an offline setup: a bare "origin" repo seeded with one commit
-// on main, plus a project env and a helper to make extra clones.
 type gitFixture struct {
 	t      *testing.T
 	ctx    context.Context
@@ -36,7 +34,6 @@ func newGitFixture(t *testing.T) *gitFixture {
 	return f
 }
 
-// testGit wraps *Git with fatal-on-error helpers.
 type testGit struct {
 	*Git
 	f *gitFixture
@@ -62,7 +59,6 @@ func (g testGit) must(args ...string) string {
 	return out
 }
 
-// clone creates (via EnsureClone) a checkout of origin under tmp/<name>/repo.
 func (f *gitFixture) clone(name string) *Git {
 	f.t.Helper()
 	g := f.git(filepath.Join(f.tmp, name, "repo"))
@@ -72,7 +68,6 @@ func (f *gitFixture) clone(name string) *Git {
 	return g.Git
 }
 
-// commit writes a file and commits it in g, returning the new HEAD SHA.
 func (f *gitFixture) commit(g *Git, file, content string) string {
 	f.t.Helper()
 	writeFile(f.t, filepath.Join(g.Dir, file), content)
@@ -98,7 +93,6 @@ func TestEnsureCloneThenFetch(t *testing.T) {
 	}
 	mainSHA := w.must("rev-parse", "origin/main")
 
-	// Push new commits to origin (main and a new branch) from another clone.
 	other := f.clone("other")
 	newMain := f.commit(other, "a.txt", "a\n")
 	f.wrap(other).must("push", "origin", "HEAD:refs/heads/main")
@@ -110,7 +104,6 @@ func TestEnsureCloneThenFetch(t *testing.T) {
 		t.Fatalf("origin/main moved before fetch: %s", got)
 	}
 
-	// Second call on an existing checkout fetches instead of cloning.
 	if err := work.EnsureClone(f.ctx, f.origin); err != nil {
 		t.Fatalf("second EnsureClone: %v", err)
 	}
@@ -240,7 +233,6 @@ func TestUnpushed(t *testing.T) {
 	f.commit(work, "3.txt", "3\n")
 	unpushed(3, "3 local commits, never pushed")
 
-	// Same push form as stepCommitPush.
 	w.must("push", "-u", "origin", "HEAD:refs/heads/"+branch)
 	unpushed(0, "after push")
 
@@ -275,8 +267,6 @@ func TestHasChanges(t *testing.T) {
 	check(true, "untracked file")
 }
 
-// Git runs unlocalized (LC_MESSAGES=C, no LC_ALL/LANGUAGE) so the engine
-// recognises network errors on a pt_BR host; LANG and the charset stay.
 func TestGitEnvUnlocalized(t *testing.T) {
 	t.Setenv("LANG", "pt_BR.UTF-8")
 	t.Setenv("LC_ALL", "pt_BR.UTF-8")
@@ -300,7 +290,6 @@ func TestGitEnvUnlocalized(t *testing.T) {
 	if env.Get("LC_ALL") != "pt_BR.UTF-8" {
 		t.Error("the project env (shell/agent steps) must keep LC_ALL")
 	}
-	// The real message comes out in English.
 	_, err = g.Run(context.Background(), "rev-parse", "HEAD")
 	if err == nil || !strings.Contains(err.Error(), "not a git repository") {
 		t.Errorf("git error not in English: %v", err)

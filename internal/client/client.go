@@ -1,5 +1,3 @@
-// Package client is a small HTTP client for the control plane API, used by
-// workers and the CLI.
 package client
 
 import (
@@ -25,7 +23,6 @@ func New(base, token string) *Client {
 	return &Client{Base: strings.TrimRight(base, "/"), Token: token, HTTP: &http.Client{Timeout: 60 * time.Second}}
 }
 
-// StatusError is returned by Do when the server answers with a status >= 300.
 type StatusError struct {
 	Method, Path string
 	Code         int
@@ -81,7 +78,6 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) (bool
 	return true, nil
 }
 
-// GetRaw fetches a non-JSON resource (up to limit bytes) and its headers.
 func (c *Client) GetRaw(ctx context.Context, path string, limit int64) ([]byte, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
 	if err != nil {
@@ -110,9 +106,6 @@ func (c *Client) GetRaw(ctx context.Context, path string, limit int64) ([]byte, 
 	return data, resp.Header, nil
 }
 
-// Download streams a binary resource into dst and returns its headers. It
-// has no overall timeout of its own (large files on slow links): bound it
-// with ctx.
 func (c *Client) Download(ctx context.Context, path string, dst io.Writer) (http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
 	if err != nil {
@@ -144,18 +137,12 @@ func (c *Client) Download(ctx context.Context, path string, dst io.Writer) (http
 	return resp.Header, nil
 }
 
-// ProjectsSource is GET /api/projects/source: the external source of project
-// configs (Configured=false when server.yaml has none).
 func (c *Client) ProjectsSource(ctx context.Context) (protocol.ProjectsSourceStatus, error) {
 	var st protocol.ProjectsSourceStatus
 	_, err := c.Do(ctx, http.MethodGet, "/api/projects/source", nil, &st)
 	return st, err
 }
 
-// RefreshProjects is POST /api/projects/refresh: the server syncs the source
-// and reloads every project now. A failed sync comes back in LastError (the
-// last good version stays in use). The sync may take the source's timeout, so
-// the client's own timeout is lifted: bound it with ctx.
 func (c *Client) RefreshProjects(ctx context.Context) (protocol.ProjectsSourceStatus, error) {
 	hc := *c.HTTP
 	hc.Timeout = 0

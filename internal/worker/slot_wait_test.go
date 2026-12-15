@@ -13,11 +13,9 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// slotSink records SlotWait calls.
 type slotSink struct {
-	mu    sync.Mutex
-	calls []bool
-	// if set, SlotWait(true) closes entered and hangs until block is closed
+	mu             sync.Mutex
+	calls          []bool
 	entered, block chan struct{}
 }
 
@@ -39,7 +37,6 @@ func (s *slotSink) got() []bool {
 	return append([]bool(nil), s.calls...)
 }
 
-// sinkRunner records the SlotWait calls made before the agent started.
 type sinkRunner struct {
 	sink    *slotSink
 	atStart []bool
@@ -82,7 +79,6 @@ func TestSlotRunnerSlotWait(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		// the wait is cleared before the agent starts, not after it ends
 		if got := inner.atStart; len(got) != 2 || !got[0] || got[1] {
 			t.Fatalf("SlotWait calls when the agent started = %v", got)
 		}
@@ -105,7 +101,6 @@ func TestSlotRunnerSlotWait(t *testing.T) {
 		}()
 		<-sink.entered
 		slots.release()
-		// taken while SlotWait(true) is still in flight
 		waitCond(t, "slot taken", func() bool { return slots.busy() == 1 })
 		close(sink.block)
 		if err := <-done; err != nil {

@@ -21,8 +21,6 @@ import (
 	"github.com/joaovescudero/drover/internal/worker"
 )
 
-// closeEnv: project acme (tracker none) and gh (GitHub Issues tracker), both
-// served by workers w1 and w2.
 type closeEnv struct {
 	t    *testing.T
 	s    *Server
@@ -64,7 +62,6 @@ func (e *closeEnv) do(who, method, path string, body any) (int, string) {
 	return resp.StatusCode, string(out)
 }
 
-// run creates a run of project in the given status (failed runs get a PR when pr is set).
 func (e *closeEnv) run(project, key, status, pr string) string {
 	e.t.Helper()
 	r, err := e.s.store.CreateRun(project, key, "t", "", "app", protocol.StatusQueued, nil)
@@ -103,7 +100,6 @@ func TestCloseEndpoint(t *testing.T) {
 		t.Fatalf("worker token on admin API: %d", code)
 	}
 
-	// no tracker, no body, no PR: closed with nothing external to do
 	id := e.run("acme", "A-1", protocol.StatusFailed, "")
 	if code, body := e.do("admin", "POST", "/api/runs/"+id+"/close", nil); code != 204 {
 		t.Fatalf("close: %d %s", code, body)
@@ -123,7 +119,6 @@ func TestCloseEndpoint(t *testing.T) {
 		t.Fatalf("counts = %v", c)
 	}
 
-	// tracker task + PR: pending, the PR is closed by default
 	id2 := e.run("gh", "#7", protocol.StatusFailed, "https://github.com/o/r/pull/12")
 	if code, body := e.do("admin", "POST", "/api/runs/"+id2+"/close", protocol.CloseRequest{Comment: "  obsolete "}); code != 204 {
 		t.Fatalf("close: %d %s", code, body)
@@ -137,7 +132,6 @@ func TestCloseEndpoint(t *testing.T) {
 		t.Fatalf("event = %q", evs[len(evs)-1].Message)
 	}
 
-	// no tracker + keep the PR: nothing external
 	no := false
 	id3 := e.run("acme", "A-3", protocol.StatusFailed, "https://github.com/o/r/pull/13")
 	if code, _ := e.do("admin", "POST", "/api/runs/"+id3+"/close", protocol.CloseRequest{ClosePR: &no}); code != 204 {
@@ -150,7 +144,6 @@ func TestCloseEndpoint(t *testing.T) {
 		t.Fatalf("bad body: %d", code)
 	}
 
-	// a closed run is retried as a normal run
 	if code, body := e.do("admin", "POST", "/api/runs/"+id3+"/retry", protocol.RetryRequest{}); code != 204 {
 		t.Fatalf("retry: %d %s", code, body)
 	}
@@ -161,7 +154,6 @@ func TestCloseEndpoint(t *testing.T) {
 		t.Fatalf("close after retry: %d %s", code, body)
 	}
 
-	// created last: a queued run would be leased by run() above
 	for _, st := range []string{protocol.StatusPending, protocol.StatusQueued, protocol.StatusRunning, protocol.StatusSucceeded, protocol.StatusCancelled} {
 		id := e.run("gh", "A-"+st, st, "")
 		if code, body := e.do("admin", "POST", "/api/runs/"+id+"/close", nil); code != 409 || !strings.Contains(body, "run not failed") {
@@ -170,8 +162,6 @@ func TestCloseEndpoint(t *testing.T) {
 	}
 }
 
-// TestCloseWorkerFlow: the owner worker hears about the job in the heartbeat,
-// claims it, posts events and the result; a failure is retried by closing again.
 func TestCloseWorkerFlow(t *testing.T) {
 	e := newCloseEnv(t)
 	for _, w := range []string{"w1", "w2"} {
@@ -208,7 +198,6 @@ func TestCloseWorkerFlow(t *testing.T) {
 	if r := e.get(id); r.CloseStatus != protocol.CloseProcessing {
 		t.Fatalf("claimed = %+v", r)
 	}
-	// events: the closer may post them even though another worker ran the run
 	if r := e.get(id); r.Repo != "app" {
 		t.Fatalf("run repo = %q", r.Repo)
 	}
@@ -227,7 +216,6 @@ func TestCloseWorkerFlow(t *testing.T) {
 	if r := e.get(id); r.CloseStatus != protocol.CloseFailed || r.CloseError != "github: 500" || r.ClosedAt == nil {
 		t.Fatalf("failed close = %+v", r)
 	}
-	// closing again retries the external part only
 	if code, _ := e.do("admin", "POST", "/api/runs/"+id+"/close", nil); code != 204 {
 		t.Fatalf("retry close: %d", code)
 	}
@@ -253,8 +241,6 @@ func TestCloseWorkerFlow(t *testing.T) {
 	}
 }
 
-// TestRetryWhileClosing: a run whose close job a worker holds cannot be
-// retried until the worker reports the result.
 func TestRetryWhileClosing(t *testing.T) {
 	for _, res := range []protocol.CloseResult{{OK: true}, {Error: "github: 500"}} {
 		e := newCloseEnv(t)
@@ -287,7 +273,6 @@ func TestRetryWhileClosing(t *testing.T) {
 	}
 }
 
-// closePRVCS records the PR writes of a close job.
 type closePRVCS struct {
 	vcs.Provider
 	mu       sync.Mutex
@@ -311,8 +296,6 @@ func (f *closePRVCS) ClosePR(context.Context, *model.PullRequest) error {
 	return nil
 }
 
-// TestCloseE2E: a real worker picks the close job from its heartbeat,
-// comments on and closes the PR, and reports done with its events.
 func TestCloseE2E(t *testing.T) {
 	e := newCloseEnv(t)
 	id := e.run("acme", "A-1", protocol.StatusFailed, "https://github.com/o/r/pull/12")

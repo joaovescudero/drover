@@ -26,7 +26,6 @@ func TestInstallSkills(t *testing.T) {
 	if b, _ := os.ReadFile(mine); string(b) != "user skill" {
 		t.Fatalf("user's own skill overwritten: %q", b)
 	}
-	// Dropping a managed skill removes it; the user's stays.
 	if err := installSkills(dir, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +35,6 @@ func TestInstallSkills(t *testing.T) {
 	if _, err := os.Stat(mine); err != nil {
 		t.Fatalf("user skill removed: %v", err)
 	}
-	// Nothing to do: no dirs created.
 	empty := t.TempDir()
 	if err := installSkills(empty, nil); err != nil {
 		t.Fatal(err)
@@ -46,9 +44,6 @@ func TestInstallSkills(t *testing.T) {
 	}
 }
 
-// External skills (Dir) are copied as whole trees, replaced when their
-// source changes, and removed when they leave the list; a user's skill of
-// the same name is never touched.
 func TestInstallSkillTrees(t *testing.T) {
 	dir := t.TempDir()
 	src := t.TempDir()
@@ -81,13 +76,11 @@ func TestInstallSkillTrees(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "skills", "bad.name")); !os.IsNotExist(err) {
 		t.Fatal("invalid name installed")
 	}
-	// Same source: not copied again (a marker file left there survives).
 	os.WriteFile(filepath.Join(ext, "touched"), nil, 0o600)
 	installSkills(dir, []Skill{{Name: "ext", Dir: v1}})
 	if _, err := os.Stat(filepath.Join(ext, "touched")); err != nil {
 		t.Fatal("unchanged skill copied again")
 	}
-	// New source: replaced as a whole.
 	installSkills(dir, []Skill{{Name: "ext", Dir: tree("ext", "v2")}})
 	if b, _ := os.ReadFile(filepath.Join(ext, "SKILL.md")); !strings.HasSuffix(string(b), "v2") {
 		t.Fatalf("SKILL.md = %q", b)

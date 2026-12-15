@@ -19,15 +19,10 @@ import (
 // arrive about every 15s (the worker's sampler period), so 90 is ~22 min.
 const historyLen = 90
 
-// workerHistory keeps recent CPU/RAM samples per worker, in memory only: a
-// server restart starts the charts over. Samples are stamped with the
-// server's receive time so a worker with a skewed or jumping clock still
-// charts; the worker's own timestamp is kept only to drop the same sample
-// sent again by a later heartbeat.
 type workerHistory struct {
 	mu  sync.Mutex
 	m   map[string][]protocol.StatSample
-	src map[string]time.Time // last HostStats.At seen per worker
+	src map[string]time.Time
 }
 
 func (h *workerHistory) add(id string, st *protocol.HostStats) {
@@ -46,7 +41,7 @@ func (h *workerHistory) add(id string, st *protocol.HostStats) {
 	}
 	if !st.At.IsZero() {
 		if st.At.Equal(h.src[id]) {
-			return // same sample sent by two heartbeats
+			return
 		}
 		h.src[id] = st.At
 	}
@@ -66,7 +61,6 @@ func (h *workerHistory) get(id string) []protocol.StatSample {
 
 var skillNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
-// validateWorkerSettings checks dashboard/CLI input; projects must exist.
 func (s *Server) validateWorkerSettings(ws *protocol.WorkerSettings) error {
 	if ws.Capacity != nil && (*ws.Capacity < 1 || *ws.Capacity > 200) {
 		return fmt.Errorf("capacity must be between 1 and 200")
@@ -89,8 +83,6 @@ func (s *Server) validateWorkerSettings(ws *protocol.WorkerSettings) error {
 	return validateExtras(ws.Skills, ws.MCPServers, "mcp_servers")
 }
 
-// validateExtras checks skills and MCP servers (worker and project settings),
-// trimming skill names and descriptions in place.
 func validateExtras(skills []protocol.Skill, mcp map[string]config.MCPServer, mcpField string) error {
 	seen := map[string]bool{}
 	for i := range skills {
@@ -129,8 +121,6 @@ func validateExtras(skills []protocol.Skill, mcp map[string]config.MCPServer, mc
 	return config.ValidateMCPServers(mcpField, mcp)
 }
 
-// validateSkillSource checks an external skill entry, trimming it and
-// filling its defaults in place.
 func validateSkillSource(src *config.SkillSource) error {
 	src.Type = strings.TrimSpace(src.Type)
 	src.Run = strings.TrimSpace(src.Run)
@@ -178,8 +168,6 @@ func validateSkillSource(src *config.SkillSource) error {
 	}
 	return nil
 }
-
-// hWorkerSettings replaces (PUT) or clears (DELETE) a worker's overrides.
 func (s *Server) hWorkerSettings(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := s.cfg.Workers[id]; !ok {

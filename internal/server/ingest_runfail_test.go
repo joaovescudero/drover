@@ -12,7 +12,6 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
-// failRuns makes every run insert fail with a non-UNIQUE error.
 func (e *ingestAuthEnv) failRuns(on bool) {
 	e.t.Helper()
 	q := `DROP TRIGGER fail_runs`
@@ -24,7 +23,6 @@ func (e *ingestAuthEnv) failRuns(on bool) {
 	}
 }
 
-// enableReports sends error reports (synchronously) to acme's inbox.
 func (e *ingestAuthEnv) enableReports() {
 	e.t.Helper()
 	b, ok := e.s.bundle("acme")
@@ -36,7 +34,6 @@ func (e *ingestAuthEnv) enableReports() {
 	e.s.syncReports = true
 }
 
-// retry POSTs /api/ingest/{id}/retry as admin.
 func (e *ingestAuthEnv) retry(id string) (int, string) {
 	e.t.Helper()
 	req, _ := http.NewRequest("POST", e.ts.URL+"/api/ingest/"+id+"/retry", nil)
@@ -50,7 +47,6 @@ func (e *ingestAuthEnv) retry(id string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
-// listed returns the ingest as GET /api/ingest shows it.
 func (e *ingestAuthEnv) listed(project, id string) map[string]any {
 	e.t.Helper()
 	req, _ := http.NewRequest("GET", e.ts.URL+"/api/ingest?project="+project, nil)
@@ -86,7 +82,6 @@ func (e *ingestAuthEnv) reportIngests() int {
 	return e.count(`SELECT COUNT(*) FROM ingests WHERE source='error_report'`)
 }
 
-// expectRunFailed checks the API view of a run_failed ingest.
 func (e *ingestAuthEnv) expectRunFailed(id, key string) {
 	e.t.Helper()
 	in := e.listed("acme", id)
@@ -99,8 +94,6 @@ func (e *ingestAuthEnv) expectRunFailed(id, key string) {
 	}
 }
 
-// runFailed creates an ingest of the given source, has w1 finish it while
-// run creation fails and returns its id.
 func runFailed(t *testing.T, e *ingestAuthEnv, source, key string) string {
 	t.Helper()
 	e.enableReports()
@@ -132,7 +125,6 @@ func TestIngestRunFailedVisibleAndRetryable(t *testing.T) {
 		t.Fatalf("error report ingests = %d, want 1", n)
 	}
 
-	// Retry while CreateRun still fails: non-2xx, still run_failed.
 	if code, body := e.retry(id); code < 300 {
 		t.Fatalf("retry with failing runs: %d %s", code, body)
 	}
@@ -162,7 +154,6 @@ func TestIngestRunFailedVisibleAndRetryable(t *testing.T) {
 	if n := e.count(`SELECT COUNT(*) FROM ingests WHERE status IN ('pending','processing')`); n != pending {
 		t.Fatalf("ingests requeued: %d, before %d", n, pending)
 	}
-	// Done now: not retryable.
 	if code, body := e.retry(id); code != 409 {
 		t.Fatalf("retry done: %d %s", code, body)
 	}
@@ -199,8 +190,6 @@ func TestIngestRunFailedAutopilot(t *testing.T) {
 	}
 }
 
-// An error report whose run fails is not reported again (anti-loop), but is
-// still run_failed and retryable.
 func TestIngestRunFailedErrorReport(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	_, rep, err := e.s.store.RecordError(store.ErrorOccurrence{Fingerprint: "fprf", Kind: "run", Project: "acme",
@@ -254,7 +243,6 @@ func TestIngestRunFailedConcurrentRetry(t *testing.T) {
 	}
 }
 
-// An active run for the task already exists: the retry links it.
 func TestIngestRunFailedRetryLinksActiveRun(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	id := runFailed(t, e, protocol.SourceAutopilot, "ACT-1")

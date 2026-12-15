@@ -11,8 +11,6 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-// queuedAgent waits `queue` (like the worker waiting for a free agent slot)
-// before running, honouring ctx like slotSem.acquire does.
 type queuedAgent struct {
 	fakeAgent
 	queue time.Duration
@@ -33,9 +31,6 @@ steps:
   - {id: refine, type: agent, timeout: 50ms, with: {prompt: "refine {{.Task.Key}}"}}
 `
 
-// Regression test: the agent slot was busy longer than the refine timeout and
-// the step failed with a raw "context deadline exceeded", reported as an
-// internal error. The wait for a slot must not consume the step timeout.
 func TestAgentStepSlotWaitDoesNotConsumeTimeout(t *testing.T) {
 	ag := &queuedAgent{fakeAgent: fakeAgent{act: func(dir, p string) string { return "ok" }}, queue: 200 * time.Millisecond}
 	e, rep, _ := setup(t, agentTimeoutFlow, nil, &fakeVCS{origin: newOrigin(t)}, &ag.fakeAgent)
@@ -49,7 +44,6 @@ func TestAgentStepSlotWaitDoesNotConsumeTimeout(t *testing.T) {
 	}
 }
 
-// Cancelling the run while the step waits for a slot is still a cancellation.
 func TestAgentStepSlotWaitCancelled(t *testing.T) {
 	ag := &queuedAgent{fakeAgent: fakeAgent{act: func(dir, p string) string { return "ok" }}, queue: time.Hour}
 	e, rep, _ := setup(t, agentTimeoutFlow, nil, &fakeVCS{origin: newOrigin(t)}, &ag.fakeAgent)
@@ -68,8 +62,6 @@ func TestAgentStepSlotWaitCancelled(t *testing.T) {
 	}
 }
 
-// slowTracker blocks Transition until ctx is done and returns the raw ctx
-// error, like any step code that does not wrap it.
 type slowTracker struct{ fakeTracker }
 
 func (t *slowTracker) Transition(ctx context.Context, k, to string) error {
@@ -77,8 +69,6 @@ func (t *slowTracker) Transition(ctx context.Context, k, to string) error {
 	return ctx.Err()
 }
 
-// Any step whose timeout expires with an untyped error ends as a step
-// failure with a clear message, never a raw "context deadline exceeded".
 func TestStepTimeoutBecomesStepFailure(t *testing.T) {
 	const flow = `
 steps:
