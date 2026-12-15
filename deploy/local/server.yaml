@@ -1,0 +1,24 @@
+# Local control plane (this machine). Project configs come from the
+# drover-configs repo (projects_source); ../../projects is optional and
+# a project dir there overrides the one from the repo.
+listen: 127.0.0.1:7420
+data_dir: ~/.drover/server
+projects_dir: ../../projects
+# web_dir: ../../../drover-ui/web  # web dashboard from a drover-ui checkout next to this one; absent = API only
+projects_source:
+  type: git
+  url: https://github.com/your-org/drover-configs.git
+  ref: main
+  path: projects
+  auth:
+    token: file:~/.drover/projects.token   # scripts/local.sh writes it from `gh auth token`
+admin_token: file:~/.drover/admin.token
+workers:
+  mac: file:~/.drover/worker.token
+error_reports:
+  enabled: true
+  project: drover
+  labels: [bug]
+  max_per_day: 5
+  dedup_window: 168h
+  config_grace: 10m          # invalid project config reported only if it persists

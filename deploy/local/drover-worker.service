@@ -1,0 +1,31 @@
+# systemd user unit for a Linux worker host (e.g. ai-machine).
+#
+#   mkdir -p ~/bin ~/.config/systemd/user
+#   cp bin/drover-linux-amd64 ~/bin/drover        # or make build
+#   cp deploy/local/drover-worker.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now drover-worker
+#   loginctl enable-linger "$USER"        # keep it running without a login session
+#   journalctl --user -u drover-worker -f
+#
+# Updates: with auto_update on (default) the worker replaces ~/bin/drover
+# with the control plane's build and re-execs itself (same PID), so systemd
+# keeps supervising it. ~/bin must be writable by this user. If the exec
+# fails it exits 75 and Restart=always starts the new binary.
+[Unit]
+Description=drover worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/bin/drover worker -c %h/.drover/worker.yaml
+Restart=always
+RestartSec=5
+# The worker finds git, gh, claude, mise... through PATH.
+Environment=PATH=%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin:/bin
+# Runs stop with the worker and resume from their last step when it is back.
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

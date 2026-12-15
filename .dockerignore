@@ -1,0 +1,12 @@
+# Keep secrets, state and VCS metadata out of the build context (and image).
+.git
+.github
+bin/
+data/
+deploy/
+projects/
+**/*.env
+**/*.token
+**/*.db
+**/*.db-*
+**/.DS_Store

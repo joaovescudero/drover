@@ -1,0 +1,70 @@
+# Globex — Jira + Bitbucket monorepo, no CI gate, manual review by the team.
+# Local test suite is the only safety net, so it is mandatory before pushing.
+id: globex
+name: Globex
+
+hosts: [globex-host]
+
+tracker:
+  type: jira
+  base_url: https://YOUR-SITE.atlassian.net
+  email: secret:JIRA_EMAIL
+  token: secret:JIRA_TOKEN
+  query: >-
+    project = GLX AND assignee = currentUser() AND statusCategory = "To Do"
+    ORDER BY priority DESC, created ASC
+  transitions:
+    in_progress: In Progress
+    in_review: In Review
+    done: Done
+    # closed: "Won't Do"   # optional: applied when the operator closes a failed run
+
+# What may be written to Jira/Bitbucket. The PR itself is always opened (and merged
+# when the workflow says so); everything else blocked here stays internal
+# only — visible in the dashboard ("🔒 Mantido interno") and in the run state.
+external_writes:
+  mode: internal        # start with everything internal
+  task_status: true     # ...but move the task status in Jira
+  # task_create: false  # inbox briefings become internal tasks (IN-xxxx)
+  # task_comments: false  task_fields: false  task_labels: false  pr_comments: false
+
+repos:
+  - name: globex-app
+    type: bitbucket
+    owner: globex            # Bitbucket workspace
+    repo: globex-app
+    base_branch: main
+    username: secret:BITBUCKET_EMAIL   # Atlassian account email (API auth)
+    token: secret:BITBUCKET_TOKEN      # Atlassian API token with repo read/write + PR scopes
+    # git_user: your-bitbucket-username  # if HTTPS git rejects the default x-bitbucket-api-token-auth
+    setup: ["npm ci"]
+    commands:
+      test: "npm test"
+      lint: "npm run lint"
+
+ai:
+  provider: claude-code
+  model: opus
+  # Separate Globex subscription: `drover login globex` on the worker.
+  permission_mode: bypassPermissions
+  disallowed_tools: ["Bash(git push:*)"]
+  system_prompt: prompts/system.md
+  subscription: { monthly_usd: 100 }
+  # Usage caps of this subscription/login (shared with projects on the same
+  # subscription id: the smallest cap wins). Reaching one holds new runs and
+  # the next agent step of running ones until the window resets.
+  # quota:
+  #   max_5h_pct: 90          # 5-hour window; 0/absent = no cap
+  #   max_7d_pct: 70          # 7-day window
+  #   budget_usd_per_day: 0   # fallback for logins without % (api_key, command)
+  timeout: 90m
+
+intake:
+  enabled: true
+  interval: 10m
+  max_concurrent: 1
+  auto_start: false
+
+git:
+  author_name: Your Name
+  author_email: you@globex.example

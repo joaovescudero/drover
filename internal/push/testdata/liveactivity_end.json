@@ -1,0 +1,14 @@
+{
+  "aps": {
+    "timestamp": 1700003600,
+    "event": "end",
+    "content-state": {
+      "step": "pr",
+      "status": "succeeded",
+      "waiting_for": "",
+      "started_at": 1700000000,
+      "message": "PR aberto: ação concluída"
+    },
+    "dismissal-date": 1700005400
+  }
+}

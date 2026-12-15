@@ -1,0 +1,156 @@
+# Globex: no CI and human reviewers -> strict local verification,
+# a self-review pass before opening the PR, then address human feedback
+# until approved. Merge stays with the team (no auto-merge without CI).
+name: globex-default
+steps:
+
+  - id: prepare
+    type: workspace.prepare
+    with:
+      branch: "{{.Task.Key}}-{{slug .Task.Title}}"
+
+  # Refinement: review the task, research repo/web, ask the user
+  # what is missing, loop until it is well specified.
+  - id: refine
+    type: agent
+    with:
+      prompt_file: prompts/refine.md
+      session: '{{if .Steps.ask}}continue{{else}}new{{end}}'
+      session_key: refine
+      output: json
+    timeout: 30m
+    max_visits: 4
+
+  - id: ask
+    type: ask
+    when: "{{and (not .Steps.refine.ready) (gt (len0 .Steps.refine.questions) 0)}}"
+    with:
+      questions_from: refine
+      message: "Task needs clarification before implementation"
+      post_to_tracker: true
+    next: refine
+
+  - id: spec
+    type: task.update
+    with:
+      description: "{{.Steps.refine.spec}}"
+      sync: comment
+
+  - id: start
+    type: tracker.transition
+    with: { to: in_progress }
+    continue_on_error: true
+
+  - id: implement
+    type: agent
+    with: { prompt_file: prompts/implement.md, output: json }
+    timeout: 90m
+    on_no_code: no_code
+
+  - id: test
+    type: shell
+    with: { run: "{{.Repo.Commands.test}}" }
+    on_failure: fix_tests
+    timeout: 30m
+    max_visits: 4
+
+  - id: lint
+    type: shell
+    with: { run: "{{.Repo.Commands.lint}}" }
+    on_failure: fix_tests
+    next: self_review
+    max_visits: 4
+
+  - id: fix_tests
+    type: agent
+    with: { prompt_file: prompts/fix-tests.md, session: continue, output: json }
+    next: test
+    max_visits: 3
+
+  # No bot and no CI: a fresh-context AI review catches issues before humans see it.
+  - id: self_review
+    type: agent
+    with:
+      prompt_file: prompts/self-review.md
+      session: new
+      session_key: review   # don't replace the implementation session
+      output: json
+
+  - id: apply_self_review
+    type: agent
+    when: "{{gt (len0 .Steps.self_review.issues) 0}}"
+    with:
+      session: continue
+      output: json
+      prompt: |
+        A reviewer found these issues in your change. Fix the valid ones, then re-run the tests.
+        {{json .Steps.self_review.issues}}
+        End with: ```json
+        {"summary": "...", "blocked": false}
+        ```
+
+  - id: verify
+    type: shell
+    when: "{{gt (len0 .Steps.self_review.issues) 0}}"
+    with: { run: "{{.Repo.Commands.test}} && {{.Repo.Commands.lint}}" }
+    on_failure: fix_tests
+
+  - id: push
+    type: git.commit_push
+    with: { message: "{{.Task.Key}}: {{.Task.Title}}", require_changes: true }
+
+  - id: pr
+    type: vcs.open_pr
+    with: { body_file: prompts/pr-body.md }
+
+  - id: in_review
+    type: tracker.transition
+    with: { to: in_review }
+    continue_on_error: true
+
+  # Human review can take days; the run just waits (survives worker restarts).
+  - id: review
+    type: vcs.wait_review
+    with:
+      require: approval
+      timeout: 120h
+      interval: 2m
+      settle: 10m
+      on_timeout: fail
+    max_visits: 10
+
+  - id: approved
+    type: log
+    when: "{{and .Steps.review.approved (eq .Steps.review.count 0)}}"
+    with: { message: "PR approved — merge is left to the team." }
+    next: end
+
+  - id: fix_review
+    type: agent
+    with: { prompt_file: prompts/fix-review.md, session: continue, output: json }
+    max_visits: 8
+
+  - id: retest
+    type: shell
+    with: { run: "{{.Repo.Commands.test}}" }
+    on_failure: fix_review
+
+  - id: push_review_fix
+    type: git.commit_push
+    with: { message: "{{.Task.Key}}: address review feedback" }
+
+  - id: reply_review
+    type: vcs.reply_comments
+    with: { from: review, replies_from: fix_review, resolve: false }  # reviewers resolve their own threads
+    next: review
+
+  # The implementation agent answered no_code (tracker-only work, or already
+  # done on the base) and the engine confirmed the branch matches the base:
+  # explain on the task and finish without a PR. The task is left open.
+  - id: no_code
+    name: "Concluída sem mudança de código"
+    type: tracker.comment
+    with:
+      body: "🤖 Concluída sem mudança de código (sem PR): {{.Steps.implement.reason}}\n\n{{.Steps.implement.summary}}"
+    continue_on_error: true
+    next: end

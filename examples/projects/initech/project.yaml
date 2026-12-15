@@ -1,0 +1,84 @@
+# Initech — GitHub Issues + GitHub monorepo, CI required, review done by AI.
+id: initech
+name: Initech
+
+hosts: [initech-host]
+
+tracker:
+  type: github_issues
+  owner: initech-web
+  repo: monorepo
+  token: secret:GITHUB_TOKEN
+  # appended to "repo:initech-web/monorepo is:issue is:open"
+  query: "assignee:@me label:ai-agent -label:in-progress"
+  transitions:
+    in_progress: "label:in-progress,-label:ai-agent"
+    in_review: "label:in-review,-label:in-progress"
+    done: "-label:in-review"   # the merged PR closes the issue via "Closes #N"
+    # closed: "close,-label:in-progress"   # optional: applied when the operator closes a failed run
+  create:                      # issues created from the inbox (ingest)
+    labels: [ai-agent]
+    assignee: "@me"
+
+# Inbox: briefings dropped in the dashboard / `drover ingest initech`
+# become issues and start a run right away (refinement first).
+ingest:
+  enabled: true
+  start_run: true
+  # Inbox runs stop after the refined spec for review (approve / request
+  # changes / reject). review_spec: false skips it; refine_step receives
+  # the "request changes" feedback.
+  review_spec: true
+  refine_step: refine
+
+
+# Queues: a sub-issue of a queue labeled `needs-info` (docs/agents/triage-labels.md)
+# is held: it does not start, and its dependents wait, until the label goes.
+queues:
+  hold_labels: [needs-info]
+
+# What may be written to GitHub. Everything is allowed for this project.
+# Use `mode: internal` + per-kind overrides to keep things internal.
+external_writes:
+  mode: all
+
+repos:
+  - name: monorepo
+    type: github
+    owner: initech-web
+    repo: monorepo
+    base_branch: main
+    # A change with a new native dependency goes to the next release branch
+    # (ADR-0031): refine/fix_review name it in base_branch, or retarget the PR.
+    base_branches: ["release/*"]
+    token: secret:GITHUB_TOKEN   # initech-web allows GitHub Apps, but a PAT keeps all projects uniform
+    setup: ["pnpm install --frozen-lockfile"]
+    commands:
+      test: "pnpm -r test"
+      lint: "pnpm -r lint"
+
+ai:
+  provider: claude-code
+  model: opus
+  # Separate Initech subscription: `drover login initech` on the worker.
+  permission_mode: bypassPermissions
+  disallowed_tools: ["Bash(git push:*)", "Bash(gh pr:*)"]
+  system_prompt: prompts/system.md
+  # Usage caps of this subscription/login (shared with projects on the same
+  # subscription id: the smallest cap wins). Reaching one holds new runs and
+  # the next agent step of running ones until the window resets.
+  # quota:
+  #   max_5h_pct: 90          # 5-hour window; 0/absent = no cap
+  #   max_7d_pct: 70          # 7-day window
+  #   budget_usd_per_day: 0   # fallback for logins without % (api_key, command)
+  timeout: 90m
+
+intake:
+  enabled: true
+  interval: 3m
+  max_concurrent: 3
+  auto_start: true
+
+git:
+  author_name: Your Name
+  author_email: you@initech.example

@@ -1,0 +1,190 @@
+# Acme: implement -> local tests -> PR -> fix review bot -> CI green -> merge.
+name: acme-default
+vars:
+  # Logins of the review bot(s) installed on the org (substring match).
+  review_bots: [coderabbitai, copilot]
+
+steps:
+
+  - id: prepare
+    type: workspace.prepare
+    with:
+      branch: "feat/{{.Task.Key | lower}}-{{slug .Task.Title}}"
+
+  # Internal docs related to the task (fed into the refinement prompt).
+  - id: confluence
+    type: confluence.search
+    with: { query: "{{.Task.Title}}", limit: 5 }
+    continue_on_error: true
+
+  # Refinement: review the task, research repo/web/Confluence, ask the user
+  # what is missing, loop until it is well specified.
+  - id: refine
+    type: agent
+    with:
+      prompt_file: prompts/refine.md
+      session: '{{if .Steps.ask}}continue{{else}}new{{end}}'
+      session_key: refine
+      output: json
+    timeout: 30m
+    max_visits: 4
+
+  - id: ask
+    type: ask
+    when: "{{and (not .Steps.refine.ready) (gt (len0 .Steps.refine.questions) 0)}}"
+    with:
+      questions_from: refine
+      message: "Task needs clarification before implementation"
+      post_to_tracker: true
+    next: refine
+
+  - id: spec
+    type: task.update
+    with:
+      description: "{{.Steps.refine.spec}}"
+      sync: comment
+
+  - id: start
+    type: tracker.transition
+    with: { to: in_progress }
+    continue_on_error: true
+
+  - id: implement
+    type: agent
+    with: { prompt_file: prompts/implement.md, output: json }
+    timeout: 90m
+    on_no_code: no_code
+
+  - id: test
+    type: shell
+    when: '{{if .Repo.Commands.test}}true{{end}}'
+    with: { run: "{{.Repo.Commands.test}}" }
+    on_failure: fix_tests
+    max_visits: 4
+
+  - id: lint
+    type: shell
+    when: '{{if .Repo.Commands.lint}}true{{end}}'
+    with: { run: "{{.Repo.Commands.lint}}" }
+    on_failure: fix_tests
+    next: push
+    max_visits: 4
+
+  - id: fix_tests
+    type: agent
+    with: { prompt_file: prompts/fix-tests.md, session: continue, output: json }
+    next: test
+    max_visits: 3
+
+  - id: push
+    type: git.commit_push
+    with: { message: "{{.Task.Key}}: {{.Task.Title}}", require_changes: true }
+
+  - id: pr
+    type: vcs.open_pr
+    with: { body_file: prompts/pr-body.md }
+
+  - id: in_review
+    type: tracker.transition
+    with: { to: in_review }
+    continue_on_error: true
+
+  # The review bot comments on every push; wait for it and fix what it finds.
+  - id: review
+    type: vcs.wait_review
+    with:
+      authors: "{{join \",\" .Vars.review_bots}}"
+      timeout: 20m
+      settle: 2m
+      on_timeout: continue
+    max_visits: 6
+
+  - id: fix_review
+    type: agent
+    when: "{{gt .Steps.review.count 0}}"
+    with: { prompt_file: prompts/fix-review.md, session: continue, output: json }
+    max_visits: 5
+
+  - id: push_review_fix
+    type: git.commit_push
+    when: "{{gt .Steps.review.count 0}}"
+    with: { message: "{{.Task.Key}}: address review feedback" }
+
+  - id: reply_review
+    type: vcs.reply_comments
+    when: "{{gt .Steps.review.count 0}}"
+    with: { from: review, replies_from: fix_review, resolve: true }
+    next: review
+
+  - id: checks
+    type: vcs.wait_checks
+    with: { timeout: 60m, interval: 30s }
+    on_failure: fix_ci
+    max_visits: 5
+
+  # Base moved while the PR was open: merge it in, let the agent resolve
+  # conflicts, re-test, push and wait for CI again before merging.
+  - id: sync
+    name: "Atualizar com a base"
+    type: git.sync_base
+    max_visits: 5
+
+  - id: resolve_conflicts
+    name: "Resolver conflitos"
+    type: agent
+    when: "{{.Steps.sync.conflicts}}"
+    with: { prompt_file: prompts/resolve-conflicts.md, session: continue, output: json }
+    max_visits: 5
+
+  - id: test_sync
+    type: shell
+    when: "{{.Steps.sync.updated}}"
+    with: { run: "{{.Repo.Commands.test}}" }
+    on_failure: fix_sync
+    max_visits: 8
+
+  - id: push_sync
+    type: git.commit_push
+    when: "{{.Steps.sync.updated}}"
+    with: { message: "Merge {{.Repo.BaseBranch}} into {{.Branch}}" }
+    on_failure: resolve_conflicts
+    next: checks
+
+  - id: merge
+    type: vcs.merge
+    with: { method: squash, require_checks: true, on_checks: checks }
+    on_failure: sync
+    next: done
+
+  - id: fix_sync
+    type: agent
+    with: { prompt_file: prompts/fix-tests.md, session: continue, output: json }
+    next: test_sync
+    max_visits: 3
+
+  - id: fix_ci
+    type: agent
+    with: { prompt_file: prompts/fix-ci.md, session: continue, output: json }
+    max_visits: 4
+
+  - id: push_ci_fix
+    type: git.commit_push
+    with: { message: "{{.Task.Key}}: fix CI", require_changes: true }
+    next: review   # new push -> bot reviews again -> checks again
+
+  - id: done
+    type: tracker.transition
+    with: { to: done }
+    continue_on_error: true
+    next: end
+
+  # The implementation agent answered no_code (tracker-only work, or already
+  # done on the base) and the engine confirmed the branch matches the base:
+  # explain on the task and finish without a PR. The task is left open.
+  - id: no_code
+    name: "Concluída sem mudança de código"
+    type: tracker.comment
+    with:
+      body: "🤖 Concluída sem mudança de código (sem PR): {{.Steps.implement.reason}}\n\n{{.Steps.implement.summary}}"
+    continue_on_error: true
+    next: end

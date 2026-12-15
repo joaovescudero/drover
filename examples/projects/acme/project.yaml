@@ -1,0 +1,106 @@
+# Acme — Jira (single board, many repos) + GitHub (no GitHub App allowed)
+# + review bot on PRs + required CI checks.
+id: acme
+name: Acme
+
+# Only these workers may run Acme (worker id = key in server.yaml workers).
+hosts: [acme-mac]
+
+tracker:
+  type: jira
+  base_url: https://YOUR-SITE.atlassian.net
+  email: secret:JIRA_EMAIL
+  token: secret:JIRA_TOKEN
+  # Every repo lives on the same board; pick tasks assigned to you and tagged for the agent.
+  query: >-
+    project = ACME AND assignee = currentUser() AND statusCategory = "To Do"
+    AND labels = ai-agent ORDER BY priority DESC, created ASC
+  transitions:
+    in_progress: In Progress
+    in_review: Code Review
+    done: Done
+    # closed: "Won't Do"   # optional: applied when the operator closes a failed run
+  create:                       # used only if external_writes.task_create is allowed
+    project_key: ACME
+    issue_type: Task
+    labels: [ai-agent]
+    assignee: "@me"
+
+# Confluence is searched during refinement (same Atlassian account as Jira).
+knowledge:
+  confluence:
+    base_url: https://YOUR-SITE.atlassian.net
+    email: secret:JIRA_EMAIL
+    token: secret:JIRA_TOKEN
+    spaces: [ENG]               # restrict to relevant spaces (or remove for all)
+
+ingest:
+  enabled: true
+  start_run: true
+
+# Many repositories: tasks are routed by Jira component / label / title.
+# Runs that match nothing wait for you to pick the repo in the dashboard.
+# What may be written to Jira/GitHub. The PR itself is always opened (and merged
+# when the workflow says so); everything else blocked here stays internal
+# only — visible in the dashboard ("🔒 Mantido interno") and in the run state.
+external_writes:
+  mode: internal        # start with everything internal
+  task_status: true     # ...but move the task status in Jira
+  # task_create: false  # inbox briefings become internal tasks (IN-xxxx)
+  # task_comments: false  task_fields: false  task_labels: false  pr_comments: false
+
+repos:
+  - name: api
+    type: github
+    owner: acme-corp
+    repo: api                     # adjust to real repo names
+    base_branch: main
+    token: secret:GITHUB_TOKEN    # PAT (fine-grained if the org allows, else classic `repo`)
+    match: { components: [api, backend], labels: [api] }
+    setup: ["npm ci"]
+    commands: { test: "npm test", lint: "npm run lint" }
+  - name: web
+    type: github
+    owner: acme-corp
+    repo: web
+    base_branch: main
+    token: secret:GITHUB_TOKEN
+    match: { components: [web, frontend], labels: [web] }
+    setup: ["npm ci"]
+    commands: { test: "npm test", lint: "npm run lint" }
+
+ai:
+  provider: claude-code
+  model: opus
+  # Acme's own Claude subscription: run `drover login acme` on the
+  # worker host (stored in <data>/projects/acme/claude), or use
+  # `drover login acme --setup-token` and uncomment:
+  # oauth_token: secret:CLAUDE_OAUTH_TOKEN
+  permission_mode: bypassPermissions
+  disallowed_tools: ["Bash(git push:*)", "Bash(gh pr:*)"]
+  system_prompt: prompts/system.md
+  # The plan this login is on. The dashboard's "Uso e custos" page sets the
+  # API-price estimate of every call against this fee, prorated to the range.
+  # Projects logged in to the same account share an id (default: project id).
+  subscription: { id: acme-max, monthly_usd: 200 }
+  # Usage caps of this subscription/login (shared with projects on the same
+  # subscription id: the smallest cap wins). Reaching one holds new runs and
+  # the next agent step of running ones until the window resets.
+  # quota:
+  #   max_5h_pct: 90          # 5-hour window; 0/absent = no cap
+  #   max_7d_pct: 70          # 7-day window
+  #   budget_usd_per_day: 0   # fallback for logins without % (api_key, command)
+  timeout: 90m
+
+intake:
+  enabled: true
+  interval: 5m
+  max_concurrent: 2
+  auto_start: false   # discovered tasks wait in "pending" until you start them
+
+git:
+  author_name: Your Name
+  author_email: you@acme.example
+
+isolation:
+  home: real

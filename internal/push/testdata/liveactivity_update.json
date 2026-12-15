@@ -1,0 +1,13 @@
+{
+  "aps": {
+    "timestamp": 1700000100,
+    "event": "update",
+    "content-state": {
+      "step": "implement",
+      "status": "running",
+      "waiting_for": "approval",
+      "started_at": 1700000000,
+      "message": "Aguardando aprovação do plano"
+    }
+  }
+}

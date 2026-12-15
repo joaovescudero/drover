@@ -1,0 +1,53 @@
+# Control plane inside Docker (see compose.yaml and README "Docker (VPS)").
+# Paths are container paths: /data is the named volume, /projects and
+# /config/workers are read-only bind mounts from the host.
+listen: 0.0.0.0:7420        # must be 0.0.0.0 inside the container; compose publishes it on 127.0.0.1
+data_dir: /data             # SQLite + attachments (named volume drover-data)
+projects_dir: /projects     # ${PROJECTS_DIR:-../../projects}, re-read every 15s
+# web_dir: /web               # web dashboard (drover-ui web/, mounted by compose.yaml); absent = API only
+
+# Project configs from an external source (git repo or .tar.gz/.zip over
+# HTTPS), synced every `interval` into /data/projects-source and loaded next
+# to projects_dir (same id in both: the local one wins). "Atualizar agora" on
+# the Projetos page, `drover projects --refresh` or
+# POST /api/projects/refresh sync at once. See README "Projetos em fonte externa".
+# Without DROVER_PROJECTS_TOKEN the sync fails (error on the card) and
+# the server keeps running with projects_dir only.
+projects_source:
+  type: git                                   # git | archive
+  url: https://github.com/your-org/drover-configs.git
+  ref: main                                   # branch or tag
+  path: projects                              # one dir per project inside the repo
+  interval: 1m                                # >= 15s
+  timeout: 60s
+  auth:
+    token: osenv:DROVER_PROJECTS_TOKEN # read-only PAT (Contents: read)
+    # username: x-access-token                # Bitbucket: x-token-auth
+#   # git over ssh instead (mount both files, see compose.yaml):
+#   # url: git@github.com:<owner>/<configs>.git
+#   # auth:
+#   #   ssh_key: /config/projects_deploy_key    # chmod 600
+#   #   known_hosts: /config/known_hosts        # ssh-keyscan github.com > known_hosts
+
+# From .env (env_file in compose.yaml). Alternative: file:/config/admin.token
+admin_token: osenv:DROVER_ADMIN_TOKEN
+
+# worker id -> token. The id is what project.yaml `hosts:` refers to.
+# One env var per worker (in .env / Dokploy Environment). Alternative:
+# file:/config/workers/<id>.token (./workers, readable by uid 10001).
+workers:
+  mac: osenv:DROVER_WORKER_MAC_TOKEN
+  ai-machine: osenv:DROVER_WORKER_AI_MACHINE_TOKEN
+  vultr-1: osenv:DROVER_WORKER_VULTR_1_TOKEN
+
+# Worker binaries baked into the image (Dockerfile); workers update themselves
+# from them. Default /usr/local/share/drover/workers; "" turns it off.
+# worker_binaries_dir: /usr/local/share/drover/workers
+
+# Unexpected failures of drover itself become issues in this project.
+error_reports:
+  enabled: true
+  project: drover
+  labels: [bug]
+  max_per_day: 5
+  dedup_window: 168h

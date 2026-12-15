@@ -1,0 +1,63 @@
+# Control plane. Holds run state + project configs. Never holds project secrets.
+# Expose it to workers over a private network (Tailscale/WireGuard) or behind
+# a TLS reverse proxy — tokens travel in the Authorization header.
+listen: 127.0.0.1:7420
+data_dir: ./data            # SQLite database
+projects_dir: ./projects    # one directory per project (see examples/projects)
+# web_dir: ../drover-ui/web  # web dashboard (github.com/joaovescudero/drover-ui); absent = API only
+
+# Project configs from an external source, synced every `interval` into
+# <data_dir>/projects-source and loaded next to projects_dir (same id in both:
+# the local one wins and the conflict is shown). Absent = projects_dir only.
+# See README "Projetos em fonte externa".
+# projects_source:
+#   type: git                  # git | archive
+#   url: https://github.com/<owner>/<configs>.git   # or git@github.com:<owner>/<configs>.git
+#   ref: main                  # git only: branch or tag
+#   path: projects             # subdirectory with one dir per project (default ".")
+#   interval: 1m               # default 1m, minimum 15s
+#   timeout: 60s               # per sync
+#   auth:                      # optional (public repo / pre-signed URL)
+#     token: osenv:DROVER_PROJECTS_TOKEN   # osenv:/file: ref, re-read on every sync
+#     username: x-access-token                    # git https (Bitbucket: x-token-auth)
+#     # ssh_key: projects_deploy_key              # git ssh: private key (chmod 600), relative to this file
+#     # known_hosts: known_hosts                  # git ssh: required
+#
+# projects_source:
+#   type: archive
+#   url: https://api.github.com/repos/<owner>/<configs>/tarball/main   # any .tar.gz/.zip over https
+#   path: projects
+#   auth:
+#     token: osenv:DROVER_PROJECTS_TOKEN
+#     header: Authorization    # default; GitLab: PRIVATE-TOKEN
+#     scheme: Bearer           # default; "" sends the raw token
+
+# `drover token` generates random tokens.
+admin_token: osenv:DROVER_ADMIN_TOKEN   # dashboard + CLI
+
+# worker id -> token. The id is what project.yaml `hosts:` refers to.
+# Each worker must have its own token, different from admin_token.
+workers:
+  acme-mac: file:/etc/drover/workers/acme-mac.token
+  globex-host: file:/etc/drover/workers/globex-host.token
+  initech-host: file:/etc/drover/workers/initech-host.token
+
+# Unexpected failures of drover itself (any project) become issues in
+# a project that fixes drover. Absent or enabled: false = off.
+error_reports:
+  enabled: true
+  project: drover     # destination; needs ingest.enabled
+  labels: [bug]              # added to that project's tracker.create labels
+  max_per_day: 5             # new reports per 24h (all errors)
+  dedup_window: 168h         # same error is not reported again within this period
+  config_grace: 10m          # invalid project config reported only if it persists
+
+# Push (APNs) to the iOS/macOS app when a run waits for a decision, fails or
+# succeeds. Absent or enabled: false = off. See README "Aparelhos".
+# push:
+#   apns:
+#     enabled: true
+#     team_id: ABCDE12345                  # Apple Developer Team ID
+#     key_id: XYZ9876543                   # Key ID of the .p8
+#     key_file: AuthKey_XYZ9876543.p8      # relative to this file; ~/ ok; chmod 600
+#     bundle_id: com.exemplo.drover # apns-topic; only tokens of this bundle get pushes

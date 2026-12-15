@@ -1,0 +1,65 @@
+# Control plane on a VPS:  cd deploy/docker && docker compose up -d
+# HTTPS with Caddy:        DOMAIN=... in .env, then docker compose --profile tls up -d
+name: drover
+
+services:
+  server:
+    build:
+      context: ../..
+      args:
+        VERSION: ${VERSION:-dev}
+    image: drover:${VERSION:-dev}
+    restart: unless-stopped
+    env_file:
+      - path: .env                     # plain VPS: cp .env.example .env
+        required: false                # Dokploy: set them in Environment
+    environment:
+      DROVER_ADMIN_TOKEN: ${DROVER_ADMIN_TOKEN:-}
+      DROVER_WORKER_MAC_TOKEN: ${DROVER_WORKER_MAC_TOKEN:-}
+      DROVER_WORKER_AI_MACHINE_TOKEN: ${DROVER_WORKER_AI_MACHINE_TOKEN:-}
+      DROVER_WORKER_VULTR_1_TOKEN: ${DROVER_WORKER_VULTR_1_TOKEN:-}
+      # projects_source in server.yaml (git https / archive): read-only token
+      DROVER_PROJECTS_TOKEN: ${DROVER_PROJECTS_TOKEN:-}
+      TZ: ${TZ:-UTC}
+    ports:
+      # localhost only: tokens travel in plain HTTP. Reach it via SSH tunnel,
+      # Tailscale (BIND_ADDR=<tailnet ip>) or the `tls` profile (Caddy).
+      - "${BIND_ADDR:-127.0.0.1}:${PORT:-7420}:7420"
+    volumes:
+      - drover-data:/data
+      - ./server.yaml:/config/server.yaml:ro
+      - ./workers:/config/workers:ro
+      - ${PROJECTS_DIR:-../../projects}:/projects:ro
+      # web dashboard: a drover-ui checkout's web/ folder (set web_dir: /web in server.yaml)
+      # - ${WEB_DIR:-../../../drover-ui/web}:/web:ro
+      # projects_source over git+ssh: deploy key (chmod 600, owned by uid 10001)
+      # and known_hosts (ssh-keyscan), both read-only. The checkout goes to /data.
+      # - /srv/drover/projects_deploy_key:/config/projects_deploy_key:ro
+      # - /srv/drover/known_hosts:/config/known_hosts:ro
+    stop_grace_period: 30s
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  caddy:
+    profiles: [tls]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN:-} --to server:7420
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      server:
+        condition: service_healthy
+
+volumes:
+  drover-data:
+  caddy-data:
+  caddy-config:

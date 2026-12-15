@@ -1,0 +1,10 @@
+# Local worker (this machine). Copy to ~/.drover/worker.yaml to
+# point at another server (scripts/local.sh prefers that file).
+# Secrets: ~/.drover/secrets/<project>.env
+server: http://127.0.0.1:7420
+token: file:~/.drover/worker.token   # created by scripts/local.sh up
+name: mac
+data_dir: ~/.drover
+capacity: 10
+agent_slots: 2
+# auto_update: true    # replace this binary with the server's build when idle (default)

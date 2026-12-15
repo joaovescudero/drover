@@ -1,0 +1,18 @@
+# Worker: runs on each host. Connects outbound to the control plane only.
+server: http://control-plane.tailnet:7420
+token: file:~/.drover/worker.token   # must match server.yaml workers.<id>
+name: acme-mac
+data_dir: ~/.drover
+# Optional: serve only these projects even if the server allows more.
+# Run one worker process per project (each with its own token/OS user) for
+# the strongest separation.
+projects: [acme]
+capacity: 10      # runs held at once (most time is waiting on CI/review)
+agent_slots: 2    # AI agents executing at the same time on this host
+# Replace this binary with the control plane's build (same OS/arch) when
+# nothing is executing, and restart in place. Default true.
+# auto_update: false
+# Delete a run's workspace and attachments from this host when it ends
+# succeeded or cancelled (failed runs keep theirs). Default true; turn off
+# to inspect finished runs.
+# cleanup_workspaces: false

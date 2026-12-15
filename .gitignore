@@ -1,0 +1,10 @@
+bin/
+data/
+*.env
+*.token
+*.db
+*.db-*
+.DS_Store
+# project configs live in github.com/your-org/drover-configs
+# (projects_source); a local projects/ is a scratch override, never committed
+/projects/
