@@ -300,3 +300,180 @@ func TestRetryIngestStatus(t *testing.T) {
 		t.Fatalf("after retry = %+v", got)
 	}
 }
+
+func (e *ingestAuthEnv) renew(w, id string) int {
+	e.t.Helper()
+	req, _ := http.NewRequest("POST", e.ts.URL+"/api/worker/ingest/"+id+"/renew", nil)
+	req.Header.Set("Authorization", "Bearer "+e.toks[w])
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func usageCall(id string) []protocol.UsageRecord {
+	return []protocol.UsageRecord{{ID: id, Step: "ingest_title", Provider: "claude-code", Model: "haiku", Measured: true, At: time.Now()}}
+}
+
+func TestIngestResultIdempotentResend(t *testing.T) {
+	e := newIngestAuthEnv(t)
+	var reports []errorReport
+	e.s.onReport = func(r errorReport) { reports = append(reports, r) }
+
+	_, rep, err := e.s.store.RecordError(store.ErrorOccurrence{Fingerprint: "fp3", Kind: "run", Project: "acme",
+		Target: "acme", Title: "Error: resend", Briefing: "b"}, time.Hour, 10)
+	if err != nil || rep == nil {
+		t.Fatalf("record error: %+v %v", rep, err)
+	}
+	id := rep.IngestID
+	e.expectClaimed("w1", id)
+	res := taskResult("SAME-1")
+	res.Calls = usageCall("u1")
+	if code, body := e.post("w1", id, res); code != 204 {
+		t.Fatalf("first: %d %s", code, body)
+	}
+	first := e.ingest(id)
+	res.Calls = usageCall("u2")
+	for i := 0; i < 2; i++ {
+		if code, body := e.post("w1", id, res); code != 204 {
+			t.Fatalf("resend %d: %d %s", i, code, body)
+		}
+	}
+	if runs := e.runs("acme"); len(runs) != 1 || runs[0].ID != first.RunID {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM usage WHERE project='acme'`); n != 1 {
+		t.Fatalf("usage rows = %d, want 1", n)
+	}
+	if got := e.ingest(id); got.Status != "done" || got.TaskKey != "SAME-1" || got.RunID != first.RunID || !got.UpdatedAt.Equal(first.UpdatedAt) {
+		t.Fatalf("ingest = %+v (first %+v)", got, first)
+	}
+	if r, _ := e.s.store.ErrorReportByIngest(id); r == nil || r.TaskKey != "SAME-1" {
+		t.Fatalf("error report = %+v", r)
+	}
+
+	for _, tc := range []struct {
+		w   string
+		res protocol.IngestResult
+	}{
+		{"w3", taskResult("SAME-1")},
+		{"w2", taskResult("SAME-1")},
+		{"w1", taskResult("OTHER-1")},
+		{"w1", protocol.IngestResult{Error: "late"}},
+	} {
+		if code, body := e.post(tc.w, id, tc.res); code != 409 || !strings.Contains(body, notClaimed) {
+			t.Fatalf("%s %+v: %d %s", tc.w, tc.res, code, body)
+		}
+	}
+
+	failed, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.expectClaimed("w1", failed.ID)
+	if code, body := e.post("w1", failed.ID, protocol.IngestResult{Error: "tracker down"}); code != 204 {
+		t.Fatalf("failed: %d %s", code, body)
+	}
+	if code, body := e.post("w1", failed.ID, protocol.IngestResult{Error: "tracker down"}); code != 204 {
+		t.Fatalf("failed resend: %d %s", code, body)
+	}
+	if code, body := e.post("w1", failed.ID, taskResult("LATE-1")); code != 409 || !strings.Contains(body, notClaimed) {
+		t.Fatalf("task after failure: %d %s", code, body)
+	}
+	if code, body := e.post("w3", failed.ID, protocol.IngestResult{Error: "tracker down"}); code != 409 || !strings.Contains(body, notClaimed) {
+		t.Fatalf("other worker failure resend: %d %s", code, body)
+	}
+	n := 0
+	for _, r := range reports {
+		if r.IngestID == failed.ID {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("reports for failed ingest = %d, want 1: %+v", n, reports)
+	}
+}
+
+func TestIngestResultPendingOrReclaimed(t *testing.T) {
+	e := newIngestAuthEnv(t)
+	in, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.post("w1", in.ID, taskResult("P-1")); code != 409 || !strings.Contains(body, notClaimed) {
+		t.Fatalf("pending: %d %s", code, body)
+	}
+	e.expectClaimed("w1", in.ID)
+	if _, err := e.db.Exec(`UPDATE ingests SET updated_at=? WHERE id=?`, time.Now().Add(-6*time.Minute).UnixMilli(), in.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.expectClaimed("w3", in.ID)
+	if code, body := e.post("w1", in.ID, taskResult("P-1")); code != 409 || !strings.Contains(body, notClaimed) {
+		t.Fatalf("reclaimed: %d %s", code, body)
+	}
+}
+
+func TestRenewIngestClaim(t *testing.T) {
+	e := newIngestAuthEnv(t)
+	in, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := e.renew("w1", in.ID); code != 409 {
+		t.Fatalf("pending renew = %d", code)
+	}
+	e.expectClaimed("w1", in.ID)
+	old := time.Now().Add(-4 * time.Minute)
+	if _, err := e.db.Exec(`UPDATE ingests SET updated_at=? WHERE id=?`, old.UnixMilli(), in.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code := e.renew("w1", in.ID); code != 204 {
+		t.Fatalf("owner renew = %d", code)
+	}
+	if got := e.ingest(in.ID); !got.UpdatedAt.After(old.Add(time.Minute)) {
+		t.Fatalf("updated_at not renewed: %v", got.UpdatedAt)
+	}
+	for _, w := range []string{"w2", "w3"} {
+		if code := e.renew(w, in.ID); code != 409 {
+			t.Fatalf("%s renew = %d", w, code)
+		}
+	}
+	if code := e.renew("w1", "nope"); code != 404 {
+		t.Fatalf("unknown renew = %d", code)
+	}
+	if code, _ := e.post("w1", in.ID, taskResult("R-1")); code != 204 {
+		t.Fatalf("result = %d", code)
+	}
+	if code := e.renew("w1", in.ID); code != 409 {
+		t.Fatalf("done renew = %d", code)
+	}
+}
+
+func TestWorkerIngestProcessError(t *testing.T) {
+	e := newIngestAuthEnv(t)
+	var reports []errorReport
+	e.s.onReport = func(r errorReport) { reports = append(reports, r) }
+	b, _ := json.Marshal([]protocol.ProcessError{
+		{Kind: protocol.ProcessErrorIngest, Project: "acme", Op: "orphan_task", IngestID: "in-9", Message: "ingest in-9: orphan T-1", Count: 1},
+		{Kind: protocol.ProcessErrorProcess, Project: "acme", Op: "heartbeat", Message: "down", Count: 5},
+	})
+	req, _ := http.NewRequest("POST", e.ts.URL+"/api/worker/errors", bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+e.toks["w1"])
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 204 || len(reports) != 2 {
+		t.Fatalf("status=%d reports=%+v", resp.StatusCode, reports)
+	}
+	if r := reports[0]; r.Kind != reportIngest || r.Op != "orphan_task" || r.IngestID != "in-9" || r.Worker != "w1" {
+		t.Fatalf("orphan report = %+v", r)
+	}
+	if r := reports[1]; r.Kind != reportProcess || r.IngestID != "" {
+		t.Fatalf("process report = %+v", r)
+	}
+}

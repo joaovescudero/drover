@@ -257,7 +257,11 @@ func (m *machine) step(it *Item, run Run) error {
 		return m.setItem(it, ItemRunning, "run "+run.ID+" "+run.Status)
 	case run.ID != "" && (run.Status == "failed" || run.Status == "cancelled"):
 		return m.setItem(it, ItemFailed, "run "+run.ID+" "+run.Status)
-	case it.State == ItemRunning || it.State == ItemFailed:
+	case it.State == ItemRunning && it.RunID != "":
+		return m.setItem(it, ItemFailed, "linked run "+it.RunID+" missing")
+	case it.State == ItemRunning:
+		return m.setItem(it, ItemFailed, "no linked run")
+	case it.State == ItemFailed:
 		return nil
 	}
 	if it.Held {
