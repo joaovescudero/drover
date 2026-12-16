@@ -177,12 +177,29 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 |---|---|
 | AI account | Its own `CLAUDE_CONFIG_DIR` per project (`drover login <project>`), or an OAuth token / API key in the project's secrets. The host's AI credentials are never inherited. |
 | Secrets | One file per project; a `secret:NAME` reference only resolves in the project's own file. Values are masked in logs. |
-| Environment | Subprocess env built from scratch (PATH, LANG, …) + the project's `env`/`secret_env` (`"NAME?"` in `secret_env`: only when the host's secrets have the key). Nothing else leaks. |
+| Environment | Subprocess env built from scratch (PATH, LANG, …) + the project's `env`/`secret_env` (`"NAME?"` in `secret_env`: only when the host's secrets have the key). Nothing else leaks: the SSH agent (`SSH_AUTH_SOCK`) and other host variables only pass with `isolation.pass_env`. |
 | Git | Per-project `GIT_CONFIG_GLOBAL` (its own author), credential via in-memory askpass — the token is never on disk, in the remote or in the config. The agent does not receive the token. |
-| Disk | `<data>/projects/<id>/` (0700): workspaces, claude login, gitconfig, tmp, optionally `$HOME` (`isolation.home: project`). The workspace and attachments of a `succeeded`/`cancelled` run are deleted when it ends (`cleanup_workspaces`, default `true`). |
+| Disk | `<data>/projects/<id>/` (0700): workspaces, claude login, gitconfig, tmp and `$HOME` (`isolation.home: project`, the default: agents and steps don't see the worker user's `~/.ssh`, `~/.config/gh`, `~/.aws`…; `~/bin` and `~/.local/bin` of that home go first on `PATH`). `home: real` shares the worker's `HOME`, e.g. for macOS tasks that need Xcode's `~/Library`. The workspace and attachments of a `succeeded`/`cancelled` run are deleted when it ends (`cleanup_workspaces`, default `true`). |
 | Process | Optional: one worker per project (its own token and OS user) via `projects:` in worker.yaml. |
 | Hosts | `hosts:` in project.yaml restricts which workers receive the project. |
 | Operating system | An `os:macos` / `os:linux` label on the task restricts which workers (among those in `hosts:`) run it. |
+
+None of this is a security boundary: the agent runs as the worker's OS user and
+can still open any file that user can read by absolute path, including other
+projects' secrets. For a hard limit, run one worker per project under its own OS
+user, and turn on Claude Code's own sandbox for the agent's shell commands
+(Linux needs `bubblewrap` and `socat` on the host):
+
+```yaml
+ai:
+  extra_args:
+    - --settings
+    - '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"network":{"allowedDomains":["github.com","*.githubusercontent.com","registry.npmjs.org"]}}}'
+```
+
+`failIfUnavailable` makes the agent fail instead of silently running
+unsandboxed when the sandbox can't start. Outside `allowedDomains` the agent's
+commands have no network, so list the registries your builds need.
 
 ### Operating system per task
 

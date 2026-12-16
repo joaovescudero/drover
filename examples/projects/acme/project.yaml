@@ -103,4 +103,5 @@ git:
   author_email: you@acme.example
 
 isolation:
-  home: real
+  home: project     # default; agents and steps get <data>/projects/<id>/home, not your ~ (real: share the worker's HOME)
+  # pass_env: [SSH_AUTH_SOCK]   # host variables to pass through; nothing else is inherited

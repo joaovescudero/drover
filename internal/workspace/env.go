@@ -48,7 +48,7 @@ func (l Layout) Ensure(p *config.Project) error {
 	return os.WriteFile(l.GitConfig(), []byte(b.String()), 0o600)
 }
 
-var baseEnv = []string{"PATH", "LANG", "LC_ALL", "TERM", "SHELL", "USER", "LOGNAME", "SSH_AUTH_SOCK"}
+var baseEnv = []string{"PATH", "LANG", "LC_ALL", "TERM", "SHELL", "USER", "LOGNAME"}
 
 type Env struct {
 	vars map[string]string
@@ -63,6 +63,7 @@ func NewEnv(p *config.Project, l Layout, sec *secrets.Resolver) (*Env, error) {
 	}
 	if p.Isolation.Home == "project" {
 		e.vars["HOME"] = l.Home()
+		e.vars["PATH"] = joinPath(filepath.Join(l.Home(), "bin"), filepath.Join(l.Home(), ".local", "bin"), e.vars["PATH"])
 	} else {
 		e.vars["HOME"] = os.Getenv("HOME")
 	}
@@ -86,6 +87,16 @@ func NewEnv(p *config.Project, l Layout, sec *secrets.Resolver) (*Env, error) {
 		e.vars[name] = v
 	}
 	return e, nil
+}
+
+func joinPath(dirs ...string) string {
+	var out []string
+	for _, d := range dirs {
+		if d != "" {
+			out = append(out, d)
+		}
+	}
+	return strings.Join(out, string(os.PathListSeparator))
 }
 
 func (e *Env) Clone() *Env {

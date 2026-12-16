@@ -28,6 +28,13 @@ Process environments:
 
 - `workspace.NewEnv` builds subprocess environments from scratch: only
   `baseEnv`, `isolation.pass_env` and that project's secrets reach them.
+  `baseEnv` excludes `SSH_AUTH_SOCK`: an agent with the host's SSH agent can
+  sign in to every server that key reaches. Clones use https and askpass, so
+  drover itself does not need it.
+- `isolation.home` defaults to `project`: `HOME` is
+  `<data>/projects/<id>/home`, with its `bin` and `.local/bin` first on
+  `PATH`, so agents do not read the worker user's dotfiles (`~/.ssh`,
+  `~/.config/gh`, cloud CLIs). `real` is opt-in.
 - `agent.New` unsets `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and
   `DROVER_GIT_PASS` from the inherited environment and sets only the project's
   own, with a per-project `CLAUDE_CONFIG_DIR`, so `claude /login` (and

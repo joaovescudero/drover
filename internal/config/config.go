@@ -626,7 +626,7 @@ func applyProjectDefaults(p *Project) {
 		p.Intake.MaxConcurrent = 2
 	}
 	if p.Isolation.Home == "" {
-		p.Isolation.Home = "real"
+		p.Isolation.Home = "project"
 	}
 	if p.Tracker.Type == "" {
 		p.Tracker.Type = "none"

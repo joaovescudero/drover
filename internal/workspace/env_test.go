@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -48,6 +49,48 @@ func TestNewEnvIsolation(t *testing.T) {
 	}
 	if home := e.Get("HOME"); filepath.Base(home) != "home" {
 		t.Errorf("HOME = %q, want the project home dir", home)
+	}
+}
+
+func TestNewEnvProjectHomeBinsOnPath(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin")
+	e := newTestEnv(t)
+	home := e.Get("HOME")
+	sep := string(os.PathListSeparator)
+	want := filepath.Join(home, "bin") + sep + filepath.Join(home, ".local", "bin") + sep + "/usr/bin"
+	if got := e.Get("PATH"); got != want {
+		t.Errorf("PATH = %q, want %q", got, want)
+	}
+}
+
+func TestNewEnvRealHomeKeepsPath(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin")
+	t.Setenv("HOME", "/home/someone")
+	p := &config.Project{ID: "p"}
+	p.Isolation.Home = "real"
+	e, err := NewEnv(p, NewLayout(t.TempDir(), "p"), secrets.NewStatic("p", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Get("HOME") != "/home/someone" || e.Get("PATH") != "/usr/bin" {
+		t.Errorf("HOME=%q PATH=%q", e.Get("HOME"), e.Get("PATH"))
+	}
+}
+
+func TestNewEnvSSHAgentOnlyViaPassEnv(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+	if got := newTestEnv(t).Get("SSH_AUTH_SOCK"); got != "" {
+		t.Errorf("SSH_AUTH_SOCK = %q, want unset by default", got)
+	}
+	p := &config.Project{ID: "p"}
+	p.Isolation.Home = "project"
+	p.Isolation.PassEnv = []string{"SSH_AUTH_SOCK"}
+	e, err := NewEnv(p, NewLayout(t.TempDir(), "p"), secrets.NewStatic("p", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Get("SSH_AUTH_SOCK"); got != "/tmp/agent.sock" {
+		t.Errorf("SSH_AUTH_SOCK = %q with pass_env", got)
 	}
 }
 
