@@ -968,6 +968,21 @@ func (b *blockingSource) fetch(context.Context, string) (func(context.Context) (
 	return nil, nil
 }
 
+type doneProbe struct {
+	context.Context
+	once   sync.Once
+	at     func()
+	called chan struct{}
+}
+
+func (p *doneProbe) Done() <-chan struct{} {
+	p.once.Do(func() {
+		p.at()
+		close(p.called)
+	})
+	return p.Context.Done()
+}
+
 func TestProjectsSourceRefreshDuringSync(t *testing.T) {
 	r := newGitRepo(t)
 	r.commit(map[string]string{"projects/beta/project.yaml": projYAMLFor("beta"), "projects/beta/workflow.yaml": wfYAML})
@@ -980,8 +995,27 @@ func TestProjectsSourceRefreshDuringSync(t *testing.T) {
 	tick, refresh := make(chan error), make(chan error)
 	go func() { tick <- e.s.syncSource(context.Background(), false) }()
 	<-b.started
-	go func() { refresh <- e.s.syncSource(context.Background(), true) }()
-	time.Sleep(100 * time.Millisecond)
+	m := e.s.src
+	m.flight.Lock()
+	inflight := m.cur
+	m.flight.Unlock()
+	var waitedOn *sourceCall
+	probe := &doneProbe{Context: context.Background(), called: make(chan struct{}), at: func() {
+		m.flight.Lock()
+		waitedOn = m.cur
+		m.flight.Unlock()
+	}}
+	go func() { refresh <- e.s.syncSource(probe, true) }()
+	select {
+	case <-probe.called:
+	case <-time.After(5 * time.Second):
+		close(b.release)
+		t.Fatal("refresh never waited on the in-flight sync")
+	}
+	if inflight == nil || waitedOn != inflight {
+		close(b.release)
+		t.Fatal("refresh did not wait on the in-flight sync")
+	}
 	close(b.release)
 	if err := <-tick; err == nil {
 		t.Fatal("ticker sync should fail")
