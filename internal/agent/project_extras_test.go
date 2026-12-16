@@ -24,9 +24,9 @@ func TestProjectExtrasWinOverHost(t *testing.T) {
 	}
 	p := &config.Project{ID: "demo", AI: config.AIConfig{Provider: "claude-code", Binary: bin, PermissionMode: "acceptEdits",
 		MCPServers: map[string]config.MCPServer{"docs": {Command: "panel-docs"}, "extra": {Command: "panel-extra"}}},
-		Skills: []config.Skill{{Name: "style", Description: "project", Body: "project body"}}}
+		Skills: []config.Skill{{Name: "style", Description: "project", Body: "project body"}, {Name: "off", Description: "x", Body: "x", Disabled: true}}}
 	host := Extras{
-		Skills:     []config.Skill{{Name: "style", Description: "host", Body: "host body"}, {Name: "hostonly", Description: "h", Body: "h"}},
+		Skills:     []config.Skill{{Name: "style", Description: "host", Body: "host body"}, {Name: "hostonly", Description: "h", Body: "h"}, {Name: "hostoff", Description: "h", Body: "h", Disabled: true}},
 		MCPServers: map[string]config.MCPServer{"docs": {Command: "host-docs"}, "hostmcp": {Command: "host-only"}},
 	}
 	layout := workspace.NewLayout(dir, "demo")
@@ -51,6 +51,11 @@ func TestProjectExtrasWinOverHost(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(skills, "hostonly", "SKILL.md")); err != nil {
 		t.Fatalf("host skill missing: %v", err)
+	}
+	for _, off := range []string{"off", "hostoff"} {
+		if _, err := os.Stat(filepath.Join(skills, off)); !os.IsNotExist(err) {
+			t.Errorf("disabled skill %s installed (err %v)", off, err)
+		}
 	}
 }
 

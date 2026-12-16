@@ -15,8 +15,8 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-func (w *Worker) newAgent(p *config.Project, layout workspace.Layout, env *workspace.Env, sec *secrets.Resolver, sink eventSink, onUsage func(*model.Usage)) (agent.Runner, error) {
-	r, err := agent.New(p, layout, env, sec, w.hostExtras())
+func (w *Worker) newAgent(p *config.Project, layout workspace.Layout, env *workspace.Env, sec *secrets.Resolver, extras agent.Extras, sink eventSink, onUsage func(*model.Usage)) (agent.Runner, error) {
+	r, err := agent.New(p, layout, env, sec, extras)
 	if err != nil {
 		return nil, err
 	}

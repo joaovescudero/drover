@@ -238,7 +238,7 @@ func (w *Worker) runCycle(ctx context.Context, b *config.Bundle, claim protocol.
 	}
 	p.AI.DisallowedTools = append(append([]string{}, p.AI.DisallowedTools...), agent.GitPushTool)
 	ce := &cycleEnv{b: b, sec: sec, layout: layout, env: env, log: log, claim: claim, newVCS: w.newVCS}
-	ce.runner, err = w.newAgent(&p, layout, env, sec, logSink{log}, func(u *model.Usage) {
+	ce.runner, err = w.newAgent(&p, layout, env, sec, w.hostExtras(), logSink{log}, func(u *model.Usage) {
 		ce.mu.Lock()
 		c := *u
 		ce.usage = &c

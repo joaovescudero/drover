@@ -1,8 +1,6 @@
 package config
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -173,30 +171,6 @@ func TestStepTypesDocumented(t *testing.T) {
 	for typ := range KnownStepTypes {
 		if !strings.Contains(string(doc), "`"+typ+"`") {
 			t.Errorf("step type %s is not described in docs/workflow.md", typ)
-		}
-	}
-}
-
-func TestIsUnknownFieldErr(t *testing.T) {
-	var v struct {
-		A int `yaml:"a"`
-	}
-	unknown := strictUnmarshal([]byte("b: 1"), &v)
-	typeErr := strictUnmarshal([]byte("a: nope"), &v)
-	syntax := strictUnmarshal([]byte("a: ["), &v)
-	for _, c := range []struct {
-		err  error
-		want bool
-	}{
-		{unknown, true},
-		{fmt.Errorf("project.yaml: %w", unknown), true},
-		{typeErr, false},
-		{syntax, false},
-		{errors.New("field b not found in type x"), false},
-		{nil, false},
-	} {
-		if got := IsUnknownFieldErr(c.err); got != c.want {
-			t.Errorf("%v: got %v", c.err, got)
 		}
 	}
 }

@@ -786,7 +786,8 @@ func (w *Worker) execute(ctx context.Context, run *protocol.Run, task *model.Tas
 	if err != nil {
 		return model.StatusFailed, err
 	}
-	runner, err := w.newAgent(&b.Project, layout, env, sec, rep, nil)
+	extras := w.hostExtras()
+	runner, err := w.newAgent(&b.Project, layout, env, sec, extras, rep, nil)
 	if err != nil {
 		return model.StatusFailed, err
 	}
@@ -828,7 +829,7 @@ func (w *Worker) execute(ctx context.Context, run *protocol.Run, task *model.Tas
 	rep.Event("", protocol.EventInfo, fmt.Sprintf("executing workflow %s (config %s) on %s", wf.Name, b.Version, id))
 	eng := &engine.Engine{
 		RunID: run.ID, Worker: id, Bundle: b, Workflow: wf, State: st,
-		Layout: layout, Env: env, Secrets: sec, Tracker: tr, Agent: runner, Reporter: rep, HostExtras: w.hostExtras(),
+		Layout: layout, Env: env, Secrets: sec, Tracker: tr, Agent: runner, Reporter: rep, HostExtras: extras,
 		Attachments: w.fetcher(), NewVCS: w.newVCS, QuotaGate: w.quotaGate(run.Project),
 	}
 	return eng.Execute(ctx)
