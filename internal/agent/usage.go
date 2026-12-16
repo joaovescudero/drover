@@ -23,12 +23,7 @@ type rateLimitInfo struct {
 	UnifiedWindows map[string]rateWindow `json:"unifiedWindows"`
 }
 
-func pct(v float64) float64 {
-	if v <= 1 {
-		return v * 100
-	}
-	return v
-}
+func pct(v float64) float64 { return v * 100 }
 
 func unixTime(s int64) time.Time {
 	if s <= 0 {

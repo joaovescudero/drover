@@ -150,21 +150,15 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	for _, m := range []string{
-		`ALTER TABLE decisions ADD COLUMN answers TEXT NOT NULL DEFAULT '[]'`,
-		`ALTER TABLE decisions ADD COLUMN changes INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE runs ADD COLUMN failure_kind TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE runs ADD COLUMN error_step TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE runs ADD COLUMN error_step_type TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE ingests ADD COLUMN source TEXT NOT NULL DEFAULT 'inbox'`,
-		`ALTER TABLE workers ADD COLUMN stats TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE workers ADD COLUMN config TEXT NOT NULL DEFAULT ''`,
-	} {
-		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-			return nil, fmt.Errorf("migrate: %w", err)
-		}
-	}
 	for _, c := range []struct{ table, col, def string }{
+		{"decisions", "answers", "TEXT NOT NULL DEFAULT '[]'"},
+		{"decisions", "changes", "INTEGER NOT NULL DEFAULT 0"},
+		{"runs", "failure_kind", "TEXT NOT NULL DEFAULT ''"},
+		{"runs", "error_step", "TEXT NOT NULL DEFAULT ''"},
+		{"runs", "error_step_type", "TEXT NOT NULL DEFAULT ''"},
+		{"ingests", "source", "TEXT NOT NULL DEFAULT 'inbox'"},
+		{"workers", "stats", "TEXT NOT NULL DEFAULT ''"},
+		{"workers", "config", "TEXT NOT NULL DEFAULT ''"},
 		{"ingests", "repo", "TEXT NOT NULL DEFAULT ''"},
 		{"ingests", "title_auto", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "source", "TEXT NOT NULL DEFAULT ''"},
@@ -1290,6 +1284,18 @@ func (s *Store) RenewIngests(workerID string, ids []string) error {
 	args := []any{time.Now().UnixMilli(), workerID}
 	_, err := s.db.Exec(`UPDATE ingests SET updated_at=? WHERE worker_id=? AND status='processing' AND id IN (`+placeholders(ids, &args)+`)`, args...)
 	return err
+}
+
+func (s *Store) RenewIngestClaim(id, workerID string) error {
+	res, err := s.db.Exec(`UPDATE ingests SET updated_at=? WHERE id=? AND worker_id=? AND status='processing'`,
+		time.Now().UnixMilli(), id, workerID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("ingest %s not claimed by %s: %w", id, workerID, ErrNotFound)
+	}
+	return nil
 }
 
 func (s *Store) FinishIngest(id, workerID, taskKey, taskURL, runID, errMsg string) error {

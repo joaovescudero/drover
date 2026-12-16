@@ -16,19 +16,35 @@ const (
 )
 
 func (w *Worker) postResult(ctx context.Context, path string, body any) error {
-	unit := defaultResultBackoff
-	if w.cfg != nil && w.cfg.ResultBackoff > 0 {
+	var unit time.Duration
+	if w.cfg != nil {
 		unit = w.cfg.ResultBackoff
 	}
-	var err error
-	for i := 0; i < resultAttempts; i++ {
+	return retryResult(ctx, resultAttempts, resultBackoff(unit), func() error {
 		rctx, cancel := context.WithTimeout(context.Background(), resultTimeout)
-		_, err = w.api.Do(rctx, "POST", path, body, nil)
-		cancel()
-		if err == nil || !temporaryResultErr(err) || i == resultAttempts-1 {
+		defer cancel()
+		_, err := w.api.Do(rctx, "POST", path, body, nil)
+		return err
+	}, func(n int, err error) {
+		w.log.Warn("result post failed; retrying", "path", path, "attempt", n, "err", err)
+	})
+}
+
+func resultBackoff(d time.Duration) time.Duration {
+	if d <= 0 {
+		return defaultResultBackoff
+	}
+	return d
+}
+
+func retryResult(ctx context.Context, attempts int, unit time.Duration, try func() error, onRetry func(attempt int, err error)) error {
+	var err error
+	for i := 0; i < attempts; i++ {
+		err = try()
+		if err == nil || !temporaryResultErr(err) || i == attempts-1 {
 			return err
 		}
-		w.log.Warn("result post failed; retrying", "path", path, "attempt", i+1, "err", err)
+		onRetry(i+1, err)
 		t := time.NewTimer(time.Duration(i+1) * unit)
 		select {
 		case <-ctx.Done():
