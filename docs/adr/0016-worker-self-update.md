@@ -28,7 +28,7 @@ Worker (`updater`):
 
 - Downloads the binary to a temp file in the executable's own directory (same
   filesystem, so `rename` is atomic) and verifies the sha256.
-- Drains, and waits for `pendingWork` to reach zero unless forced.
+- Drains, and waits for `w.workload().pending()` to reach zero unless forced.
 - Counts the attempt and persists it in `update.json` before the exec, with
   backoff and `updateMaxAttempts`, so a broken build cannot loop.
 - Calls `procgroup.KillPending`, renames over the executable and

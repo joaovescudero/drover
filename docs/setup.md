@@ -41,8 +41,9 @@ EOF
 chmod 600 ~/.drover/secrets/acme.env
 
 # login for THIS company's Claude subscription (stays isolated in <data>/projects/acme/claude)
-bin/drover login acme
-#   or, for a headless host: bin/drover login acme --setup-token
+# -c uses the worker's data_dir and the project's ai.config_dir/ai.binary; without it, ~/.drover
+bin/drover login acme -c ~/.drover/worker.yaml
+#   or, for a headless host: bin/drover login acme -c ~/.drover/worker.yaml --setup-token
 #   and use ai.oauth_token: secret:CLAUDE_OAUTH_TOKEN
 
 bin/drover worker -c ~/.drover/worker.yaml

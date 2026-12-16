@@ -30,7 +30,7 @@ projects_source:
   `POST /api/projects/refresh` (admin). It syncs and reloads immediately and
   returns the status; `GET /api/projects/source` shows the same status (type,
   URL without credential or query, ref, version, last sync, last change,
-  last error). `drover projects` has the ORIGEM (origin) column
+  last error). `drover projects` has the ORIGIN column
   (`local`/`git`/`archive`) and the dashboard has a badge on each project.
 - **Same id in both places**: the local one wins; the conflict shows up on the card,
   on the project and in the CLI (and becomes an error report if it persists for

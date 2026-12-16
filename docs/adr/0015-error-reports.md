@@ -37,14 +37,13 @@ Deduplication and loops:
   concurrent occurrences never produce two reports.
 - Failures of runs created from an error report only bump the original
   (`BumpErrorReportFor`, `AntiLoop`) and never open a new report.
-  `hWorkerErrors` drops failures of `error_reports` operations.
 
 On the worker (`errTracker`):
 
-- Config and bundle errors are reported at once (`immediate`). Other failures
-  are reported once per streak, after `repeatCount` consecutive failures or
-  `repeatFor`.
-- Errors that `isNetErr` classifies as network (DNS, dial, reset, timeout, EOF)
+- Bundle and project-dir errors are reported at once (`errTracker.fail`).
+  Other failures (`failErr`) are reported once per streak, after `repeatCount`
+  consecutive failures or `repeatFor`.
+- Errors that `httpapi.IsNetwork` classifies as network (DNS, dial, reset, timeout, EOF)
   are reported only after `netRepeatFor` (30 minutes) of continuous failure.
   The latest error of a streak decides which rule applies.
 - Reports wait in a bounded queue (`errQueueMax`, oldest dropped) and are

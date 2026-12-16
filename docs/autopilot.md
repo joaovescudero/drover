@@ -67,7 +67,8 @@ reading is valid until `resetsAt` (after that it counts as 0 until another arriv
 each cycle **and before creating each task**, if `usage ≥ max_usage_pct`, the cycle
 becomes `skipped: quota` and the dashboard shows the % and when the window resets; it comes back
 on its own afterwards. Without a % (API key, CLI without the field) `budget_usd_per_day` applies
-(sum of the project's `total_cost_usd` over the last 24h). With neither, the
+(sum of the project's `total_cost_usd` over the last 24h; if that spend cannot be read, the budget
+holds). With neither, the
 autopilot **does not run** (`skipped: quota_unknown`, warning in the dashboard) — if there
 has been no reading yet, the worker makes a minimal call to get one. The
 `max_usage_pct` lock applies only to the autopilot; the autopilot also respects the
@@ -137,7 +138,7 @@ health:
     wait: 15m                     # tries (up to 3 repairs) for this long
 ```
 
-- `os` (the worker's GOOS: `darwin`, `linux`…) and `hosts` (worker name)
+- `os` (the worker's GOOS: `darwin`, `linux`…) and `hosts` (worker id: a key of `workers` in `server.yaml`)
   limit where the check applies; empty = all. On a worker outside them the step runs
   without the check — use this in projects with workers of different OSes. To
   require the whole task to run on one OS, use the `os:` label (see
@@ -188,7 +189,7 @@ host_setup:
 - Simultaneous runs install only once (lock by `name` on the worker).
 - A failure is **environment**: the run stops at the first step, with no `fix_tests` or
   bug issue; fix it and use retry.
-- `os` must be an exact GOOS and `hosts` `*` or a worker from `server.yaml`.
+- `os` must be an exact GOOS and `hosts` `*` or a worker id from `server.yaml` (not `name` in `worker.yaml`).
 - `run` has no sudo: install into `HOME` (`~/bin`, `~/.local`); system
   packages belong in the host's provisioning (your image, cloud-init or config management).
 
@@ -240,7 +241,8 @@ reverts a field and "Voltar tudo ao project.yaml" (Revert everything to project.
 Editing the file on disk keeps the overrides on top.
 
 - Editable: `hosts`, `ai.model`, `ai.fallback_model`, `ai.timeout`,
-  `intake.*` (enabled, interval, max_concurrent, auto_start),
+  `intake.*` (enabled, interval, max_concurrent, auto_start; `max_concurrent` 1-50 and
+  `interval` >= 30s are checked in `project.yaml` and in overrides),
   `ingest.enabled|start_run|review_spec`, `autopilot.enabled` and limits,
   `external_writes` (the whole block), the project's skills and MCP servers.
 - Outside the panel: tracker, repos, secrets, workflows and prompts (on disk
@@ -255,7 +257,7 @@ Editing the file on disk keeps the overrides on top.
   host's; same name, the project's wins. A disabled skill is not installed.
 - An override that would make the project invalid is refused (nothing is written).
   A project with an invalid `project.yaml` cannot be edited until it is fixed.
-- The limits on the Autopilot page still apply on top of these.
+- The Autopilot page edits these same `autopilot.*` settings: there is one value.
 
 ```bash
 drover projects                                  # OVERRIDES column
