@@ -327,29 +327,30 @@ type Control struct {
 }
 
 type ProjectInfo struct {
-	ID              string               `json:"id"`
-	Name            string               `json:"name"`
-	Version         string               `json:"version"`
-	Error           string               `json:"error,omitempty"`
-	Tracker         string               `json:"tracker"`
-	Repos           []string             `json:"repos"`
-	Hosts           []string             `json:"hosts"`
-	Provider        string               `json:"provider"`
-	MCPServers      []string             `json:"mcp_servers,omitempty"`
-	Workflow        []config.Step        `json:"workflow"`
-	Counts          map[string]int       `json:"counts"`
-	Ingest          bool                 `json:"ingest"`
-	Autopilot       bool                 `json:"autopilot"`
-	ExternalWrites  map[string]bool      `json:"external_writes"`
-	CloseTransition string               `json:"close_transition,omitempty"`
-	Extra           map[string]string    `json:"extra,omitempty"`
-	Settings        ProjectSettings      `json:"settings"`
-	Base            *ProjectConfigFields `json:"base,omitempty"`
-	Effective       *ProjectConfigFields `json:"effective,omitempty"`
-	Ping            *PingStatus          `json:"ping,omitempty"`
-	Quota           *quota.State         `json:"quota,omitempty"`
-	Source          string               `json:"source,omitempty"`
-	Conflict        string               `json:"conflict,omitempty"`
+	ID                  string               `json:"id"`
+	Name                string               `json:"name"`
+	Version             string               `json:"version"`
+	Error               string               `json:"error,omitempty"`
+	Tracker             string               `json:"tracker"`
+	Repos               []string             `json:"repos"`
+	Hosts               []string             `json:"hosts"`
+	Provider            string               `json:"provider"`
+	MCPServers          []string             `json:"mcp_servers,omitempty"`
+	Workflow            []config.Step        `json:"workflow"`
+	Counts              map[string]int       `json:"counts"`
+	Ingest              bool                 `json:"ingest"`
+	Autopilot           bool                 `json:"autopilot"`
+	ExternalWrites      map[string]bool      `json:"external_writes"`
+	CloseTransition     string               `json:"close_transition,omitempty"`
+	Extra               map[string]string    `json:"extra,omitempty"`
+	Settings            ProjectSettings      `json:"settings"`
+	Base                *ProjectConfigFields `json:"base,omitempty"`
+	Effective           *ProjectConfigFields `json:"effective,omitempty"`
+	Ping                *PingStatus          `json:"ping,omitempty"`
+	Quota               *quota.State         `json:"quota,omitempty"`
+	Source              string               `json:"source,omitempty"`
+	Conflict            string               `json:"conflict,omitempty"`
+	SubscriptionWarning string               `json:"subscription_warning,omitempty"`
 }
 
 const (
@@ -725,11 +726,12 @@ type UsageTask struct {
 }
 
 type UsageSubscription struct {
-	ID         string   `json:"id"`
-	Projects   []string `json:"projects"`
-	MonthlyUSD float64  `json:"monthly_usd"`
-	FeeUSD     float64  `json:"fee_usd"`
-	CostUSD    float64  `json:"cost_usd"`
+	ID          string    `json:"id"`
+	Projects    []string  `json:"projects"`
+	MonthlyUSD  float64   `json:"monthly_usd"`
+	FeeUSD      float64   `json:"fee_usd"`
+	CostUSD     float64   `json:"cost_usd"`
+	FeeConflict []float64 `json:"fee_conflict,omitempty"`
 }
 
 type UsageOptions struct {

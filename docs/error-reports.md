@@ -27,7 +27,9 @@ Absent or `enabled: false`: nothing changes. A target project that does not exis
 - Failure to turn an Inbox briefing into a task (ingest).
 - Server process: invalid project config (only when the error changes),
   reading the projects directory, requeue, sync of the external projects
-  source (`projects_source`, after `config_grace`, once per error).
+  source (`projects_source`, after `config_grace`, once per error),
+  projects sharing an `ai.subscription.id` with different `monthly_usd`
+  (`subscription_fee`, after `config_grace`, once per project until fixed).
 - Worker process (`POST /api/worker/errors`): project bundle/config/directories
   on the 1st occurrence; heartbeat, lease, intake polling and ingest only
   when they repeat (5 failures in a row or 10 min failing; a success resets). Reports
