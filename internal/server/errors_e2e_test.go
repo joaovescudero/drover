@@ -314,8 +314,8 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 	}
 
 	pes := []protocol.ProcessError{
-		{Project: "acme", Op: "bundle", Message: "invalid bundle: project.yaml: line 3", Count: 1},
-		{Op: "error_reports", Message: "could not send"},
+		{Kind: protocol.ProcessErrorProcess, Project: "acme", Op: "bundle", Message: "invalid bundle: project.yaml: line 3", Count: 1},
+		{Kind: protocol.ProcessErrorProcess, Op: "error_reports", Message: "could not send"},
 	}
 	if _, err := e.fake.Do(e.ctx, "POST", "/api/worker/errors", pes, nil); err != nil {
 		t.Fatal(err)
