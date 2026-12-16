@@ -618,8 +618,12 @@ steps:
 			if last.WaitingFor == "input" {
 				var st State
 				json.Unmarshal(last.State, &st)
-				if st.Ask == nil || len(st.Ask.Questions) != 2 || !strings.Contains(st.Ask.Questions[0], "options: pg | mysql") {
-					t.Errorf("ask state = %+v", st.Ask)
+				var wire struct {
+					Ask struct{ Questions []string }
+				}
+				json.Unmarshal(last.State, &wire)
+				if st.Ask == nil || len(wire.Ask.Questions) != 2 || !strings.Contains(wire.Ask.Questions[0], "options: pg | mysql") {
+					t.Errorf("ask state = %+v, questions = %q", st.Ask, wire.Ask.Questions)
 				}
 				if st.Ask != nil && (len(st.Ask.Items) != 2 ||
 					!reflect.DeepEqual(st.Ask.Items[0], AskQuestion{Question: "Which DB?", Why: "schema", Options: []string{"pg", "mysql"}}) ||
