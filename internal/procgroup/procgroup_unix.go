@@ -14,14 +14,14 @@ func Set(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Setpgid = true
 }
 
-func Term(cmd *exec.Cmd) error {
+func term(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return nil
 	}
 	return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 }
 
-func Kill(cmd *exec.Cmd) error {
+func kill(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return nil
 	}

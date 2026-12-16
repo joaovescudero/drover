@@ -69,12 +69,12 @@ func TestQueuePropose(t *testing.T) {
 			e.Tracker, e.Reporter = tr, rep
 			status, err := e.Execute(context.Background())
 			if c.wantErr != "" {
-				if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), c.wantErr) || len(rep.proposed) != 0 {
+				if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), c.wantErr) || len(rep.proposed) != 0 {
 					t.Fatalf("status=%s err=%v proposed=%d", status, err, len(rep.proposed))
 				}
 				return
 			}
-			if status != protocol.StatusSucceeded || err != nil || len(tr.comments) != 1 || tr.comments[0] != c.wantBody {
+			if status != model.StatusSucceeded || err != nil || len(tr.comments) != 1 || tr.comments[0] != c.wantBody {
 				t.Fatalf("status=%s err=%v comments=%v\n%s", status, err, tr.comments, strings.Join(mem.events, "\n"))
 			}
 			if c.name == "proposed" && (len(rep.proposed) != 1 || rep.proposed[0].Parent.Key != "DEMO-1" || len(rep.proposed[0].Children) != 2) {

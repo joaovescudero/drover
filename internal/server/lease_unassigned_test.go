@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 func TestLeaseYieldFreesRunsOfWorkerOutsideHosts(t *testing.T) {
@@ -25,14 +27,14 @@ func TestLeaseYieldFreesRunsOfWorkerOutsideHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := s.store.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, stickyFor, nil); err != nil || r == nil {
+	if r, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, store.RunSticky, nil, store.Yield{}); err != nil || r == nil {
 		t.Fatalf("w1 lease = %v %v", r, err)
 	}
-	if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusFailed}); err != nil {
+	if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: model.StatusFailed}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.store.RetryRun(run.ID, ""); err != nil {
@@ -43,7 +45,7 @@ func TestLeaseYieldFreesRunsOfWorkerOutsideHosts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r, err := s.store.LeaseYielding("w2", "", []string{"acme"}, time.Minute, stickyFor, nil, s.leaseYield("w2"))
+	r, err := s.store.Lease("w2", "", []string{"acme"}, time.Minute, store.RunSticky, nil, s.leaseYield("w2"))
 	if err != nil || r == nil || r.ID != run.ID {
 		t.Fatalf("w2 lease = %+v %v", r, err)
 	}

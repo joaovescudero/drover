@@ -12,11 +12,11 @@ func TestQuotaConfigValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := b.Project.QuotaCaps(); got != (quota.Caps{Max5hPct: 90, Max7dPct: 70}) {
+	if got := b.Project.AI.Quota; got != (quota.Caps{Max5hPct: 90, Max7dPct: 70}) {
 		t.Fatalf("caps = %+v", got)
 	}
 	b, _ = BundleFromFiles(pingProject(`{model: opus}`))
-	if !b.Project.QuotaCaps().Zero() {
+	if !b.Project.AI.Quota.Zero() {
 		t.Fatal("no ai.quota must mean no caps")
 	}
 	for ai, want := range map[string]string{
@@ -37,12 +37,12 @@ func TestQuotaSettingsOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := b.Project.QuotaCaps(); got != (quota.Caps{Max5hPct: 90, Max7dPct: 50, BudgetUSDPerDay: 20}) {
+	if got := b.Project.AI.Quota; got != (quota.Caps{Max5hPct: 90, Max7dPct: 50, BudgetUSDPerDay: 20}) {
 		t.Fatalf("caps = %+v", got)
 	}
 	files[SettingsFile] = `{"ai":{"quota":{"max_5h_pct":0}}}`
-	if b, _ = BundleFromFiles(files); b.Project.QuotaCaps() != (quota.Caps{Max7dPct: 70}) {
-		t.Fatalf("caps = %+v", b.Project.QuotaCaps())
+	if b, _ = BundleFromFiles(files); b.Project.AI.Quota != (quota.Caps{Max7dPct: 70}) {
+		t.Fatalf("caps = %+v", b.Project.AI.Quota)
 	}
 	files[SettingsFile] = `{"ai":{"quota":{"max_5h_pct":120}}}`
 	if _, err := BundleFromFiles(files); err == nil || !strings.Contains(err.Error(), "ai.quota.max_5h_pct") {

@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 var (
@@ -99,12 +100,18 @@ func (a *archiveSource) version() string {
 		}
 		return e
 	}
-	return shortSHA(a.st.SHA256)
+	return textutil.ShortSHA(a.st.SHA256)
 }
 
 func (a *archiveSource) stateFile() string { return filepath.Join(a.base, "state.json") }
 
+const (
+	archiveDownloadPrefix = "download-"
+	archiveExtractPrefix  = "extract-"
+)
+
 func (a *archiveSource) load() {
+	removeTemps(a.base, archiveDownloadPrefix, archiveExtractPrefix)
 	b, err := os.ReadFile(a.stateFile())
 	if err != nil {
 		return
@@ -167,11 +174,11 @@ func (a *archiveSource) fetch(ctx context.Context, token string) (func(context.C
 	case resp.StatusCode == http.StatusNotModified && a.loaded:
 		return nil, nil
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return nil, fmt.Errorf("%w (HTTP %d em %s)", errAuthRefused, resp.StatusCode, displayURL(a.url))
+		return nil, fmt.Errorf("%w (HTTP %d at %s)", errAuthRefused, resp.StatusCode, displayURL(a.url))
 	case resp.StatusCode != http.StatusOK:
 		return nil, fmt.Errorf("GET %s: HTTP %d", displayURL(a.url), resp.StatusCode)
 	}
-	f, err := os.CreateTemp(a.base, "download-")
+	f, err := os.CreateTemp(a.base, archiveDownloadPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +198,7 @@ func (a *archiveSource) fetch(ctx context.Context, token string) (func(context.C
 		a.saveState()
 		return nil, nil
 	}
-	tmp, err := os.MkdirTemp(a.base, "extract-")
+	tmp, err := os.MkdirTemp(a.base, archiveExtractPrefix)
 	if err != nil {
 		return nil, err
 	}

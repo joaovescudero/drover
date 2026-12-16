@@ -25,8 +25,10 @@ deny rule and then be denied `--continue`/`--abort`, leaving a detached HEAD
   (`set_base`) or because a developer retargeted the PR on the host
   (`followPRBase`). It replays only the run's own commits on the new base,
   force-pushes with `--force-with-lease` against the observed SHA and
-  retargets the PR. A conflicting replay falls back to `mergeIntoBase`,
-  leaving the conflicts to `git.sync_base`.
+  retargets the PR. A conflicting replay falls back to `mergeIntoBase`: a
+  clean merge is pushed at once when the branch is on origin (`pushOnNewBase`)
+  so CI runs on the new base; a conflicting merge is aborted and left to
+  `git.sync_base`.
 - Only the repo's `base_branch`/`base_branches` are allowed as bases.
 
 ## Consequences

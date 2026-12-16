@@ -33,10 +33,10 @@ func adfFieldToText(raw json.RawMessage) string {
 	if err := json.Unmarshal(raw, &n); err != nil {
 		return ""
 	}
-	return ADFToText(n)
+	return adfToText(n)
 }
 
-func ADFToText(n adfNode) string {
+func adfToText(n adfNode) string {
 	return strings.TrimSpace(renderBlock(n))
 }
 
@@ -273,7 +273,7 @@ var (
 	bulletRe  = regexp.MustCompile(`^\s*[-*]\s+(.*)$`)
 )
 
-func TextToADF(s string) adfNode {
+func textToADF(s string) adfNode {
 	doc := adfNode{Type: "doc", Version: 1}
 	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
 	var para []string

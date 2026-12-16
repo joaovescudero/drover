@@ -5,78 +5,61 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"time"
 
+	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
-func (s *Server) validateProjectSettings(ps *protocol.ProjectSettings) error {
+func (s *Server) checkProjectSettings(base *config.Bundle, id string, ps *protocol.ProjectSettings) error {
 	ps.Normalize()
 	if ps.Hosts != nil {
 		hs := slices.Compact(slices.Sorted(slices.Values(*ps.Hosts)))
-		for _, h := range hs {
-			if _, ok := s.cfg.Workers[h]; !ok {
-				return fmt.Errorf("hosts: unknown worker %q (server.yaml workers)", h)
-			}
-		}
-		if hs == nil {
-			hs = []string{}
-		}
+		hs = textutil.NonNil(hs)
 		ps.Hosts = &hs
 	}
-	if a := ps.AI; a != nil && a.Timeout != nil && *a.Timeout <= 0 {
-		return fmt.Errorf("ai.timeout must be > 0")
+	if err := config.ValidateExtras(ps.Skills, ps.MCPServers); err != nil {
+		return err
 	}
-	if a := ps.AI; a != nil && a.Quota != nil {
-		q := a.Quota
-		for k, v := range map[string]*float64{"max_5h_pct": q.Max5hPct, "max_7d_pct": q.Max7dPct} {
-			if v != nil && (*v < 0 || *v > 100) {
-				return fmt.Errorf("ai.quota.%s must be in (0,100] (0 = no cap)", k)
-			}
-		}
-		if q.BudgetUSDPerDay != nil && *q.BudgetUSDPerDay < 0 {
-			return fmt.Errorf("ai.quota.budget_usd_per_day must be >= 0")
+	b, err := s.effectiveBundle(base, id, *ps)
+	if err != nil {
+		return err
+	}
+	if ps.Autopilot != nil {
+		if err := b.Project.Autopilot.AutopilotLimits.Validate(); err != nil {
+			return fmt.Errorf("autopilot: %w", err)
 		}
 	}
-	if i := ps.Intake; i != nil {
-		if i.MaxConcurrent != nil && (*i.MaxConcurrent < 1 || *i.MaxConcurrent > 50) {
-			return fmt.Errorf("intake.max_concurrent must be between 1 and 50")
-		}
-		if i.Interval != nil && i.Interval.D() < 30*time.Second {
-			return fmt.Errorf("intake.interval must be >= 30s")
-		}
+	return nil
+}
+
+func projectFields(p *config.Project) *protocol.ProjectConfigFields {
+	ping := config.PingConfig{Times: []string{}, TZ: p.AI.Ping.Zone()}
+	if c := p.AI.Ping; c != nil {
+		ping.Enabled = c.Enabled
+		ping.Times = append(ping.Times, c.Times...)
 	}
-	if a := ps.Autopilot; a != nil {
-		for k, v := range map[string]*int{"max_active_tasks": a.MaxActiveTasks, "max_tasks_per_cycle": a.MaxTasksPerCycle, "max_tasks_per_day": a.MaxTasksPerDay} {
-			if v != nil && *v < 0 {
-				return fmt.Errorf("autopilot.%s must be >= 0", k)
-			}
-		}
-		if a.MaxUsagePct != nil && (*a.MaxUsagePct < 0 || *a.MaxUsagePct > 100) {
-			return fmt.Errorf("autopilot.max_usage_pct must be between 0 and 100")
-		}
-		if a.BudgetUSDPerDay != nil && *a.BudgetUSDPerDay < 0 {
-			return fmt.Errorf("autopilot.budget_usd_per_day must be >= 0")
-		}
-		if a.IdleInterval != nil && *a.IdleInterval <= 0 {
-			return fmt.Errorf("autopilot.idle_interval must be > 0")
-		}
+	skip := p.AI.Ping.SkipActive()
+	ping.SkipIfActive = &skip
+	f := &protocol.ProjectConfigFields{
+		Hosts: append([]string{}, p.Hosts...),
+		AI: protocol.ProjectAIFields{Model: p.AI.Model, FallbackModel: p.AI.FallbackModel, Timeout: p.AI.Timeout,
+			Ping: ping, Quota: p.AI.Quota},
+		Intake: p.Intake,
+		Ingest: protocol.ProjectIngestFields{Enabled: p.Ingest.Enabled, StartRun: p.Ingest.StartRun,
+			ReviewSpec: p.Ingest.ReviewSpecEnabled()},
+		Autopilot:      protocol.ProjectAutopilotFields{Enabled: p.Autopilot.Enabled, AutopilotLimits: p.Autopilot.AutopilotLimits},
+		ExternalWrites: p.ExternalWrites,
+		MCPServers:     p.AI.MCPServers,
 	}
-	if w := ps.ExternalWrites; w != nil {
-		switch w.Mode {
-		case "", "all", "internal":
-		default:
-			return fmt.Errorf("external_writes.mode must be all or internal")
-		}
+	for _, s := range p.Skills {
+		f.Skills = append(f.Skills, s.Name)
 	}
-	return validateExtras(ps.Skills, ps.MCPServers, "mcp_servers")
+	return f
 }
 
 func (s *Server) hProjectSettings(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.mu.RLock()
-	ent, ok := s.projects[id]
-	s.mu.RUnlock()
 	if r.Method == http.MethodDelete {
 		if _, err := s.store.SetProjectSettings(id, protocol.ProjectSettings{}); err != nil {
 			httpErr(w, 500, err.Error())
@@ -87,18 +70,6 @@ func (s *Server) hProjectSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, protocol.ProjectSettings{})
 		return
 	}
-	if !ok {
-		httpErr(w, 404, "unknown project "+id)
-		return
-	}
-	if ent.base == nil {
-		msg := "project config is invalid on disk; fix project.yaml first"
-		if ent.err != nil {
-			msg += ": " + ent.err.Error()
-		}
-		httpErr(w, 409, msg)
-		return
-	}
 	var ps protocol.ProjectSettings
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
@@ -106,20 +77,37 @@ func (s *Server) hProjectSettings(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, err.Error())
 		return
 	}
-	if err := s.validateProjectSettings(&ps); err != nil {
-		httpErr(w, 400, err.Error())
-		return
+	if out, ok := s.saveProjectSettings(w, id, ps); ok {
+		writeJSON(w, out)
 	}
-	if _, err := s.effectiveBundle(ent.base, id, ps); err != nil {
+}
+
+func (s *Server) saveProjectSettings(w http.ResponseWriter, id string, ps protocol.ProjectSettings) (protocol.ProjectSettings, bool) {
+	s.mu.RLock()
+	ent, ok := s.projects[id]
+	s.mu.RUnlock()
+	if !ok {
+		httpErr(w, 404, "unknown project "+id)
+		return ps, false
+	}
+	if ent.base == nil {
+		msg := "project config is invalid on disk; fix project.yaml first"
+		if ent.err != nil {
+			msg += ": " + ent.err.Error()
+		}
+		httpErr(w, 409, msg)
+		return ps, false
+	}
+	if err := s.checkProjectSettings(ent.base, id, &ps); err != nil {
 		httpErr(w, 400, err.Error())
-		return
+		return ps, false
 	}
 	out, err := s.store.SetProjectSettings(id, ps)
 	if err != nil {
 		httpErr(w, 500, err.Error())
-		return
+		return ps, false
 	}
 	s.log.Info("project settings saved", "project", id, "version", out.Version)
 	s.reloadProject(id)
-	writeJSON(w, out)
+	return out, true
 }

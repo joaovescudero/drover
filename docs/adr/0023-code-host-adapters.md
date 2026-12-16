@@ -25,7 +25,8 @@ fail:
 Adapters (`vcs.Provider`):
 
 - Authenticate with a personal or access token and poll; no apps, no webhooks.
-- `vcs.apiClient` caches GETs by ETag, because 304 answers do not count
+- `httpapi.Client` with `Options.ETagCache` (`httpapi.NewGitHub`, and
+  Bitbucket too) caches GETs by ETag, because 304 answers do not count
   against GitHub's rate limit.
 - `aggregateChecks` treats a missing or `stale` conclusion as pending, never
   as success. `GitHub.Merge` sends the checked head SHA, so GitHub refuses if
@@ -46,9 +47,9 @@ Engine:
 
 - `stepWaitChecks` counts a conflict only for the pushed head, and only when
   two consecutive polls see it.
-- `stepMerge` with `on_checks` jumps back to the checks step on `isHeadMoved`
-  (head only: "Base branch was modified" is not a head move) and on
-  `isChecksExpected`. Real conflicts still go to `on_failure`.
+- `stepMerge` with `on_checks` jumps back to the checks step on
+  `vcs.ErrHeadMoved` (head only: "Base branch was modified" is not a head move)
+  and on `vcs.ErrChecksExpected`, matched with `errors.Is`. Real conflicts still go to `on_failure`.
 - `isWorkflowScopeRefusal` detects the scope refusal. For a new branch,
   `pushAfterBaseMerge` merges the base and pushes once more; otherwise the
   push fails as an environment failure.

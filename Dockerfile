@@ -20,7 +20,7 @@ ARG TARGETOS=linux
 ARG TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags "-s -w -X github.com/joaovescudero/drover/internal/worker.Version=${VERSION}" \
+    go build -trimpath -ldflags "-s -w -X github.com/joaovescudero/drover/internal/buildinfo.version=${VERSION}" \
       -o /out/drover ./cmd/drover
 # Worker binaries the server distributes (workers update themselves from
 # GET /api/worker/binary/{os}/{arch}; see README "Worker updates").
@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do \
       os=${t%/*}; arch=${t#*/}; \
       CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
-      go build -trimpath -ldflags "-s -w -X github.com/joaovescudero/drover/internal/worker.Version=${VERSION}" \
+      go build -trimpath -ldflags "-s -w -X github.com/joaovescudero/drover/internal/buildinfo.version=${VERSION}" \
         -o /out/workers/drover-$os-$arch ./cmd/drover || exit 1; \
     done
 

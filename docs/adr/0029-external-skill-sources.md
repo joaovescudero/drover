@@ -20,8 +20,9 @@ and must not be fetched again on every run.
 - `config.SkillSource` is `command` (`run`, `timeout`, default
   `SkillSourceDefaultTimeout` = 5m, allowed 10s–30m) or `git` (`url`, `ref`
   default `main`, relative `path` without `..`). The server validates and
-  fills defaults in `validateSkillSource`; git URLs must be https, ssh or
-  scp-like, without credentials.
+  fills defaults in `config.ValidateExtras` (`SkillSource.validate`), for
+  project and worker settings; git URLs must be https, ssh or scp-like,
+  without credentials.
 - `skillsrc` materializes an entry. It runs the command (or clones the repo)
   in an empty temp dir with a throwaway `HOME` and config dirs, so `-g`
   installs and tool caches never reach the real or the project's `HOME`. It
@@ -34,8 +35,9 @@ and must not be fetched again on every run.
   written, so a crash mid-fetch never counts. Fetches of the same dir are
   serialised inside the worker process. `Prune` removes dirs whose key is no
   longer listed and that were not used for an hour, since an older run may
-  still be copying one. Project entries are cached under
-  `<workspace>/skills-src`; host entries under `Extras.SkillsCache`.
+  still be copying one. Project entries are cached under `Layout.SkillsSrc()`
+  (`<workspace root>/skills-src`); host entries under
+  `workspace.HostSkillsSrc` (`<data>/host-skills-src`, `Extras.SkillsCache`).
 - `agent.New` installs external entries from the cache only; when one is not
   cached it leaves the installed skills alone. The engine's `ensureSkills`
   runs once per `Execute`, after `host_setup` and before the first step,

@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 type adminStatusEnv struct {
@@ -82,7 +84,7 @@ func (e *adminStatusEnv) run(id string) *protocol.Run {
 
 func (e *adminStatusEnv) create(status string) *protocol.Run {
 	e.t.Helper()
-	r, err := e.s.store.CreateRun("acme", "ACME-"+status, "t", "", "", status, []byte(`{"key":"ACME-1"}`))
+	r, err := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "ACME-" + status, Title: "t"}, Status: status})
 	if err != nil || r == nil {
 		e.t.Fatalf("create run: %v", err)
 	}
@@ -91,7 +93,7 @@ func (e *adminStatusEnv) create(status string) *protocol.Run {
 
 func TestCancelLeasedRunSetsFlag(t *testing.T) {
 	e := newAdminStatusEnv(t)
-	run := e.create(protocol.StatusQueued)
+	run := e.create(model.StatusQueued)
 	var lr protocol.LeaseResponse
 	if code := e.post(e.w1Tok, "/api/worker/lease", protocol.LeaseRequest{Projects: []string{"acme"}}, &lr); code != 200 || lr.Run == nil || lr.Run.ID != run.ID {
 		t.Fatalf("lease: %d %+v", code, lr.Run)
@@ -99,7 +101,7 @@ func TestCancelLeasedRunSetsFlag(t *testing.T) {
 	if code := e.admin(run.ID, "cancel"); code != 204 {
 		t.Fatalf("cancel = %d", code)
 	}
-	if r := e.run(run.ID); r.Status != protocol.StatusRunning || r.WorkerID != "w1" {
+	if r := e.run(run.ID); r.Status != model.StatusRunning || r.WorkerID != "w1" {
 		t.Fatalf("after cancel: %+v", r)
 	}
 	var hb protocol.HeartbeatResponse
@@ -113,14 +115,14 @@ func TestCancelLeasedRunSetsFlag(t *testing.T) {
 	if code := e.post(e.adminTok, "/api/runs/"+run.ID+"/retry", protocol.RetryRequest{FromStep: "refine"}, nil); code != 409 {
 		t.Fatalf("retry running = %d", code)
 	}
-	if r := e.run(run.ID); r.Status != protocol.StatusRunning || r.StartStep != "" {
+	if r := e.run(run.ID); r.Status != model.StatusRunning || r.StartStep != "" {
 		t.Fatalf("after retry: %+v", r)
 	}
 	if c, _ := e.s.store.Control(run.ID); !c.Cancelled {
 		t.Fatal("failed retry dropped the cancel flag")
 	}
 
-	if err := e.s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusCancelled}); err != nil {
+	if err := e.s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: model.StatusCancelled}); err != nil {
 		t.Fatal(err)
 	}
 	if code := e.admin(run.ID, "cancel"); code != 409 {
@@ -129,7 +131,7 @@ func TestCancelLeasedRunSetsFlag(t *testing.T) {
 	if code := e.post(e.adminTok, "/api/runs/"+run.ID+"/retry", protocol.RetryRequest{FromStep: "refine"}, nil); code != 204 {
 		t.Fatalf("retry terminal = %d", code)
 	}
-	if r := e.run(run.ID); r.Status != protocol.StatusQueued || r.StartStep != "refine" {
+	if r := e.run(run.ID); r.Status != model.StatusQueued || r.StartStep != "refine" {
 		t.Fatalf("after retry: %+v", r)
 	}
 	if c, _ := e.s.store.Control(run.ID); c.Cancelled {
@@ -139,25 +141,25 @@ func TestCancelLeasedRunSetsFlag(t *testing.T) {
 
 func TestCancelThenStartConflicts(t *testing.T) {
 	e := newAdminStatusEnv(t)
-	run := e.create(protocol.StatusPending)
+	run := e.create(model.StatusPending)
 	if code := e.admin(run.ID, "cancel"); code != 204 {
 		t.Fatalf("cancel = %d", code)
 	}
 	if code := e.admin(run.ID, "start"); code != 409 {
 		t.Fatalf("start = %d", code)
 	}
-	if r := e.run(run.ID); r.Status != protocol.StatusCancelled {
+	if r := e.run(run.ID); r.Status != model.StatusCancelled {
 		t.Fatalf("status = %s", r.Status)
 	}
 }
 
 func TestStartPendingRun(t *testing.T) {
 	e := newAdminStatusEnv(t)
-	run := e.create(protocol.StatusPending)
+	run := e.create(model.StatusPending)
 	if code := e.admin(run.ID, "start"); code != 204 {
 		t.Fatalf("start = %d", code)
 	}
-	if r := e.run(run.ID); r.Status != protocol.StatusQueued {
+	if r := e.run(run.ID); r.Status != model.StatusQueued {
 		t.Fatalf("status = %s", r.Status)
 	}
 	if code := e.admin(run.ID, "start"); code != 409 {

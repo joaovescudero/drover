@@ -1,4 +1,4 @@
-package vcs
+package httpapi
 
 import (
 	"context"
@@ -47,15 +47,15 @@ func (es *etagServer) bump(p string) {
 	es.mu.Unlock()
 }
 
-func newCapClient(srv *httptest.Server, n int) *apiClient {
-	c := newAPIClient(srv.URL, nil)
-	c.cacheCap = n
+func newCapClient(srv *httptest.Server, n int) *Client {
+	c := New(srv.URL, Options{ETagCache: true})
+	c.cache = newETagCache(n)
 	return c
 }
 
-func get(t *testing.T, c *apiClient, p string) {
+func get(t *testing.T, c *Client, p string) {
 	t.Helper()
-	body, _, err := c.raw(context.Background(), http.MethodGet, p, nil, nil)
+	body, _, err := c.send(context.Background(), http.MethodGet, p, nil, nil, true)
 	if err != nil {
 		t.Fatalf("GET %s: %v", p, err)
 	}
@@ -64,17 +64,17 @@ func get(t *testing.T, c *apiClient, p string) {
 	}
 }
 
-func cached(c *apiClient, p string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, ok := c.idx[c.url(p)]
+func cached(c *Client, p string) bool {
+	c.cache.mu.Lock()
+	defer c.cache.mu.Unlock()
+	_, ok := c.cache.idx[c.url(p)]
 	return ok
 }
 
-func cacheLen(c *apiClient) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.ll.Len()
+func cacheLen(c *Client) int {
+	c.cache.mu.Lock()
+	defer c.cache.mu.Unlock()
+	return c.cache.ll.Len()
 }
 
 func TestETagCacheRecentlyUsedSurvives(t *testing.T) {
@@ -139,16 +139,16 @@ func TestETagCacheCapacityBound(t *testing.T) {
 			t.Fatalf("cache len = %d after %s, want <= 3", n, p)
 		}
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.ll.Len() != 3 || len(c.idx) != 3 {
-		t.Errorf("list len = %d, index len = %d, want 3", c.ll.Len(), len(c.idx))
+	c.cache.mu.Lock()
+	defer c.cache.mu.Unlock()
+	if c.cache.ll.Len() != 3 || len(c.cache.idx) != 3 {
+		t.Errorf("list len = %d, index len = %d, want 3", c.cache.ll.Len(), len(c.cache.idx))
 	}
 }
 
 func TestETagCacheDefaultCapacity(t *testing.T) {
-	c := newAPIClient("http://example.invalid", nil)
-	if c.cacheCap != maxCacheEntries {
-		t.Errorf("cacheCap = %d, want %d", c.cacheCap, maxCacheEntries)
+	c := New("http://example.invalid", Options{ETagCache: true})
+	if c.cache.cap != maxCacheEntries {
+		t.Errorf("cache cap = %d, want %d", c.cache.cap, maxCacheEntries)
 	}
 }

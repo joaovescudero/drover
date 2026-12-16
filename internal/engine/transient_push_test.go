@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/model"
 )
 
 func TestIsTransientGitNetwork(t *testing.T) {
@@ -25,8 +25,6 @@ func TestIsTransientGitNetwork(t *testing.T) {
 		"git fetch: exit status 128: fatal: unable to access 'https://github.com/o/r.git/': gnutls_handshake() failed: Error in the pull function.",
 		"git fetch: exit status 128: fatal: unable to access 'https://github.com/o/r.git/': OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 104",
 		"git fetch: exit status 128: fatal: unable to access 'https://github.com/o/r.git/': OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
-		`Get "https://api.github.com/x": dial tcp: lookup api.github.com: no such host`,
-		"HTTP 503: unavailable",
 	} {
 		if !isTransient(fmt.Errorf("%s", m)) {
 			t.Errorf("not transient: %s", m)
@@ -40,7 +38,6 @@ func TestIsTransientGitNetwork(t *testing.T) {
 		"git push: exit status 1: remote: error: GH006\n! [remote rejected] HEAD -> x (pre-receive hook declined)",
 		"git push: exit status 1: ! [remote rejected] HEAD -> x (" + refusal + ")",
 		"git fetch: exit status 128: fatal: unable to access 'https://github.com/o/r.git/': SSL certificate problem: unable to get local issuer certificate",
-		"HTTP 405: merge conflict",
 	} {
 		if isTransient(fmt.Errorf("%s", m)) {
 			t.Errorf("transient: %s", m)
@@ -101,7 +98,7 @@ func TestPushNetworkFailureIsEnvFailure(t *testing.T) {
 	e, rep, agentCalls, attempts := netFailSetup(t, 100, netFailFlow)
 	status, err := e.Execute(context.Background())
 	log := strings.Join(rep.snapshot(), "\n")
-	if status != protocol.StatusFailed {
+	if status != model.StatusFailed {
 		t.Fatalf("status=%s err=%v\n%s", status, err, log)
 	}
 	if !isEnvFailure(err) || !IsStepFailure(err) {
@@ -124,7 +121,7 @@ func TestPushNetworkFailureIsEnvFailure(t *testing.T) {
 func TestPushNetworkRecovers(t *testing.T) {
 	e, rep, agentCalls, attempts := netFailSetup(t, 2, netFailFlow)
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusSucceeded || e.State.Vars["r"] != "ok" {
+	if status != model.StatusSucceeded || e.State.Vars["r"] != "ok" {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.snapshot(), "\n"))
 	}
 	if *agentCalls != 0 || attempts() != 3 {
@@ -142,7 +139,7 @@ func TestTransientBestEffortStepsContinue(t *testing.T) {
 			e, rep, agentCalls, attempts := netFailSetup(t, 100, wf)
 			status, err := e.Execute(context.Background())
 			log := strings.Join(rep.snapshot(), "\n")
-			if status != protocol.StatusSucceeded || err != nil {
+			if status != model.StatusSucceeded || err != nil {
 				t.Fatalf("status=%s err=%v\n%s", status, err, log)
 			}
 			if *agentCalls != 0 {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,11 +30,6 @@ const (
 )
 
 const (
-	EnvSandbox    = protocol.DeviceEnvSandbox
-	EnvProduction = protocol.DeviceEnvProduction
-)
-
-const (
 	TokenTTL       = 45 * time.Minute
 	RequestTimeout = 15 * time.Second
 	MaxCollapseID  = 64
@@ -45,7 +41,6 @@ const (
 	ReasonBadDeviceToken         = "BadDeviceToken"
 	ReasonDeviceTokenNotForTopic = "DeviceTokenNotForTopic"
 	ReasonExpiredProviderToken   = "ExpiredProviderToken"
-	ReasonInvalidProviderToken   = "InvalidProviderToken"
 )
 
 const (
@@ -75,8 +70,42 @@ type Result struct {
 	RetryAfter time.Duration
 }
 
-type Sender interface {
-	Send(ctx context.Context, n Notification) (Result, error)
+type Outcome int
+
+const (
+	Delivered Outcome = iota
+	Retry
+	DropToken
+	DropIfStale
+	Fatal
+)
+
+func Classify(res Result, err error) Outcome {
+	switch {
+	case err != nil, res.Status == http.StatusTooManyRequests, res.Status >= 500:
+		return Retry
+	case res.Status == http.StatusOK:
+		return Delivered
+	case res.Status == http.StatusGone && (res.Reason == ReasonUnregistered || res.Reason == ReasonExpiredToken):
+		return DropIfStale
+	case res.Status == http.StatusBadRequest && (res.Reason == ReasonBadDeviceToken || res.Reason == ReasonDeviceTokenNotForTopic):
+		return DropToken
+	}
+	return Fatal
+}
+
+const (
+	MaxRetries    = 3
+	backoffBase   = time.Second
+	maxRetryAfter = time.Minute
+)
+
+func Backoff(n int, retryAfter time.Duration) time.Duration {
+	if retryAfter > 0 {
+		return min(retryAfter, maxRetryAfter)
+	}
+	d := backoffBase << (n - 1)
+	return d/2 + rand.N(d)
 }
 
 type Config struct {
@@ -176,8 +205,8 @@ func (a *APNs) Send(ctx context.Context, n Notification) (Result, error) {
 func (a *APNs) send(ctx context.Context, n Notification) (Result, string, error) {
 	base := a.ProductionURL
 	switch n.Environment {
-	case EnvProduction:
-	case EnvSandbox:
+	case protocol.DeviceEnvProduction:
+	case protocol.DeviceEnvSandbox:
 		base = a.SandboxURL
 	default:
 		return Result{}, "", fmt.Errorf("unknown environment %q", n.Environment)

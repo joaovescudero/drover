@@ -22,6 +22,12 @@ import (
 	"github.com/joaovescudero/drover/internal/store"
 )
 
+func (h *hub) Len() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.subs)
+}
+
 type streamEnv struct {
 	s     *Server
 	ts    *httptest.Server
@@ -233,7 +239,7 @@ func TestStreamAuth(t *testing.T) {
 
 func TestStreamHeadersPaddingHello(t *testing.T) {
 	e := newStreamEnv(t)
-	run, _ := e.s.store.CreateRun("acme", "A-1", "", "", "", protocol.StatusPending, nil)
+	run, _ := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1"}, Status: model.StatusPending})
 	c := e.open(t, "", "")
 	h := c.resp.Header
 	if h.Get("Content-Type") != "text/event-stream" || h.Get("Cache-Control") != "no-cache" || h.Get("X-Accel-Buffering") != "no" {
@@ -261,7 +267,7 @@ func TestStreamHeadersPaddingHello(t *testing.T) {
 func TestStreamRunChanges(t *testing.T) {
 	e := newStreamEnv(t)
 	st := e.s.store
-	run, err := st.CreateRun("acme", "A-1", "", "", "", protocol.StatusPending, nil)
+	run, err := st.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1"}, Status: model.StatusPending})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,16 +285,16 @@ func TestStreamRunChanges(t *testing.T) {
 		}
 		last = cur.change
 	}
-	if err := st.SetStatus(run.ID, store.AnyStatus, protocol.StatusQueued, "", "go"); err != nil {
+	if err := st.SetStatus(run.ID, anyStatus, model.StatusQueued, "go"); err != nil {
 		t.Fatal(err)
 	}
-	expect("queued", func(r protocol.Run) bool { return r.Status == protocol.StatusQueued })
-	leased, err := st.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil)
+	expect("queued", func(r protocol.Run) bool { return r.Status == model.StatusQueued })
+	leased, err := st.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil, store.Yield{})
 	if err != nil || leased == nil {
 		t.Fatalf("lease %v %v", leased, err)
 	}
-	expect("running", func(r protocol.Run) bool { return r.Status == protocol.StatusRunning && r.WorkerID == "w1" })
-	if err := st.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "gate", WaitingFor: "approval", Message: "go?"}); err != nil {
+	expect("running", func(r protocol.Run) bool { return r.Status == model.StatusRunning && r.WorkerID == "w1" })
+	if err := st.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "gate", WaitingFor: "approval", Message: "go?"}); err != nil {
 		t.Fatal(err)
 	}
 	expect("waiting", func(r protocol.Run) bool { return r.WaitingFor == "approval" && r.Message == "go?" && r.State == nil })
@@ -377,13 +383,13 @@ func TestStreamWorkerChanges(t *testing.T) {
 func TestStreamRunEvents(t *testing.T) {
 	e := newStreamEnv(t)
 	st := e.s.store
-	a, _ := st.CreateRun("acme", "A-1", "", "", "", protocol.StatusPending, nil)
-	b, _ := st.CreateRun("acme", "B-1", "", "", "", protocol.StatusPending, nil)
+	a, _ := st.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1"}, Status: model.StatusPending})
+	b, _ := st.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "B-1"}, Status: model.StatusPending})
 	c := e.open(t, "?run="+a.ID, "")
 	c.until(t, func(m sseMsg) bool { return m.event == "hello" })
-	st.AddEvents(a.ID, []protocol.Event{{Kind: "info", Message: "a1"}, {Kind: "info", Message: "a2"}})
-	st.AddEvents(b.ID, []protocol.Event{{Kind: "info", Message: "b1"}})
-	st.AddEvents(a.ID, []protocol.Event{{Kind: "info", Message: "a3"}})
+	st.AddEvents(a.ID, []protocol.Event{{Kind: protocol.EventInfo, Message: "a1"}, {Kind: protocol.EventInfo, Message: "a2"}})
+	st.AddEvents(b.ID, []protocol.Event{{Kind: protocol.EventInfo, Message: "b1"}})
+	st.AddEvents(a.ID, []protocol.Event{{Kind: protocol.EventInfo, Message: "a3"}})
 	var got []string
 	var lastEv int64
 	for len(got) < 3 {
@@ -408,11 +414,11 @@ func TestStreamRunEvents(t *testing.T) {
 func TestStreamResume(t *testing.T) {
 	e := newStreamEnv(t)
 	st := e.s.store
-	run, _ := st.CreateRun("acme", "A-1", "", "", "", protocol.StatusPending, nil)
+	run, _ := st.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1"}, Status: model.StatusPending})
 	var runs []string
 	const writes = 60
 	for i := 0; i < writes; i++ {
-		r, _ := st.CreateRun("acme", fmt.Sprintf("R-%d", i), "", "", "", protocol.StatusPending, nil)
+		r, _ := st.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: fmt.Sprintf("R-%d", i)}, Status: model.StatusPending})
 		runs = append(runs, r.ID)
 	}
 	c1 := e.open(t, "?run="+run.ID, "")
@@ -420,10 +426,10 @@ func TestStreamResume(t *testing.T) {
 
 	write := func(i int) {
 		id := runs[i]
-		if err := st.SetStatus(id, store.AnyStatus, protocol.StatusPending, "", fmt.Sprintf("m%d", i)); err != nil {
+		if err := st.SetStatus(id, anyStatus, model.StatusPending, fmt.Sprintf("m%d", i)); err != nil {
 			t.Error(err)
 		}
-		st.AddEvents(run.ID, []protocol.Event{{Kind: "info", Message: fmt.Sprintf("e%d", i)}})
+		st.AddEvents(run.ID, []protocol.Event{{Kind: protocol.EventInfo, Message: fmt.Sprintf("e%d", i)}})
 	}
 	seenChanges := map[int64]int{}
 	seenEvents := map[int64]int{}
@@ -495,7 +501,7 @@ func TestStreamReset(t *testing.T) {
 	e := newStreamEnv(t)
 	st := e.s.store
 	for i := 0; i < 5; i++ {
-		st.CreateRun("acme", fmt.Sprintf("R-%d", i), "", "", "", protocol.StatusPending, nil)
+		st.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: fmt.Sprintf("R-%d", i)}, Status: model.StatusPending})
 	}
 	expectReset := func(name, query, id string) {
 		t.Helper()
@@ -569,12 +575,12 @@ func TestStreamSlowClient(t *testing.T) {
 	big := strings.Repeat("x", 128<<10)
 	var ids []string
 	for i := 0; i < 400; i++ {
-		r, err := st.CreateRun("acme", fmt.Sprintf("S-%d", i), "", "", "", protocol.StatusPending, nil)
+		r, err := st.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: fmt.Sprintf("S-%d", i)}, Status: model.StatusPending})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, r.ID)
-		if err := st.SetStatus(r.ID, store.AnyStatus, protocol.StatusPending, "", big); err != nil {
+		if err := st.SetStatus(r.ID, anyStatus, model.StatusPending, big); err != nil {
 			t.Fatal(err)
 		}
 		fast.until(t, func(m sseMsg) bool {
@@ -585,7 +591,7 @@ func TestStreamSlowClient(t *testing.T) {
 		}
 	}
 	waitHubLen(t, e.s, 1)
-	st.SetStatus(ids[0], store.AnyStatus, protocol.StatusQueued, "", "after")
+	st.SetStatus(ids[0], anyStatus, model.StatusQueued, "after")
 	fast.until(t, func(m sseMsg) bool { return m.event == "run" && strings.Contains(m.data, `"message":"after"`) })
 }
 

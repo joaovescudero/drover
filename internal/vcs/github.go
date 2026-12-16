@@ -2,10 +2,8 @@ package vcs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -16,27 +14,24 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/httpapi"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/secrets"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const (
-	defaultGitHubAPI = "https://api.github.com"
-	maxSummary       = 4 << 10
-	maxLogTail       = 8 << 10
-	logTailLines     = 150
-	maxLogFetches    = 3
+	maxSummary    = 4 << 10
+	maxLogTail    = 8 << 10
+	logTailLines  = 150
+	maxLogFetches = 3
 )
 
 type GitHub struct {
 	owner, repo string
-	base        string
-	baseBranch  string
-	gqlURL      string
-	webHost     string
 	token       string
 	gitUser     string
-	api         *apiClient
+	api         *httpapi.GitHub
 
 	logMu    sync.Mutex
 	logCache map[int64]string
@@ -44,12 +39,9 @@ type GitHub struct {
 
 var _ Provider = (*GitHub)(nil)
 
-func NewGitHub(cfg config.RepoConfig, sec *secrets.Resolver) (*GitHub, error) {
+func newGitHub(cfg config.RepoConfig, sec *secrets.Resolver) (*GitHub, error) {
 	if cfg.Owner == "" || cfg.Repo == "" {
 		return nil, fmt.Errorf("github repo %s: owner and repo are required", cfg.Name)
-	}
-	if sec == nil {
-		sec = secrets.NewStatic("", nil)
 	}
 	token, err := sec.Resolve(cfg.Token)
 	if err != nil {
@@ -63,45 +55,21 @@ func NewGitHub(cfg config.RepoConfig, sec *secrets.Resolver) (*GitHub, error) {
 		return nil, fmt.Errorf("github repo %s: git_user: %w", cfg.Name, err)
 	}
 	if gitUser == "" {
-		gitUser = "x-access-token"
+		gitUser = httpapi.GitTokenUser
 	}
-	base := strings.TrimRight(cfg.APIURL, "/")
-	if base == "" {
-		base = defaultGitHubAPI
+	api, err := httpapi.NewGitHub(cfg.APIURL, token)
+	if err != nil {
+		return nil, fmt.Errorf("github repo %s: %w", cfg.Name, err)
 	}
-	bu, err := url.Parse(base)
-	if err != nil || bu.Host == "" {
-		return nil, fmt.Errorf("github repo %s: invalid api_url", cfg.Name)
-	}
-	gql := base + "/graphql"
-	if strings.HasSuffix(bu.Path, "/api/v3") {
-		gql = strings.TrimSuffix(base, "/v3") + "/graphql"
-	}
-	webHost := bu.Host
-	if h, ok := strings.CutPrefix(webHost, "api."); ok {
-		webHost = h
-	}
-	baseBranch := cfg.BaseBranch
-	if baseBranch == "" {
-		baseBranch = "main"
-	}
-	g := &GitHub{
-		owner: cfg.Owner, repo: cfg.Repo, base: base, baseBranch: baseBranch,
-		gqlURL: gql, webHost: webHost, token: token, gitUser: gitUser,
+	return &GitHub{
+		owner: cfg.Owner, repo: cfg.Repo,
+		token: token, gitUser: gitUser, api: api,
 		logCache: map[int64]string{},
-	}
-	g.api = newAPIClient(base, func(r *http.Request) {
-		r.Header.Set("Authorization", "Bearer "+token)
-		r.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		if r.Header.Get("Accept") == "application/json" {
-			r.Header.Set("Accept", "application/vnd.github+json")
-		}
-	})
-	return g, nil
+	}, nil
 }
 
 func (g *GitHub) CloneURL() string {
-	return fmt.Sprintf("https://%s/%s/%s.git", g.webHost, g.owner, g.repo)
+	return fmt.Sprintf("https://%s/%s/%s.git", g.api.WebHost(), g.owner, g.repo)
 }
 
 func (g *GitHub) GitCredentials() (string, string) { return g.gitUser, g.token }
@@ -131,17 +99,17 @@ type ghPR struct {
 
 func (p *ghPR) toModel() *model.PullRequest {
 	merged := p.Merged || p.MergedAt != nil
-	state := "open"
+	state := model.PROpen
 	switch {
 	case merged:
-		state = "merged"
+		state = model.PRMerged
 	case p.State == "closed":
-		state = "closed"
+		state = model.PRClosed
 	}
 	return &model.PullRequest{
 		ID: strconv.Itoa(p.Number), Number: p.Number, URL: p.HTMLURL, Title: p.Title,
 		Branch: p.Head.Ref, Base: p.Base.Ref, State: state, HeadSHA: p.Head.SHA,
-		Draft: p.Draft, Merged: merged, Conflicts: state == "open" && p.MergeableState == "dirty",
+		Draft: p.Draft, Merged: merged, Conflicts: state == model.PROpen && p.MergeableState == "dirty",
 		Body: p.Body,
 	}
 }
@@ -149,7 +117,7 @@ func (p *ghPR) toModel() *model.PullRequest {
 func (g *GitHub) FindOpenPR(ctx context.Context, branch string) (*model.PullRequest, error) {
 	q := url.Values{"head": {g.owner + ":" + branch}, "state": {"open"}, "per_page": {"10"}}
 	var prs []ghPR
-	if _, err := g.api.do(ctx, http.MethodGet, g.repoPath("/pulls?%s", q.Encode()), nil, &prs); err != nil {
+	if _, err := g.api.Do(ctx, http.MethodGet, g.repoPath("/pulls?%s", q.Encode()), nil, &prs); err != nil {
 		return nil, err
 	}
 	for i := range prs {
@@ -161,15 +129,11 @@ func (g *GitHub) FindOpenPR(ctx context.Context, branch string) (*model.PullRequ
 }
 
 func (g *GitHub) OpenPR(ctx context.Context, opts model.PROptions) (*model.PullRequest, error) {
-	base := opts.Base
-	if base == "" {
-		base = g.baseBranch
-	}
-	in := map[string]any{"title": opts.Title, "body": opts.Body, "head": opts.Branch, "base": base, "draft": opts.Draft}
+	in := map[string]any{"title": opts.Title, "body": opts.Body, "head": opts.Branch, "base": opts.Base, "draft": opts.Draft}
 	var pr ghPR
-	_, err := g.api.do(ctx, http.MethodPost, g.repoPath("/pulls"), in, &pr)
+	_, err := g.api.Do(ctx, http.MethodPost, g.repoPath("/pulls"), in, &pr)
 	if err != nil {
-		var ae *APIError
+		var ae *httpapi.APIError
 		if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(ae.Body), "already exists") {
 			existing, ferr := g.FindOpenPR(ctx, opts.Branch)
 			if ferr == nil && existing != nil {
@@ -182,29 +146,15 @@ func (g *GitHub) OpenPR(ctx context.Context, opts model.PROptions) (*model.PullR
 }
 
 func (g *GitHub) GetPR(ctx context.Context, id string) (*model.PullRequest, error) {
-	n, err := strconv.Atoi(strings.TrimPrefix(id, "#"))
+	n, err := parsePRID("github", id)
 	if err != nil {
-		return nil, fmt.Errorf("github: invalid PR id %q", id)
+		return nil, err
 	}
 	var pr ghPR
-	if _, err := g.api.do(ctx, http.MethodGet, g.repoPath("/pulls/%d", n), nil, &pr); err != nil {
+	if _, err := g.api.Do(ctx, http.MethodGet, g.repoPath("/pulls/%d", n), nil, &pr); err != nil {
 		return nil, err
 	}
 	return pr.toModel(), nil
-}
-
-func (g *GitHub) prNumber(pr *model.PullRequest) (int, error) {
-	if pr == nil {
-		return 0, fmt.Errorf("github: nil pull request")
-	}
-	if pr.Number > 0 {
-		return pr.Number, nil
-	}
-	n, err := strconv.Atoi(pr.ID)
-	if err != nil {
-		return 0, fmt.Errorf("github: invalid PR id %q", pr.ID)
-	}
-	return n, nil
 }
 
 var linkNextRe = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="next"`)
@@ -218,11 +168,11 @@ func nextLink(h http.Header) string {
 	return ""
 }
 
-func getAll[T any](ctx context.Context, c *apiClient, first string, maxPages int, each func(T)) error {
+func getAll[T any](ctx context.Context, c *httpapi.GitHub, first string, maxPages int, each func(T)) error {
 	next := first
 	for page := 0; next != "" && page < maxPages; page++ {
 		var v T
-		h, err := c.do(ctx, http.MethodGet, next, nil, &v)
+		h, err := c.Do(ctx, http.MethodGet, next, nil, &v)
 		if err != nil {
 			return err
 		}
@@ -267,7 +217,7 @@ func (g *GitHub) Checks(ctx context.Context, pr *model.PullRequest) (model.Check
 		sha = pr.HeadSHA
 	}
 	if sha == "" {
-		n, err := g.prNumber(pr)
+		n, err := prNumber("github", pr)
 		if err != nil {
 			return model.CheckStatus{}, err
 		}
@@ -289,7 +239,7 @@ func (g *GitHub) Checks(ctx context.Context, pr *model.PullRequest) (model.Check
 			if c.URL == "" {
 				c.URL = cr.DetailsURL
 			}
-			if cr.Status == "completed" && isFailedConclusion(cr.Conclusion) {
+			if c.Failed() {
 				c.Summary = checkSummary(cr.Output.Title, cr.Output.Summary)
 				if cr.App.Slug == "github-actions" && logFetches < maxLogFetches {
 					logFetches++
@@ -309,19 +259,19 @@ func (g *GitHub) Checks(ctx context.Context, pr *model.PullRequest) (model.Check
 	}
 
 	var cs ghCombinedStatus
-	if _, err := g.api.do(ctx, http.MethodGet, g.repoPath("/commits/%s/status?per_page=100", sha), nil, &cs); err != nil {
+	if _, err := g.api.Do(ctx, http.MethodGet, g.repoPath("/commits/%s/status?per_page=100", sha), nil, &cs); err != nil {
 		return model.CheckStatus{}, err
 	}
 	for _, s := range cs.Statuses {
 		c := model.Check{Name: s.Context, URL: s.TargetURL}
 		switch s.State {
 		case "pending":
-			c.Status = "in_progress"
+			c.Status = model.CheckInProgress
 		case "success":
-			c.Status, c.Conclusion = "completed", "success"
+			c.Status, c.Conclusion = model.CheckCompleted, model.ConclusionSuccess
 		default:
-			c.Status, c.Conclusion = "completed", "failure"
-			c.Summary = truncate(s.Description, maxSummary)
+			c.Status, c.Conclusion = model.CheckCompleted, model.ConclusionFailure
+			c.Summary = textutil.Truncate(s.Description, maxSummary)
 		}
 		checks = append(checks, c)
 	}
@@ -336,7 +286,7 @@ func checkSummary(title, summary string) string {
 		}
 		s += sm
 	}
-	return truncate(s, maxSummary)
+	return textutil.Truncate(s, maxSummary)
 }
 
 func actionsJobID(cr ghCheckRun) int64 {
@@ -363,26 +313,12 @@ func (g *GitHub) jobLogTail(ctx context.Context, jobID int64) string {
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.api.url(g.repoPath("/actions/jobs/%d/logs", jobID)), nil)
+	data, _, err := g.api.Raw(ctx, http.MethodGet, g.repoPath("/actions/jobs/%d/logs", jobID), nil, nil)
 	if err != nil {
 		return ""
 	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Authorization", "Bearer "+g.token)
-	resp, err := g.api.hc.Do(req)
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return ""
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return ""
-	}
-	tail := lastLines(logTimestampRe.ReplaceAllString(string(data), ""), logTailLines)
-	tail = truncateTail(tail, maxLogTail)
+	tail := textutil.LastLines(logTimestampRe.ReplaceAllString(string(data), ""), logTailLines)
+	tail = textutil.Tail(tail, maxLogTail)
 	g.logMu.Lock()
 	if len(g.logCache) > 256 {
 		g.logCache = map[int64]string{}
@@ -390,15 +326,6 @@ func (g *GitHub) jobLogTail(ctx context.Context, jobID int64) string {
 	g.logCache[jobID] = tail
 	g.logMu.Unlock()
 	return tail
-}
-
-func lastLines(s string, n int) string {
-	s = strings.TrimRight(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
-	lines := strings.Split(s, "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return strings.Join(lines, "\n")
 }
 
 type ghReview struct {
@@ -425,7 +352,7 @@ func (g *GitHub) listReviews(ctx context.Context, n int) ([]ghReview, error) {
 }
 
 func (g *GitHub) Reviews(ctx context.Context, pr *model.PullRequest) ([]model.Review, error) {
-	n, err := g.prNumber(pr)
+	n, err := prNumber("github", pr)
 	if err != nil {
 		return nil, err
 	}
@@ -500,7 +427,7 @@ type ghThreadsResp struct {
 }
 
 func (g *GitHub) Comments(ctx context.Context, pr *model.PullRequest) ([]model.Comment, error) {
-	n, err := g.prNumber(pr)
+	n, err := prNumber("github", pr)
 	if err != nil {
 		return nil, err
 	}
@@ -510,7 +437,7 @@ func (g *GitHub) Comments(ctx context.Context, pr *model.PullRequest) ([]model.C
 	for page := 0; page < 20; page++ {
 		var resp ghThreadsResp
 		vars := map[string]any{"owner": g.owner, "name": g.repo, "number": n, "after": after}
-		if err := g.graphql(ctx, reviewThreadsQuery, vars, &resp); err != nil {
+		if err := g.api.GraphQL(ctx, reviewThreadsQuery, vars, &resp); err != nil {
 			return nil, err
 		}
 		if resp.Repository == nil || resp.Repository.PullRequest == nil {
@@ -572,18 +499,18 @@ func (g *GitHub) Comments(ctx context.Context, pr *model.PullRequest) ([]model.C
 }
 
 func (g *GitHub) Comment(ctx context.Context, pr *model.PullRequest, body string) error {
-	n, err := g.prNumber(pr)
+	n, err := prNumber("github", pr)
 	if err != nil {
 		return err
 	}
-	_, err = g.api.do(ctx, http.MethodPost, g.repoPath("/issues/%d/comments", n), map[string]string{"body": body}, nil)
+	_, err = g.api.Do(ctx, http.MethodPost, g.repoPath("/issues/%d/comments", n), map[string]string{"body": body}, nil)
 	return err
 }
 
 const resolveThreadMutation = `mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}`
 
 func (g *GitHub) Reply(ctx context.Context, pr *model.PullRequest, c model.Comment, body string, resolve bool) error {
-	n, err := g.prNumber(pr)
+	n, err := prNumber("github", pr)
 	if err != nil {
 		return err
 	}
@@ -592,7 +519,7 @@ func (g *GitHub) Reply(ctx context.Context, pr *model.PullRequest, c model.Comme
 		if perr != nil {
 			return fmt.Errorf("github: invalid inline comment id %q", c.ID)
 		}
-		_, err = g.api.do(ctx, http.MethodPost, g.repoPath("/pulls/%d/comments/%d/replies", n, id), map[string]string{"body": body}, nil)
+		_, err = g.api.Do(ctx, http.MethodPost, g.repoPath("/pulls/%d/comments/%d/replies", n, id), map[string]string{"body": body}, nil)
 	} else {
 		err = g.Comment(ctx, pr, quote(c.Author, c.Body, 8)+"\n"+body)
 	}
@@ -600,75 +527,61 @@ func (g *GitHub) Reply(ctx context.Context, pr *model.PullRequest, c model.Comme
 		return err
 	}
 	if resolve && c.ThreadID != "" {
-		_ = g.graphql(ctx, resolveThreadMutation, map[string]any{"id": c.ThreadID}, nil)
+		if err := g.api.GraphQL(ctx, resolveThreadMutation, map[string]any{"id": c.ThreadID}, nil); err != nil {
+			return notResolved(err)
+		}
 	}
 	return nil
 }
 
 func (g *GitHub) Merge(ctx context.Context, pr *model.PullRequest, method string) error {
-	n, err := g.prNumber(pr)
+	n, err := prNumber("github", pr)
 	if err != nil {
 		return err
 	}
-	switch method {
-	case "":
-		method = "squash"
-	case "squash", "merge", "rebase":
-	default:
-		return fmt.Errorf("github: unknown merge method %q (squash|merge|rebase)", method)
+	method, err = mergeMethod("github", method)
+	if err != nil {
+		return err
 	}
 	in := map[string]any{"merge_method": method}
 	if pr.HeadSHA != "" {
 		in["sha"] = pr.HeadSHA
 	}
-	_, err = g.api.do(ctx, http.MethodPut, g.repoPath("/pulls/%d/merge", n), in, nil)
-	return err
+	_, err = g.api.Do(ctx, http.MethodPut, g.repoPath("/pulls/%d/merge", n), in, nil)
+	return mergeError(err)
 }
 
 func (g *GitHub) ClosePR(ctx context.Context, pr *model.PullRequest) error {
-	n, err := g.prNumber(pr)
+	n, err := prNumber("github", pr)
 	if err != nil {
 		return err
 	}
-	_, err = g.api.do(ctx, http.MethodPatch, g.repoPath("/pulls/%d", n), map[string]any{"state": "closed"}, nil)
+	_, err = g.api.Do(ctx, http.MethodPatch, g.repoPath("/pulls/%d", n), map[string]any{"state": "closed"}, nil)
 	return err
 }
 
 func (g *GitHub) SetPRBase(ctx context.Context, pr *model.PullRequest, base string) error {
-	n, err := g.prNumber(pr)
+	n, err := prNumber("github", pr)
 	if err != nil {
 		return err
 	}
-	_, err = g.api.do(ctx, http.MethodPatch, g.repoPath("/pulls/%d", n), map[string]any{"base": base}, nil)
+	_, err = g.api.Do(ctx, http.MethodPatch, g.repoPath("/pulls/%d", n), map[string]any{"base": base}, nil)
 	return err
 }
 
-type gqlError struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-}
-
-func (g *GitHub) graphql(ctx context.Context, query string, vars map[string]any, out any) error {
-	var resp struct {
-		Data   json.RawMessage `json:"data"`
-		Errors []gqlError      `json:"errors"`
+func quote(author, text string, maxLines int) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) > maxLines {
+		lines = append(lines[:maxLines], "…")
 	}
-	if _, err := g.api.do(ctx, http.MethodPost, g.gqlURL, map[string]any{"query": query, "variables": vars}, &resp); err != nil {
-		return err
+	var b strings.Builder
+	if author != "" {
+		fmt.Fprintf(&b, "> @%s wrote:\n", author)
 	}
-	if len(resp.Errors) > 0 {
-		msgs := make([]string, 0, len(resp.Errors))
-		for _, e := range resp.Errors {
-			if e.Type != "" {
-				msgs = append(msgs, e.Type+": "+e.Message)
-			} else {
-				msgs = append(msgs, e.Message)
-			}
-		}
-		return fmt.Errorf("github graphql: %s", truncate(strings.Join(msgs, "; "), maxErrBody))
+	for _, l := range lines {
+		b.WriteString("> ")
+		b.WriteString(l)
+		b.WriteString("\n")
 	}
-	if out != nil && len(resp.Data) > 0 {
-		return json.Unmarshal(resp.Data, out)
-	}
-	return nil
+	return b.String()
 }

@@ -71,7 +71,7 @@ func TestQueueAPI(t *testing.T) {
 		t.Fatalf("snapshot %d %s", code, out)
 	}
 	e.do("w1", "POST", "/api/worker/intake", protocol.IntakeRequest{Project: "gh", Tasks: []model.Task{{Key: "101"}, {Key: "200"}}})
-	runs, _ := e.s.store.ListRuns("gh", "", 0)
+	runs, _ := e.s.store.ListRuns("gh", "", "", 0)
 	if len(runs) != 1 || runs[0].TaskKey != "200" {
 		t.Fatalf("intake runs = %+v", runs)
 	}
@@ -118,9 +118,9 @@ func TestQueuePropose(t *testing.T) {
 	e := newQueueEnv(t)
 	running := func(key string) string {
 		t.Helper()
-		id := e.run("gh", key, protocol.StatusQueued, "")
-		run, err := e.s.store.Lease("w1", "", []string{"gh"}, leaseFor, 0, nil)
-		if err != nil || run == nil || run.ID != id || run.Status != protocol.StatusRunning {
+		id := e.run("gh", key, model.StatusQueued, "")
+		run, err := e.s.store.Lease("w1", "", []string{"gh"}, store.RunLease, 0, nil, store.Yield{})
+		if err != nil || run == nil || run.ID != id || run.Status != model.StatusRunning {
 			t.Fatal(run, err)
 		}
 		return id
@@ -182,10 +182,10 @@ func TestQueuePropose(t *testing.T) {
 		t.Fatalf("unknown run: %d %s", code, out)
 	}
 
-	for i, st := range []string{protocol.StatusCancelled, protocol.StatusFailed, protocol.StatusSucceeded, protocol.StatusQueued, protocol.StatusPending} {
+	for i, st := range []string{model.StatusCancelled, model.StatusFailed, model.StatusSucceeded, model.StatusQueued, model.StatusPending} {
 		key := fmt.Sprintf("3%02d", i)
 		rid := running(key)
-		if err := e.s.store.SetStatus(rid, store.AnyStatus, st, "", ""); err != nil {
+		if err := e.s.store.SetStatus(rid, anyStatus, st, ""); err != nil {
 			t.Fatal(err)
 		}
 		if r := e.get(rid); r.WorkerID != "w1" || r.Status != st {
@@ -197,8 +197,8 @@ func TestQueuePropose(t *testing.T) {
 		if n := openQueues(); n != 1 {
 			t.Fatalf("%s run opened a queue: %d", st, n)
 		}
-		if st == protocol.StatusQueued || st == protocol.StatusPending {
-			e.s.store.SetStatus(rid, store.AnyStatus, protocol.StatusCancelled, "", "")
+		if st == model.StatusQueued || st == model.StatusPending {
+			e.s.store.SetStatus(rid, anyStatus, model.StatusCancelled, "")
 		}
 	}
 

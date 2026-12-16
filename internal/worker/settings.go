@@ -1,167 +1,74 @@
 package worker
 
 import (
-	"context"
 	"maps"
-	"path/filepath"
 	"slices"
-	"sync"
 
 	"github.com/joaovescudero/drover/internal/agent"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
+	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-type slotSem struct {
-	mu          sync.Mutex
-	used, limit int
-	wake        chan struct{}
+func on(b *bool) bool { return b == nil || *b }
+
+func baseConfig(cfg *Config) protocol.WorkerConfig {
+	return protocol.WorkerConfig{Capacity: cfg.Capacity, AgentSlots: cfg.AgentSlots,
+		KeepAwake: on(cfg.KeepAwake), AutoUpdate: on(cfg.AutoUpdate),
+		Projects: textutil.NonNil(slices.Clone(cfg.Projects))}
 }
 
-func newSlotSem(limit int) *slotSem { return &slotSem{limit: max(limit, 1), wake: make(chan struct{})} }
-
-func (s *slotSem) tryAcquire() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.used < s.limit {
-		s.used++
-		return true
+func effectiveConfig(base protocol.WorkerConfig, ws *protocol.WorkerSettings) (protocol.WorkerConfig, agent.Extras) {
+	c := base
+	override(&c.Capacity, ws.Capacity)
+	override(&c.AgentSlots, ws.AgentSlots)
+	override(&c.KeepAwake, ws.KeepAwake)
+	override(&c.AutoUpdate, ws.AutoUpdate)
+	if ws.Projects != nil {
+		c.Projects = textutil.NonNil(slices.Clone(*ws.Projects))
 	}
-	return false
-}
-
-func (s *slotSem) acquire(ctx context.Context) error {
-	for {
-		s.mu.Lock()
-		if s.used < s.limit {
-			s.used++
-			s.mu.Unlock()
-			return nil
-		}
-		ch := s.wake
-		s.mu.Unlock()
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			return ctx.Err()
+	e := agent.Extras{Skills: slices.Clone(ws.Skills), MCPServers: maps.Clone(ws.MCPServers)}
+	for _, s := range ws.Skills {
+		if !s.Disabled {
+			c.Skills = append(c.Skills, s.Name)
 		}
 	}
+	c.MCPServers = slices.Sorted(maps.Keys(ws.MCPServers))
+	c.SettingsVersion = ws.Version
+	return c, e
 }
 
-func (s *slotSem) broadcast() {
-	close(s.wake)
-	s.wake = make(chan struct{})
-}
-
-func (s *slotSem) release() {
-	s.mu.Lock()
-	s.used--
-	s.broadcast()
-	s.mu.Unlock()
-}
-
-func (s *slotSem) setLimit(n int) {
-	s.mu.Lock()
-	if n = max(n, 1); n != s.limit {
-		s.limit = n
-		s.broadcast()
+func override[T any](dst *T, v *T) {
+	if v != nil {
+		*dst = *v
 	}
-	s.mu.Unlock()
-}
-
-func (s *slotSem) busy() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.used
-}
-
-func (w *Worker) capacity() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if c := w.settings.Capacity; c != nil {
-		return *c
-	}
-	return w.cfg.Capacity
-}
-
-func (w *Worker) projectFilter() []string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if p := w.settings.Projects; p != nil {
-		return slices.Clone(*p)
-	}
-	return slices.Clone(w.cfg.Projects)
-}
-
-func (w *Worker) wantsKeepAwake() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if k := w.settings.KeepAwake; k != nil {
-		return *k
-	}
-	return w.cfg.KeepAwake == nil || *w.cfg.KeepAwake
-}
-
-func (w *Worker) agentSlots() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if a := w.settings.AgentSlots; a != nil {
-		return *a
-	}
-	return w.cfg.AgentSlots
 }
 
 func (w *Worker) applySettings(ws *protocol.WorkerSettings) {
 	if ws == nil {
 		ws = &protocol.WorkerSettings{}
 	}
+	c, e := effectiveConfig(w.base, ws)
 	w.mu.Lock()
-	changed := w.settings.Version != ws.Version
-	w.settings = *ws
+	changed := w.eff.SettingsVersion != c.SettingsVersion
+	w.eff, w.extras = c, e
 	w.mu.Unlock()
 	if changed {
-		w.slots.setLimit(w.agentSlots())
-		w.log.Info("worker settings applied", "version", ws.Version, "capacity", w.capacity(), "agent_slots", w.agentSlots())
+		w.slots.setLimit(c.AgentSlots)
+		w.log.Info("worker settings applied", "version", c.SettingsVersion, "capacity", c.Capacity, "agent_slots", c.AgentSlots)
 	}
 }
 
-func (w *Worker) baseConfig() *protocol.WorkerConfig {
-	return &protocol.WorkerConfig{Capacity: w.cfg.Capacity, AgentSlots: w.cfg.AgentSlots,
-		KeepAwake: w.cfg.KeepAwake == nil || *w.cfg.KeepAwake, AutoUpdate: w.cfg.AutoUpdate == nil || *w.cfg.AutoUpdate,
-		Projects: nonNil(slices.Clone(w.cfg.Projects))}
-}
-
-func (w *Worker) effectiveConfig() *protocol.WorkerConfig {
-	c := &protocol.WorkerConfig{Capacity: w.capacity(), AgentSlots: w.agentSlots(), KeepAwake: w.wantsKeepAwake(),
-		AutoUpdate: w.wantsAutoUpdate(), Projects: nonNil(w.projectFilter())}
+func (w *Worker) config() protocol.WorkerConfig {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, s := range w.settings.Skills {
-		if !s.Disabled {
-			c.Skills = append(c.Skills, s.Name)
-		}
-	}
-	c.MCPServers = slices.Sorted(maps.Keys(w.settings.MCPServers))
-	c.SettingsVersion = w.settings.Version
-	return c
+	return w.eff
 }
 
 func (w *Worker) hostExtras() agent.Extras {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	var e agent.Extras
-	for _, s := range w.settings.Skills {
-		if !s.Disabled {
-			e.Skills = append(e.Skills, agent.Skill{Name: s.Name, Description: s.Description, Body: s.Body, Source: s.Source})
-		}
-	}
-	e.SkillsCache = filepath.Join(w.cfg.DataDir, "host-skills-src")
-	e.MCPServers = maps.Clone(w.settings.MCPServers)
+	e := w.extras
+	w.mu.Unlock()
+	e.SkillsCache = workspace.HostSkillsSrc(w.cfg.DataDir)
 	return e
-}
-
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
 }

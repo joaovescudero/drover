@@ -14,8 +14,8 @@ the check or ping just never happens, and nobody notices.
 Config loading rejects anything that would silently disable behaviour:
 
 - YAML is decoded with `KnownFields(true)`.
-- `Project.Validate` rejects `health`/`host_setup` `os` values that are not in
-  the exact lowercase `knownGOOS` list.
+- `Project.validate` (through `validateHostEntry`) rejects `health`/`host_setup`
+  `os` values that are not in the exact lowercase `knownGOOS` list.
 - `validateHealthSteps` rejects health step ids that appear in no workflow of
   the bundle.
 - `validatePing` accepts only IANA zone names and rejects `Local`, which would

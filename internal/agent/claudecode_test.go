@@ -133,7 +133,7 @@ func TestClaudeCodeQuotaRejected(t *testing.T) {
 	err := runFakeClaude(t, `echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796403000,"rateLimitType":"five_hour"}}'
 echo '{"type":"result","subtype":"success","is_error":true,"result":"You'"'"'ve hit your 5-hour limit · resets 1:50pm (America/Sao_Paulo)"}'
 exit 1`, nil)
-	qe, ok := AsQuota(err)
+	qe, ok := errors.AsType[*QuotaError](err)
 	if !ok {
 		t.Fatalf("err=%v, want QuotaError", err)
 	}
@@ -149,11 +149,11 @@ func TestClaudeCodeQuotaTextOnly(t *testing.T) {
 	redact := func(s string) string { return strings.ReplaceAll(s, "s3cr3t", "***") }
 	err := runFakeClaude(t, `echo '{"type":"result","subtype":"success","is_error":true,"result":"You'"'"'ve hit your 5-hour limit s3cr3t"}'
 exit 1`, redact)
-	qe, ok := AsQuota(err)
+	qe, ok := errors.AsType[*QuotaError](err)
 	if !ok || !qe.ResetsAt.IsZero() || strings.Contains(err.Error(), "s3cr3t") {
 		t.Fatalf("err=%v", err)
 	}
-	if err := runFakeClaude(t, "echo 'Claude AI usage limit reached|1796403000' >&2\nexit 1", nil); !IsQuota(err) {
+	if err := runFakeClaude(t, "echo 'Claude AI usage limit reached|1796403000' >&2\nexit 1", nil); !isQuota(err) {
 		t.Fatalf("stderr: err=%v", err)
 	}
 }
@@ -165,7 +165,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"raised the
 		t.Fatalf("err=%v", err)
 	}
 	if err := runFakeClaude(t, `echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: 529 Overloaded"}'
-exit 1`, nil); err == nil || IsQuota(err) {
+exit 1`, nil); err == nil || isQuota(err) {
 		t.Fatalf("plain error: err=%v", err)
 	}
 }
@@ -187,6 +187,17 @@ func TestAgentTimeoutErr(t *testing.T) {
 		if !errors.Is(err, ErrTimeout) || !strings.Contains(fmt.Sprint(err), "agent timed out after 100ms") {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestCommandWorkspaceVar(t *testing.T) {
+	dir := t.TempDir()
+	env := (&workspace.Env{}).Clone().Set("PATH", os.Getenv("PATH"))
+	c := &Command{cfg: config.AIConfig{Command: []string{"sh", "-c", "echo $" + WorkspaceVar}}, env: env,
+		redact: func(s string) string { return s }}
+	res, err := c.Run(context.Background(), Request{Prompt: "hi", Dir: dir}, nil)
+	if err != nil || res.Output != dir {
+		t.Fatalf("output = %q, err = %v; want %s", res.Output, err, dir)
 	}
 }
 
@@ -239,4 +250,9 @@ exec sleep 30`)
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("err = %v, want ErrTimeout", err)
 	}
+}
+
+func isQuota(err error) bool {
+	_, ok := errors.AsType[*QuotaError](err)
+	return ok
 }

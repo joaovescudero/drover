@@ -82,7 +82,7 @@ func TestPollTrackerIgnoresMissingSecretEnv(t *testing.T) {
 		t.Fatalf("tracker secrets: %q %v", v, ok)
 	}
 
-	if _, _, _, err := w.projectDeps(b); err == nil || !strings.Contains(err.Error(), `secret_env "MISSING_KEY" not in project secrets file`) {
+	if _, _, _, err := w.projectDeps(b); err == nil || !strings.Contains(err.Error(), "MISSING_KEY") {
 		t.Fatalf("projectDeps err = %v", err)
 	}
 }

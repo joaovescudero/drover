@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -74,7 +75,7 @@ func parseUsageQuery(r *http.Request, now time.Time) (usageQuery, error) {
 }
 
 func (s *Server) hUsage(w http.ResponseWriter, r *http.Request) {
-	q, err := parseUsageQuery(r, time.Now())
+	q, err := parseUsageQuery(r, s.opts.now())
 	if err != nil {
 		httpErr(w, 400, err.Error())
 		return
@@ -86,7 +87,7 @@ func (s *Server) hUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	workers := map[string]string{}
-	if ws, err := s.store.Workers(protocol.WorkerOnlineWindow); err == nil {
+	if ws, err := s.store.Workers(); err == nil {
 		for _, wk := range ws {
 			workers[wk.ID] = wk.Hostname
 		}
@@ -106,18 +107,15 @@ func (s *Server) usageProjects() map[string]usageProject {
 		if !ok {
 			continue
 		}
-		out[id] = newUsageProject(id, &b.Project)
+		out[id] = newUsageProject(&b.Project)
 	}
 	return out
 }
 
-func newUsageProject(id string, p *config.Project) usageProject {
-	up := usageProject{Name: p.Name, Provider: p.AI.Provider, SubID: id}
+func newUsageProject(p *config.Project) usageProject {
+	up := usageProject{Name: p.Name, Provider: p.AI.Provider, SubID: p.SubscriptionID()}
 	if sub := p.AI.Subscription; sub != nil {
 		up.MonthlyUSD = sub.MonthlyUSD
-		if sub.ID != "" {
-			up.SubID = sub.ID
-		}
 	}
 	return up
 }
@@ -373,7 +371,7 @@ func subscriptions(projects map[string]usageProject, cost map[string]float64, q 
 			continue
 		}
 		distinct := distinctFees(byProject)
-		s := protocol.UsageSubscription{ID: sub, Projects: sortedKeys(byProject), MonthlyUSD: distinct[len(distinct)-1]}
+		s := protocol.UsageSubscription{ID: sub, Projects: slices.Sorted(maps.Keys(byProject)), MonthlyUSD: distinct[len(distinct)-1]}
 		if len(distinct) > 1 {
 			s.FeeConflict = distinct
 		}

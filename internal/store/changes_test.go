@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
@@ -46,7 +47,7 @@ func TestChangesRecordedByMutations(t *testing.T) {
 			}
 		}
 	}
-	r, err := s.CreateRun("p", "K-1", "", "", "", protocol.StatusQueued, nil)
+	r, err := s.CreateRun(NewRun{Project: "p", Task: model.Task{Key: "K-1"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,10 +57,10 @@ func TestChangesRecordedByMutations(t *testing.T) {
 	}
 
 	at := lastChange(t, s)
-	if _, err := s.Lease("w1", "", []string{"p"}, time.Minute, time.Minute, nil); err != nil {
+	if _, err := s.Lease("w1", "", []string{"p"}, time.Minute, time.Minute, nil, Yield{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdateRun(r.ID, "w1", protocol.RunUpdate{Status: protocol.StatusRunning, WaitingFor: "approval"}); err != nil {
+	if err := s.UpdateRun(r.ID, "w1", protocol.RunUpdate{Status: model.StatusRunning, WaitingFor: "approval"}); err != nil {
 		t.Fatal(err)
 	}
 	s.Decide(protocol.Decision{RunID: r.ID, Key: "k"})
@@ -68,13 +69,13 @@ func TestChangesRecordedByMutations(t *testing.T) {
 	expect("lease/update/decide/cancel", at, "run:"+r.ID, "run:"+r.ID, "run:"+r.ID, "run:"+r.ID)
 
 	at = lastChange(t, s)
-	if err := s.SetStatus(r.ID, []string{protocol.StatusPending}, protocol.StatusQueued, "", ""); err == nil {
+	if err := s.SetStatus(r.ID, []string{model.StatusPending}, model.StatusQueued, ""); err == nil {
 		t.Fatal("expected conflict")
 	}
 	expect("conflict", at)
 
-	r2, _ := s.CreateRun("p", "K-2", "", "", "", protocol.StatusQueued, nil)
-	s.Lease("w1", "", []string{"p"}, -time.Minute, time.Minute, nil)
+	r2, _ := s.CreateRun(NewRun{Project: "p", Task: model.Task{Key: "K-2"}, Status: model.StatusQueued})
+	s.Lease("w1", "", []string{"p"}, -time.Minute, time.Minute, nil, Yield{})
 	s.db.Exec(`UPDATE runs SET lease_until=1 WHERE status='running'`)
 	at = lastChange(t, s)
 	n, err := s.RequeueExpired()
@@ -155,7 +156,7 @@ func TestPruneChangesAndBounds(t *testing.T) {
 		t.Fatalf("empty bounds %d %d", min, max)
 	}
 	for i := 0; i < 10; i++ {
-		s.CreateRun("p", string(rune('A'+i)), "", "", "", protocol.StatusQueued, nil)
+		s.CreateRun(NewRun{Project: "p", Task: model.Task{Key: string(rune('A' + i))}, Status: model.StatusQueued})
 	}
 	if n, err := s.PruneChanges(time.Hour, 4); err != nil || n != 6 {
 		t.Fatalf("prune rows: %d %v", n, err)

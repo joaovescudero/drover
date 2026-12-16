@@ -19,9 +19,12 @@ the `gh` CLI, and `gh issue create --attach` rewrites image links.
   with everything blocked), then per-kind overrides (`task_create`,
   `task_comments`, `task_fields`, `task_labels`, `task_status`,
   `pr_comments`), evaluated by `ExternalWrites.Allow`.
-- `tracker.Guard` and `vcs.Guard` enforce it. A blocked write goes to the
-  `Recorder` and returns success, so the run continues and the content stays
-  visible in drover. Reads are never blocked.
+- `tracker.Guard` and `vcs.Guard` enforce it through
+  `ExternalWrites.Permit(kind, what, content, rec)`. A blocked write goes to the
+  `config.Recorder` and returns success, so the run continues and the content
+  stays visible in drover; a blocked `task_create` returns
+  `tracker.ErrKeptInternal` instead, and the worker keeps the task internal.
+  Reads are never blocked.
 - Opening, merging and closing the pull request always pass: without them there
   is no delivery.
 - Server-side overrides of the block replace it whole
@@ -50,7 +53,7 @@ Attachments:
 - `Layout.Attachments` puts downloads in `<project>/attachments/<run>/`,
   outside git checkouts, so they never show in `git status` or commits.
 - `attachments.RewriteLinks` replaces each link target with the local path and
-  appends `attachments.Marker` (`<!-- drover:attachment:<id> -->`).
+  appends a marker (`<!-- drover:attachment:<id> -->`).
   `attachments.IDs` recognizes both forms, so the id survives later rewrites by
   `gh`.
 
@@ -58,6 +61,7 @@ Attachments:
 
 - Blocked writes look successful to callers. Callers must check `Allow` before
   each external write other than PR open, merge and close; a new write kind
-  needs a constant, a field and a case in `Allow`.
+  needs a `Write*` constant and an `ExternalWrites` field whose json tag equals
+  it (`Allow` finds the field by tag).
 - Removing the attachment marker breaks re-materializing attachments after
   `gh` rewrites a body.

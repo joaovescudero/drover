@@ -2,15 +2,12 @@ package worker
 
 import (
 	"context"
-	"errors"
-	"io"
 	"log/slog"
-	"net"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/client"
+	"github.com/joaovescudero/drover/internal/httpapi"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
@@ -49,15 +46,21 @@ func opKey(op, project string) string {
 	return op + ":" + project
 }
 
-func (t *errTracker) fail(op, project, msg string, immediate bool) {
-	t.record(op, project, msg, immediate, false)
+func (t *errTracker) fail(op, project, msg string) {
+	t.record(op, project, msg, func(*opState, time.Time) bool { return true })
 }
 
-func (t *errTracker) failErr(op, project, prefix string, err error, immediate bool) {
-	t.record(op, project, prefix+err.Error(), immediate, isNetErr(err))
+func (t *errTracker) failErr(op, project, prefix string, err error) {
+	network := httpapi.IsNetwork(err)
+	t.record(op, project, prefix+err.Error(), func(st *opState, now time.Time) bool {
+		if network {
+			return now.Sub(st.first) >= netRepeatFor
+		}
+		return st.count >= repeatCount || now.Sub(st.first) >= repeatFor
+	})
 }
 
-func (t *errTracker) record(op, project, msg string, immediate, transient bool) {
+func (t *errTracker) record(op, project, msg string, due func(*opState, time.Time) bool) {
 	now := t.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -67,11 +70,7 @@ func (t *errTracker) record(op, project, msg string, immediate, transient bool) 
 		t.ops[opKey(op, project)] = st
 	}
 	st.count++
-	due := immediate || st.count >= repeatCount || now.Sub(st.first) >= repeatFor
-	if transient && !immediate {
-		due = now.Sub(st.first) >= netRepeatFor
-	}
-	if st.reported || !due {
+	if st.reported || !due(st, now) {
 		return
 	}
 	st.reported = true
@@ -90,34 +89,6 @@ func (t *errTracker) event(pe protocol.ProcessError) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.push(pe)
-}
-
-func isNetErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
-		return true
-	}
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "read" || opErr.Op == "write") {
-		return true
-	}
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return true
-	}
-	msg := err.Error()
-	for _, s := range []string{"no such host", "connection refused", "connection reset", "i/o timeout", "network is unreachable", "Client.Timeout"} {
-		if strings.Contains(msg, s) {
-			return true
-		}
-	}
-	return false
 }
 
 func (t *errTracker) ok(op, project string) {
@@ -156,9 +127,6 @@ func (t *errTracker) flush(ctx context.Context, api *client.Client) {
 		return
 	}
 	if _, err := api.Do(ctx, "POST", "/api/worker/errors", items, nil); err != nil {
-		if strings.Contains(err.Error(), " 404 ") {
-			return
-		}
 		t.putBack(items)
 		return
 	}

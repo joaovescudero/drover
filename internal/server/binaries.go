@@ -1,8 +1,6 @@
 package server
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const DefaultWorkerBinariesDir = "/usr/local/share/drover/workers"
@@ -43,33 +42,19 @@ func loadBinaries(dir string, log *slog.Logger) binaryIndex {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		sha, size, err := fileSHA256(path)
+		sha, size, err := textutil.FileSHA256(path)
 		if err != nil {
 			log.Warn("worker binary skipped", "path", path, "err", err)
 			continue
 		}
 		idx[m[1]+"/"+m[2]] = workerBinary{path: path, sha: sha, size: size}
-		log.Info("worker binary", "os", m[1], "arch", m[2], "sha256", sha[:12], "bytes", size)
+		log.Info("worker binary", "os", m[1], "arch", m[2], "sha256", textutil.ShortSHA(sha), "bytes", size)
 	}
 	if len(idx) == 0 {
 		log.Warn("worker auto-update off: no drover-<os>-<arch> files", "dir", dir)
 		return nil
 	}
 	return idx
-}
-
-func fileSHA256(path string) (string, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", 0, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return "", 0, err
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
 func (b binaryIndex) get(goos, arch string) (workerBinary, bool) {
@@ -113,11 +98,13 @@ func (s *Server) updateFor(id string, hb protocol.HeartbeatRequest, ws protocol.
 	if !ok {
 		return nil
 	}
+	force, err := s.store.TakeForceUpdate(id)
+	if err != nil {
+		s.log.Error("take forced update", "worker", id, "err", err)
+	}
 	if hb.BinarySHA256 == wb.sha {
-		s.store.TakeForceUpdate(id)
 		return nil
 	}
-	force, _ := s.store.TakeForceUpdate(id)
 	if u := hb.Update; u != nil && u.Force && u.Target == wb.sha {
 		force = true
 	}

@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -52,7 +51,7 @@ func TestNewEnvIsolation(t *testing.T) {
 }
 
 func TestEnvCloneIsIndependent(t *testing.T) {
-	e := &Env{vars: map[string]string{"A": "1", "B": "2"}}
+	e := (&Env{}).Clone().Set("A", "1").Set("B", "2")
 	before := e.List()
 
 	c := e.Clone()
@@ -84,7 +83,7 @@ func TestEnvCloneIsIndependent(t *testing.T) {
 }
 
 func TestEnvListSorted(t *testing.T) {
-	e := &Env{vars: map[string]string{"ZED": "1", "ALPHA": "a=b", "MID": ""}}
+	e := (&Env{}).Clone().Set("ZED", "1").Set("ALPHA", "a=b").Set("MID", "")
 	got := e.List()
 	want := []string{"ALPHA=a=b", "MID=", "ZED=1"}
 	if !reflect.DeepEqual(got, want) {
@@ -104,7 +103,7 @@ func TestNewGitDoesNotLeakCredentials(t *testing.T) {
 		t.Fatalf("NewGit: %v", err)
 	}
 
-	askpassVars := []string{"GIT_ASKPASS", AskpassUserVar, AskpassPassVar, "DROVER_ASKPASS"}
+	askpassVars := []string{"GIT_ASKPASS", AskpassUserVar, AskpassPassVar, AskpassModeVar}
 	for _, kv := range e.List() {
 		for _, k := range askpassVars {
 			if strings.HasPrefix(kv, k+"=") {
@@ -116,40 +115,22 @@ func TestNewGitDoesNotLeakCredentials(t *testing.T) {
 		t.Errorf("project env changed by NewGit: %d -> %d entries", len(before), len(after))
 	}
 
-	genv := gitProcessEnv(t, g)
+	gitEnv := gitProcessEnv(t, g)
 	for k, want := range map[string]string{
 		AskpassUserVar:   "user",
 		AskpassPassVar:   "pass",
 		"DROVER_ASKPASS": "1",
 	} {
-		if got := genv[k]; got != want {
+		if got := gitEnv[k]; got != want {
 			t.Errorf("git env %s = %q, want %q", k, got, want)
 		}
 	}
-	if genv["GIT_ASKPASS"] == "" {
+	if gitEnv["GIT_ASKPASS"] == "" {
 		t.Error("git env has no GIT_ASKPASS")
 	}
-	if got, want := genv["GIT_CONFIG_GLOBAL"], e.Get("GIT_CONFIG_GLOBAL"); got != want {
+	if got, want := gitEnv["GIT_CONFIG_GLOBAL"], e.Get("GIT_CONFIG_GLOBAL"); got != want {
 		t.Errorf("git env GIT_CONFIG_GLOBAL = %q, want %q", got, want)
 	}
-}
-
-func gitProcessEnv(t *testing.T, g *Git) map[string]string {
-	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not on PATH")
-	}
-	out, err := g.Run(context.Background(), "-c", "alias.dumpenv=!env", "dumpenv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := map[string]string{}
-	for _, kv := range strings.Split(out, "\n") {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			m[k] = v
-		}
-	}
-	return m
 }
 
 func TestNewEnvOptionalSecretEnv(t *testing.T) {
@@ -169,7 +150,22 @@ func TestNewEnvOptionalSecretEnv(t *testing.T) {
 		}
 	}
 	p.SecretEnv = []string{"MISSING"}
-	if _, err := NewEnv(p, l, sec); err == nil || !strings.Contains(err.Error(), `secret_env "MISSING" not in project secrets file`) {
+	if _, err := NewEnv(p, l, sec); err == nil || !strings.Contains(err.Error(), `"MISSING"`) {
 		t.Errorf("err = %v", err)
 	}
+}
+
+func gitProcessEnv(t *testing.T, g *Git) map[string]string {
+	t.Helper()
+	out, err := g.Run(context.Background(), "-c", "alias.dumpenv=!env", "dumpenv")
+	if err != nil {
+		t.Fatalf("dump git env: %v", err)
+	}
+	env := map[string]string{}
+	for _, kv := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	return env
 }

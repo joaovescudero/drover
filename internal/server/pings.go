@@ -2,13 +2,13 @@ package server
 
 import (
 	"net/http"
-	"sort"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/store"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const (
@@ -80,18 +80,14 @@ func (s *Server) subscriptionMembers(sub string) []string {
 func (s *Server) subscriptionUsage(projects []string) *model.Usage {
 	var all []*model.Usage
 	for _, p := range projects {
-		st, err := s.store.GetAutopilotState(p)
-		if err != nil || st.Usage == nil {
+		u, err := s.store.Usage(p)
+		if err != nil {
+			s.log.Error("read usage", "project", p, "err", err)
 			continue
 		}
-		all = append(all, st.Usage)
+		all = append(all, u)
 	}
-	sort.SliceStable(all, func(i, j int) bool { return all[i].At.Before(all[j].At) })
-	var acc *model.Usage
-	for _, u := range all {
-		acc = model.MergeUsage(acc, u, u.At)
-	}
-	return acc
+	return model.FoldUsage(all)
 }
 
 func (s *Server) heartbeatPings(worker string, owned []string, resp *protocol.HeartbeatResponse, now time.Time) {
@@ -110,7 +106,11 @@ func (s *Server) heartbeatPings(worker string, owned []string, resp *protocol.He
 			}
 			return ok
 		}
-		if manual, err := s.store.TakePingRequest(p); err == nil && manual {
+		manual, err := s.store.TakePingRequest(p)
+		if err != nil {
+			s.log.Error("ping: take request", "project", p, "err", err)
+		}
+		if manual {
 			if !proj.CanPing() {
 				continue
 			}
@@ -143,8 +143,10 @@ func (s *Server) heartbeatPings(worker string, owned []string, resp *protocol.He
 			}
 			if c.SkipActive() {
 				if u := s.subscriptionUsage(s.subscriptionMembers(sub)); u.FiveHourOpen(now) {
-					s.store.SetPingSlot(sub, sl.key, protocol.PingSkippedActive,
-						"5h window open until "+u.FiveHourResetsAt.In(sl.at.Location()).Format("15:04"), now)
+					if err := s.store.SetPingSlot(sub, sl.key, protocol.PingSkippedActive,
+						"5h window open until "+u.FiveHourResetsAt.In(sl.at.Location()).Format("15:04"), now); err != nil {
+						s.log.Warn("ping: record slot", "subscription", sub, "slot", sl.key, "err", err)
+					}
 					continue
 				}
 			}
@@ -170,9 +172,7 @@ func (s *Server) notePings(worker string, mine []string, pings map[string]protoc
 		default:
 			r.Result, r.Detail = protocol.PingFailed, "unknown result "+r.Result
 		}
-		if len(r.Detail) > 500 {
-			r.Detail = r.Detail[:500]
-		}
+		r.Detail = textutil.Truncate(r.Detail, 500)
 		if _, err := s.store.FinishPings(b.Project.SubscriptionID(), p, r); err != nil {
 			s.log.Error("ping result", "project", p, "err", err)
 		}
@@ -182,13 +182,6 @@ func (s *Server) notePings(worker string, mine []string, pings map[string]protoc
 
 func (s *Server) pingStatuses(now time.Time) map[string]*protocol.PingStatus {
 	out := map[string]*protocol.PingStatus{}
-	members := map[string][]string{}
-	for _, id := range s.projectIDs() {
-		if b, ok := s.bundle(id); ok {
-			sub := b.Project.SubscriptionID()
-			members[sub] = append(members[sub], id)
-		}
-	}
 	for _, id := range s.projectIDs() {
 		b, ok := s.bundle(id)
 		if !ok || !b.Project.CanPing() {
@@ -196,39 +189,32 @@ func (s *Server) pingStatuses(now time.Time) map[string]*protocol.PingStatus {
 		}
 		p := &b.Project
 		c := p.AI.Ping
-		st := &protocol.PingStatus{Subscription: p.SubscriptionID(), TZ: "UTC", SkipIfActive: c.SkipActive()}
+		st := &protocol.PingStatus{Subscription: p.SubscriptionID(), TZ: c.Zone(), SkipIfActive: c.SkipActive()}
 		if c != nil {
 			st.Enabled, st.Times = c.Enabled, c.Times
-			if c.TZ != "" {
-				st.TZ = c.TZ
-			}
 			if c.Enabled {
 				st.Next = nextPing(c, now)
 			}
 		}
-		if last, err := s.store.LastPing(st.Subscription); err == nil && last != nil {
+		last, err := s.store.LastPing(st.Subscription)
+		if err != nil {
+			s.log.Warn("ping: read last", "project", id, "err", err)
+		}
+		if last != nil {
 			st.LastAt, st.LastSlot, st.LastResult, st.LastDetail = last.At, last.Slot, last.Result, last.Detail
 			if last.Result == protocol.PingSent && now.Sub(last.At) > pingNoAnswer {
 				st.LastResult, st.LastDetail = protocol.PingFailed, "no answer from worker "+last.WorkerID
 			}
 		}
-		st.Pending, _ = s.store.PingRequested(id)
-		if u := s.subscriptionUsage(members[st.Subscription]); u != nil && now.Sub(u.At) < 5*time.Hour {
+		if st.Pending, err = s.store.PingRequested(id); err != nil {
+			s.log.Warn("ping: read pending", "project", id, "err", err)
+		}
+		if u := s.subscriptionUsage(s.subscriptionMembers(st.Subscription)); u.Fresh(now) {
 			st.FiveHourResetsAt, st.FiveHourStatus = u.FiveHourResetsAt, u.FiveHourStatus
 		}
 		out[id] = st
 	}
 	return out
-}
-
-func (s *Server) pingOwner(project string) string {
-	workers, _ := s.store.Workers(protocol.WorkerOnlineWindow)
-	for _, wk := range workers {
-		if wk.Online && serves(s.projectsFor(wk.ID, wk.Projects), project) {
-			return wk.ID
-		}
-	}
-	return ""
 }
 
 func (s *Server) hPing(w http.ResponseWriter, r *http.Request) {
@@ -242,15 +228,20 @@ func (s *Server) hPing(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "ping requires a claude-code subscription login (ai.provider: claude-code, no ai.api_key)")
 		return
 	}
-	owner := s.pingOwner(id)
+	workers, err := s.store.Workers()
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
+	owner := s.owner(workers, id)
 	if owner == "" {
 		httpErr(w, 409, "no worker online for this project")
 		return
 	}
-	if err := s.store.RequestPing(id, time.Now()); err != nil {
+	if err := s.store.RequestPing(id, s.opts.now()); err != nil {
 		httpErr(w, 500, err.Error())
 		return
 	}
 	s.log.Info("subscription ping requested", "project", id, "worker", owner)
-	writeJSON(w, map[string]any{"queued": true, "worker": owner})
+	writeJSON(w, protocol.PingQueued{Queued: true, Worker: owner})
 }

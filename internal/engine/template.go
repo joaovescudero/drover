@@ -2,18 +2,19 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"text/template"
+
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
 
 func slug(s string) string {
-	s = strings.ToLower(s)
-	s = strings.NewReplacer("á", "a", "à", "a", "ã", "a", "â", "a", "é", "e", "ê", "e", "í", "i",
-		"ó", "o", "ô", "o", "õ", "o", "ú", "u", "ç", "c").Replace(s)
+	s = textutil.FoldAccents(strings.ToLower(s))
 	s = strings.Trim(slugRe.ReplaceAllString(s, "-"), "-")
 	if len(s) > 40 {
 		s = strings.TrimRight(s[:40], "-")
@@ -31,10 +32,13 @@ var funcs = template.FuncMap{
 		return strings.Contains(s, substr)
 	},
 	"trunc": func(n int, s string) string {
-		if len(s) <= n {
-			return s
+		if n <= 0 {
+			return ""
 		}
-		return s[:n]
+		if t := textutil.Truncate(s, n); t != s {
+			return strings.TrimSuffix(t, "…")
+		}
+		return s
 	},
 	"json": func(v any) string {
 		b, _ := json.MarshalIndent(v, "", "  ")
@@ -149,30 +153,12 @@ func fixNums(v any) any {
 }
 
 func extractJSON(s string) (map[string]any, error) {
-	var starts []int
-	for i := strings.LastIndex(s, "```json"); i >= 0; i = strings.LastIndex(s[:i], "```json") {
-		if j := strings.Index(s[i:], "{"); j >= 0 {
-			starts = append(starts, i+j)
-		}
+	m, err := textutil.DecodeJSON[map[string]any](s)
+	if errors.Is(err, textutil.ErrNoJSON) {
+		return nil, fmt.Errorf("no JSON object in agent output")
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] == '{' {
-			starts = append(starts, i)
-		}
+	if err != nil {
+		return nil, fmt.Errorf("agent output JSON: %w", err)
 	}
-	var firstErr error
-	for _, i := range starts {
-		var m map[string]any
-		if err := json.NewDecoder(strings.NewReader(s[i:])).Decode(&m); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		return fixNums(m).(map[string]any), nil
-	}
-	if firstErr != nil {
-		return nil, fmt.Errorf("agent output JSON: %w", firstErr)
-	}
-	return nil, fmt.Errorf("no JSON object in agent output")
+	return fixNums(m).(map[string]any), nil
 }

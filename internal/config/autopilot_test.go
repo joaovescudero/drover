@@ -94,18 +94,20 @@ autopilot:
 
 func TestAutopilotValidation(t *testing.T) {
 	cases := map[string]string{
-		"max_active_tasks":    "autopilot: {enabled: true, max_active_tasks: -1}",
-		"max_usage_pct":       "autopilot: {enabled: true, max_usage_pct: 150}",
-		"budget":              "autopilot: {enabled: true, budget_usd_per_day: -2}",
-		"prompt_file":         "autopilot: {enabled: true, prompt_file: prompts/missing.md}",
-		"unknown repo":        "autopilot: {enabled: true, repos: [nope]}",
-		"command":             "autopilot: {enabled: true, commands: [bench]}",
-		"app.ready":           "autopilot: {enabled: true, app: {start: ./run}}",
-		"unknown field":       "autopilot: {enabled: true, max_tasks: 3}",
-		"bad prompt template": "autopilot: {enabled: true, prompt_file: prompts/bad.md}",
+		"max_active_tasks":     "autopilot: {enabled: true, max_active_tasks: -1}",
+		"max_usage_pct":        "autopilot: {enabled: true, max_usage_pct: 150}",
+		"budget":               "autopilot: {enabled: true, budget_usd_per_day: -2}",
+		"prompt_file":          "autopilot: {enabled: true, prompt_file: prompts/missing.md}",
+		"unknown repo":         "autopilot: {enabled: true, repos: [nope]}",
+		"command":              "autopilot: {enabled: true, commands: [bench]}",
+		"app.ready":            "autopilot: {enabled: true, app: {start: ./run}}",
+		"app.ready URL":        "autopilot: {enabled: true, app: {start: ./run, ready: 'http://bad host:3000/'}}",
+		"unknown field":        "autopilot: {enabled: true, max_tasks: 3}",
+		"bad prompt template":  "autopilot: {enabled: true, prompt_file: prompts/bad.md}",
+		"unknown prompt field": "autopilot: {enabled: true, prompt_file: prompts/field.md}",
 	}
 	for name, y := range cases {
-		if _, err := load(t, y+"\n", map[string]string{"prompts/bad.md": "{{nope .X}}"}); err == nil {
+		if _, err := load(t, y+"\n", map[string]string{"prompts/bad.md": "{{nope .X}}", "prompts/field.md": "{{.Repo.Nmae}}"}); err == nil {
 			t.Errorf("%s: expected validation error", name)
 		}
 	}
@@ -130,14 +132,14 @@ func TestLimitOverridesMerge(t *testing.T) {
 	}
 	var o LimitOverrides
 	for _, kv := range [][2]string{{"max_usage_pct", "60%"}, {"idle_interval", "30m"}, {"max_tasks_per_day", "5"}} {
-		if err := o.Set(kv[0], kv[1]); err != nil {
+		if err := SetKey(&o, kv[0], kv[1]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := o.Set("nope", "1"); err == nil {
+	if err := SetKey(&o, "nope", "1"); err == nil {
 		t.Error("unknown key accepted")
 	}
-	if err := o.Set("max_active_tasks", "x"); err == nil {
+	if err := SetKey(&o, "max_active_tasks", "x"); err == nil {
 		t.Error("bad int accepted")
 	}
 	eff, src = yaml.Merge(o)
@@ -153,5 +155,11 @@ func TestLimitOverridesMerge(t *testing.T) {
 	bad := 0.0
 	if e, _ := yaml.Merge(LimitOverrides{MaxUsagePct: &bad}); e.Validate() == nil {
 		t.Error("0% accepted")
+	}
+}
+
+func TestDefaultAutopilotPromptRenders(t *testing.T) {
+	if _, err := RenderAutopilotPrompt(defaultAutopilotPrompt, AutopilotPrompt{}); err != nil {
+		t.Fatal(err)
 	}
 }

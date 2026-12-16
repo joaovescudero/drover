@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/httpapi"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/secrets"
 )
@@ -43,16 +44,13 @@ const (
 	defaultSourceInterval = time.Minute
 	minSourceInterval     = 15 * time.Second
 	defaultSourceTimeout  = 60 * time.Second
-	defaultGitUser        = "x-access-token"
 	sourceApplyTimeout    = 2 * time.Minute
 )
 
 var sourceBootTimeout = 10 * time.Second
 
-var scpLikeRe = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^/]`)
-
 func (c *ProjectsSourceConfig) urlKind() (string, error) {
-	if c.Type == protocol.ProjectSourceGit && !strings.Contains(c.URL, "://") && scpLikeRe.MatchString(c.URL) {
+	if c.Type == protocol.ProjectSourceGit && !strings.Contains(c.URL, "://") && config.ScpLikeRe.MatchString(c.URL) {
 		return "ssh", nil
 	}
 	u, err := url.Parse(c.URL)
@@ -182,7 +180,7 @@ func (c *ProjectsSourceConfig) validate() error {
 			return errors.New("projects_source.auth: header/scheme are only for type archive")
 		}
 		if a.Username == "" {
-			a.Username = defaultGitUser
+			a.Username = httpapi.GitTokenUser
 		}
 		return nil
 	}
@@ -233,7 +231,7 @@ type sourceManager struct {
 
 	mu       sync.Mutex
 	st       protocol.ProjectsSourceStatus
-	tokens   []string
+	tokens   map[string]string
 	reported map[string]bool
 	booted   bool
 }
@@ -251,7 +249,7 @@ func newSourceManager(cfg *Config) (*sourceManager, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	m := &sourceManager{cfg: c, reported: map[string]bool{}}
+	m := &sourceManager{cfg: c, reported: map[string]bool{}, tokens: map[string]string{}}
 	if _, err := m.token(); err != nil {
 		return nil, err
 	}
@@ -305,7 +303,7 @@ func (m *sourceManager) token() (string, error) {
 	if a == nil || a.Token == "" {
 		return "", nil
 	}
-	v, err := secrets.NewStatic("server", nil).Resolve(a.Token)
+	v, err := secrets.ResolveRef(a.Token)
 	if err == nil && v == "" {
 		err = errors.New("resolved to an empty value")
 	}
@@ -313,9 +311,7 @@ func (m *sourceManager) token() (string, error) {
 		return "", fmt.Errorf("projects_source.auth.token: %v", err)
 	}
 	m.mu.Lock()
-	if !slices.Contains(m.tokens, v) {
-		m.tokens = append(m.tokens, v)
-	}
+	m.tokens[v] = v
 	m.mu.Unlock()
 	return v, nil
 }
@@ -327,14 +323,8 @@ func (m *sourceManager) mask(s string) string {
 		return s
 	}
 	m.mu.Lock()
-	toks := slices.Clone(m.tokens)
+	s = secrets.NewStatic("projects_source", m.tokens).Redact(s)
 	m.mu.Unlock()
-	slices.SortFunc(toks, func(a, b string) int { return len(b) - len(a) })
-	for _, t := range toks {
-		if len(t) >= 4 {
-			s = strings.ReplaceAll(s, t, "***")
-		}
-	}
 	if m.cfg.URL != "" {
 		if d := displayURL(m.cfg.URL); d != m.cfg.URL {
 			s = strings.ReplaceAll(s, m.cfg.URL, d)
@@ -343,6 +333,9 @@ func (m *sourceManager) mask(s string) string {
 	s = urlUserinfoRe.ReplaceAllString(s, "${1}***@")
 	return secrets.RedactAuthorization(s)
 }
+
+func (m *sourceManager) root() string { return m.src.root() }
+func (m *sourceManager) kind() string { return m.src.kind() }
 
 func (m *sourceManager) status() protocol.ProjectsSourceStatus {
 	m.mu.Lock()
@@ -392,9 +385,7 @@ func (s *Server) syncSource(ctx context.Context, force bool) error {
 	m := s.src
 	if m == nil {
 		if force {
-			for _, r := range s.reloadProjects() {
-				s.report(r)
-			}
+			s.reloadProjects()
 		}
 		return nil
 	}
@@ -412,9 +403,7 @@ func (s *Server) syncSource(ctx context.Context, force bool) error {
 			return c.err
 		}
 		if c != stale {
-			for _, r := range s.reloadProjects() {
-				s.report(r)
-			}
+			s.reloadProjects()
 			return c.err
 		}
 		m.flight.Lock()
@@ -461,9 +450,7 @@ func (s *Server) doSyncSource(ctx context.Context, force bool) error {
 		s.log.Info("projects source updated", "type", m.cfg.Type, "url", displayURL(m.cfg.URL), "version", m.src.version())
 	}
 	if changed || force {
-		for _, r := range s.reloadProjects() {
-			s.report(r)
-		}
+		s.reloadProjects()
 	}
 	if rep := m.record(err, changed, m.src.version(), s.configGrace()); rep != nil {
 		s.report(*rep)
@@ -496,7 +483,6 @@ func (s *Server) bootSource() {
 	if m == nil {
 		return
 	}
-	removeSourceLeftovers(filepath.Join(s.cfg.DataDir, "projects-source"))
 	m.src.load()
 	if v := m.src.version(); v != "" {
 		m.mu.Lock()
@@ -515,12 +501,11 @@ func (s *Server) bootSource() {
 	m.booted = true
 }
 
-func removeSourceLeftovers(base string) {
-	for _, pat := range []string{"git-tmp-*", "archive/extract-*", "archive/download-*"} {
-		dir, name := filepath.Split(filepath.Join(base, filepath.FromSlash(pat)))
-		ents, _ := os.ReadDir(dir)
-		for _, e := range ents {
-			if ok, _ := filepath.Match(name, e.Name()); ok {
+func removeTemps(dir string, prefixes ...string) {
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		for _, p := range prefixes {
+			if strings.HasPrefix(e.Name(), p) {
 				os.RemoveAll(filepath.Join(dir, e.Name()))
 			}
 		}

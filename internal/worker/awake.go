@@ -11,24 +11,6 @@ import (
 
 var keepAwakeOS = runtime.GOOS == "darwin"
 
-func (w *Worker) busyRuns() int {
-	w.mu.Lock()
-	reps := make([]*reporter, 0, len(w.reps))
-	for _, r := range w.reps {
-		reps = append(reps, r)
-	}
-	w.mu.Unlock()
-	n := 0
-	for _, r := range reps {
-		r.mu.Lock()
-		if r.last.WaitingFor == "" {
-			n++
-		}
-		r.mu.Unlock()
-	}
-	return n
-}
-
 type keepAwake struct {
 	mu  sync.Mutex
 	cmd *exec.Cmd

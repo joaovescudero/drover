@@ -3,7 +3,6 @@ package server
 import (
 	"io"
 	"log/slog"
-	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
@@ -232,12 +231,8 @@ func TestPingNotForAPIKey(t *testing.T) {
 	if e.s.pingStatuses(time.Now())["gamma"] != nil {
 		t.Fatal("api key project has a ping status")
 	}
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/api/projects/gamma/ping", nil)
-	req.SetPathValue("id", "gamma")
-	e.s.hPing(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("code = %d", rec.Code)
+	if _, err := e.admin.Do(t.Context(), "POST", "/api/projects/gamma/ping", nil, nil); err == nil || !strings.Contains(err.Error(), "400") {
+		t.Fatalf("manual ping of an api key project: %v", err)
 	}
 }
 

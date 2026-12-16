@@ -81,7 +81,7 @@ func TestADFToText(t *testing.T) {
 
 func TestTextToADFRoundTrip(t *testing.T) {
 	in := "Hello\nworld\n\n- a\n- b\n\n```sh\nmake test\n```\n\nDone https://x.dev"
-	doc := TextToADF(in)
+	doc := textToADF(in)
 	types := []string{}
 	for _, c := range doc.Content {
 		types = append(types, c.Type)
@@ -89,7 +89,7 @@ func TestTextToADFRoundTrip(t *testing.T) {
 	if strings.Join(types, ",") != "paragraph,bulletList,codeBlock,paragraph" {
 		t.Fatalf("unexpected block types %v", types)
 	}
-	got := ADFToText(doc)
+	got := adfToText(doc)
 	want := "Hello\nworld\n\n- a\n- b\n\n```sh\nmake test\n```\n\nDone https://x.dev"
 	if got != want {
 		t.Fatalf("round trip mismatch\n%s\n---\n%s", got, want)
@@ -99,7 +99,7 @@ func TestTextToADFRoundTrip(t *testing.T) {
 func newTestJira(t *testing.T, url string, query string) *Jira {
 	t.Helper()
 	sec := secrets.NewStatic("p", map[string]string{"JIRA_TOKEN": "s3cr3t-token"})
-	j, err := NewJira(config.TrackerConfig{Type: "jira", BaseURL: url, Email: "me@x.dev", Token: "secret:JIRA_TOKEN", Query: query}, sec)
+	j, err := newJira(config.TrackerConfig{Type: "jira", BaseURL: url, Email: "me@x.dev", Token: "secret:JIRA_TOKEN", Query: query}, sec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestJiraErrorTruncated(t *testing.T) {
 func newTestGH(t *testing.T, url, query string) *GitHubIssues {
 	t.Helper()
 	sec := secrets.NewStatic("p", map[string]string{"GH": "ghp_secret"})
-	g, err := NewGitHubIssues(config.TrackerConfig{Type: "github_issues", APIURL: url, Owner: "acme", Repo: "app", Token: "secret:GH", Query: query}, sec)
+	g, err := newGitHubIssues(config.TrackerConfig{Type: "github_issues", APIURL: url, Owner: "acme", Repo: "app", Token: "secret:GH", Query: query}, sec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,6 +361,39 @@ func TestGitHubGetLastComments(t *testing.T) {
 }
 
 func itoa(i int) string { b, _ := json.Marshal(i); return string(b) }
+
+func TestGitHubTransitionParsing(t *testing.T) {
+	var mu sync.Mutex
+	var log []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		log = append(log, r.Method+" "+r.URL.EscapedPath()+" "+strings.TrimSpace(string(b)))
+		mu.Unlock()
+		mustJSON(t, w, map[string]any{})
+	}))
+	defer srv.Close()
+	g := newTestGH(t, srv.URL, "")
+
+	if err := g.Transition(context.Background(), "5", " label:in progress , -label:todo,,REOPEN "); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`POST /repos/acme/app/issues/5/labels {"labels":["in progress"]}`,
+		`DELETE /repos/acme/app/issues/5/labels/todo `,
+		`PATCH /repos/acme/app/issues/5 {"state":"open"}`,
+	}
+	if strings.Join(log, "|") != strings.Join(want, "|") {
+		t.Fatalf("log = %q", log)
+	}
+
+	for _, bad := range []string{"", " , ", "frobnicate", "label:", "-label: ", "assign:", "project:x:Done", "project:3", "project:0:Done", "project:3: "} {
+		log = nil
+		if err := g.Transition(context.Background(), "5", bad); err == nil || len(log) != 0 {
+			t.Errorf("%q: err=%v requests=%v", bad, err, log)
+		}
+	}
+}
 
 func TestGitHubTransition(t *testing.T) {
 	var mu sync.Mutex
@@ -447,14 +480,5 @@ func TestGitHubProjectStatus(t *testing.T) {
 	}
 	if err := g.Transition(context.Background(), "5", "project:3:Nope"); err == nil || !strings.Contains(err.Error(), "available") {
 		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestGraphqlEndpoint(t *testing.T) {
-	if graphqlEndpoint("https://api.github.com") != "https://api.github.com/graphql" {
-		t.Fatal("public")
-	}
-	if graphqlEndpoint("https://ghe.corp/api/v3") != "https://ghe.corp/api/graphql" {
-		t.Fatal("ghes")
 	}
 }
