@@ -161,3 +161,53 @@ func TestQueueAdoptLinksActiveRun(t *testing.T) {
 		t.Fatalf("runs = %d", len(runs))
 	}
 }
+
+func TestQueueRunningItemWithMissingRunFails(t *testing.T) {
+	s := openTest(t)
+	cfg := QueueConfig{}
+	q, _, _ := s.CreateQueue("initech", "100", "", "", "", "adopted")
+	snap := protocol.QueueSnapshot{Children: []model.Child{kid("1"), kid("2", "1")}}
+	if err := s.SyncQueue(q.ID, snap, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ActQueue(q.ID, queue.ActionApprove, "", "", cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetQueue(q.ID)
+	runID := got.Items[0].RunID
+	if got.Items[0].State != queue.ItemRunning || runID == "" {
+		t.Fatalf("item 1 = %+v", got.Items[0])
+	}
+	if _, err := s.db.Exec(`DELETE FROM runs WHERE id=?`, runID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceQueue(q.ID, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetQueue(q.ID)
+	if got.State != queue.Stalled || got.Items[0].State != queue.ItemFailed || got.Items[0].RunID != runID {
+		t.Fatalf("queue = %s item 1 = %+v", got.State, got.Items[0])
+	}
+	var found bool
+	for _, e := range got.Events {
+		if e.Item == "1" && e.From == queue.ItemRunning && e.To == queue.ItemFailed && e.Reason == "linked run "+runID+" missing" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no failed event for item 1: %+v", got.Events)
+	}
+	events := len(got.Events)
+	if err := s.AdvanceQueue(q.ID, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = s.GetQueue(q.ID); len(got.Events) != events {
+		t.Fatalf("repeat advance added events: %+v", got.Events[:len(got.Events)-events])
+	}
+	if err := s.ActQueue(q.ID, queue.ActionSkip, "1", "run lost", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if st := itemStates(t, s, q.ID); st["1"] != "skipped" || st["2"] != "running" || st["queue"] != "active" {
+		t.Fatalf("after skip: %v", st)
+	}
+}

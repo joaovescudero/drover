@@ -314,8 +314,8 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 	}
 
 	pes := []protocol.ProcessError{
-		{Kind: "process", Project: "acme", Op: "bundle", Message: "invalid bundle: project.yaml: line 3", Count: 1},
-		{Kind: "process", Op: "error_reports", Message: "could not send"},
+		{Kind: protocol.ProcessErrorProcess, Project: "acme", Op: "bundle", Message: "invalid bundle: project.yaml: line 3", Count: 1},
+		{Kind: protocol.ProcessErrorProcess, Op: "error_reports", Message: "could not send"},
 	}
 	if _, err := e.fake.Do(e.ctx, "POST", "/api/worker/errors", pes, nil); err != nil {
 		t.Fatal(err)
@@ -356,6 +356,25 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 	e.s.report(errorReport{Kind: reportProcess, Project: "broken", Op: "project_config", Message: "project config invalid: " + e.s.projects["broken"].err.Error()})
 	if rep, _ := e.s.store.ErrorReportByIngest(reps[0].ID); rep == nil || rep.Count != 2 {
 		t.Errorf("config report not deduplicated: %+v", rep)
+	}
+}
+
+func TestWorkerErrorsAcceptsLegacyKind(t *testing.T) {
+	e := newErrEnv(t, enabledReports(5))
+	var hb protocol.HeartbeatResponse
+	e.fake.Do(e.ctx, "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{Hostname: "h"}, &hb)
+	body := json.RawMessage(`[{"kind":"process","project":"acme","op":"bundle","message":"invalid bundle: project.yaml: line 3","count":1}]`)
+	if got, err := e.fake.Do(e.ctx, "POST", "/api/worker/errors", body, nil); err != nil || got {
+		t.Fatalf("post = %v, %v", got, err)
+	}
+	reps := e.reports()
+	if len(reps) != 1 || !strings.Contains(reps[0].Briefing, "**Type:** process") {
+		t.Fatalf("reports = %+v", reps)
+	}
+	rep, err := e.s.store.ErrorReportByIngest(reps[0].ID)
+	want := fingerprint(reportProcess, "bundle", normalizeError("invalid bundle: project.yaml: line 3", "acme"))
+	if err != nil || rep == nil || rep.Kind != reportProcess || rep.Fingerprint != want {
+		t.Fatalf("report = %+v, %v", rep, err)
 	}
 }
 
