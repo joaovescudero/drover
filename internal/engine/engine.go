@@ -199,6 +199,7 @@ var transientPatterns = []string{
 	"failed to connect to", "early eof", "connection closed",
 	"the requested url returned error: 502", "the requested url returned error: 503",
 	"the requested url returned error: 504", "gnutls_handshake",
+	"no such host", "connection refused", "i/o timeout", "client.timeout",
 }
 
 func isBlocked(err error) bool {

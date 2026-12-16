@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"strings"
 )
 
 func IsNetwork(err error) bool {
@@ -24,14 +23,5 @@ func IsNetwork(err error) bool {
 		return true
 	}
 	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return true
-	}
-	msg := err.Error()
-	for _, s := range []string{"no such host", "connection refused", "connection reset", "i/o timeout", "network is unreachable", "Client.Timeout"} {
-		if strings.Contains(msg, s) {
-			return true
-		}
-	}
-	return false
+	return errors.As(err, &ne) && ne.Timeout()
 }
