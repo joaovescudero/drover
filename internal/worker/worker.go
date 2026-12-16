@@ -645,7 +645,7 @@ const orphanComment = "This task was created by drover ingest %s, but the ingest
 
 func (w *Worker) compensateOrphan(b *config.Bundle, in protocol.Ingest, t model.Task) {
 	w.log.Warn("ingest orphan task", "ingest", in.ID, "project", in.Project, "task", t.Key)
-	w.errs.event(protocol.ProcessError{Kind: "ingest", Project: in.Project, Op: "orphan_task", IngestID: in.ID,
+	w.errs.event(protocol.ProcessError{Kind: protocol.ProcessErrorIngest, Project: in.Project, Op: "orphan_task", IngestID: in.ID,
 		Message: fmt.Sprintf("ingest %s: claim lost after creating tracker task %s, which is an untracked duplicate", in.ID, t.Key)})
 	ctx, cancel := context.WithTimeout(context.Background(), resultTimeout)
 	defer cancel()
