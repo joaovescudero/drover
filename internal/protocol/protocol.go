@@ -312,7 +312,6 @@ const (
 )
 
 type ProcessError struct {
-	Kind    string    `json:"kind"`
 	Project string    `json:"project,omitempty"`
 	Op      string    `json:"op"`
 	Message string    `json:"message"`

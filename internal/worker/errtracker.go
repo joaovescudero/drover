@@ -78,7 +78,7 @@ func (t *errTracker) record(op, project, msg string, immediate, transient bool) 
 	if t.redact != nil {
 		msg = t.redact(project, msg)
 	}
-	t.push(protocol.ProcessError{Kind: "process", Project: project, Op: op, Message: msg, Count: st.count, FirstAt: st.first.UTC(), LastAt: now.UTC()})
+	t.push(protocol.ProcessError{Project: project, Op: op, Message: msg, Count: st.count, FirstAt: st.first.UTC(), LastAt: now.UTC()})
 }
 
 func isNetErr(err error) bool {
