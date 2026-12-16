@@ -471,6 +471,8 @@ type RetryFailedResponse struct {
 
 const MaxRetryFailedIDs = 1000
 
+const WorkerOnlineWindow = 45 * time.Second
+
 type CloseRequest struct {
 	Comment string `json:"comment,omitempty"`
 	ClosePR *bool  `json:"close_pr,omitempty"`
