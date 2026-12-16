@@ -1351,6 +1351,25 @@ func TestIsTransientHTTP(t *testing.T) {
 	}
 }
 
+func TestIsTransientSubprocessNetworkText(t *testing.T) {
+	for _, m := range []string{
+		"fatal: unable to access 'https://x/': Could not resolve host: x",
+		"go: downloading x: dial tcp: lookup proxy.golang.org: no such host",
+		"curl: (7) Failed to connect: Connection refused",
+		"dial tcp 10.0.0.1:443: i/o timeout",
+		"net/http: request canceled (Client.Timeout exceeded while awaiting headers)",
+	} {
+		if !isTransient(errors.New(m)) {
+			t.Errorf("not transient: %s", m)
+		}
+	}
+	for _, m := range []string{"CI failed: no such host", "CI failed: connection refused", "CI failed: i/o timeout"} {
+		if isTransient(failf("%s", m)) {
+			t.Errorf("step failure transient: %s", m)
+		}
+	}
+}
+
 func TestTransientErrorRetried(t *testing.T) {
 	old := retryBackoff
 	retryBackoff = time.Millisecond
