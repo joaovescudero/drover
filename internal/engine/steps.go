@@ -554,15 +554,11 @@ func (e *Engine) stepCommitPush(ctx context.Context, step config.Step, w *params
 		}
 		return map[string]any{"pushed": false, "sha": sha}, nil
 	}
-	args := []string{"push", "-u", "origin", "HEAD:refs/heads/" + e.State.Branch}
-	if force {
-		args = append(args, "--force-with-lease")
-	}
-	if _, err := g.Run(ctx, args...); err != nil {
+	if err := g.PushBranch(ctx, e.State.Branch, force); err != nil {
 		if !isWorkflowScopeRefusal(err.Error()) {
 			return nil, err
 		}
-		if n, err = e.pushAfterBaseMerge(ctx, step.ID, g, base, args, err); err != nil {
+		if n, err = e.pushAfterBaseMerge(ctx, step.ID, g, base, force, err); err != nil {
 			return nil, err
 		}
 		sha, _ = g.HeadSHA(ctx)
