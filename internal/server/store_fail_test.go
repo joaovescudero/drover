@@ -11,6 +11,7 @@ import (
 
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 func (e *apResultEnv) postAs(w, path string, body any) (int, string) {
@@ -49,28 +50,28 @@ func (e *apResultEnv) expect(what string, wantCode int, code int, body string) {
 
 func TestRunUpdateStoreFailure(t *testing.T) {
 	e := newAPResultEnv(t)
-	run, err := e.s.store.CreateRun("auto", "AUTO-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := e.s.store.CreateRun(store.NewRun{Project: "auto", Task: model.Task{Key: "AUTO-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := e.s.store.Lease("w1", "", []string{"auto"}, time.Minute, 0, nil); err != nil || got == nil || got.ID != run.ID {
+	if got, err := e.s.store.Lease("w1", "", []string{"auto"}, time.Minute, 0, nil, store.Yield{}); err != nil || got == nil || got.ID != run.ID {
 		t.Fatalf("lease = %+v %v", got, err)
 	}
 	path := "/api/worker/runs/" + run.ID + "/update"
-	up := protocol.RunUpdate{Status: protocol.StatusSucceeded, Message: "done"}
+	up := protocol.RunUpdate{Status: model.StatusSucceeded, Message: "done"}
 
 	restore := e.failUpdates("runs")
 	code, body := e.postAs("w1", path, up)
 	e.expect("injected failure", 500, code, body)
 	restore()
-	if got, _ := e.s.store.GetRun(run.ID); got.Status != protocol.StatusRunning {
+	if got, _ := e.s.store.GetRun(run.ID); got.Status != model.StatusRunning {
 		t.Fatalf("run changed by failed update: %+v", got)
 	}
 	code, body = e.postAs("w2", path, up)
 	e.expect("other worker", 409, code, body)
 	code, body = e.postAs("w1", path, up)
 	e.expect("retry", 204, code, body)
-	if got, _ := e.s.store.GetRun(run.ID); got.Status != protocol.StatusSucceeded {
+	if got, _ := e.s.store.GetRun(run.ID); got.Status != model.StatusSucceeded {
 		t.Fatalf("run = %+v", got)
 	}
 	code, body = e.postAs("w1", path, up)
@@ -83,7 +84,7 @@ func TestRunUpdateStoreFailure(t *testing.T) {
 
 func TestCloseResultStoreFailure(t *testing.T) {
 	e := newAPResultEnv(t)
-	run, err := e.s.store.CreateRun("auto", "AUTO-1", "t", "", "app", protocol.StatusQueued, nil)
+	run, err := e.s.store.CreateRun(store.NewRun{Project: "auto", Task: model.Task{Key: "AUTO-1", Title: "t"}, Repo: "app", Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestIngestResultStoreFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newAPResultEnv(t)
-			in, err := e.s.store.CreateIngest("auto", "t", "b", nil, "")
+			in, err := e.s.store.CreateIngest(store.NewIngest{Project: "auto", Title: "t", Briefing: "b"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -208,9 +209,9 @@ func (e *apResultEnv) repoSetEvents(runID string) int {
 
 func TestSetRepoByStatus(t *testing.T) {
 	e := newAPResultEnv(t)
-	for _, st := range []string{protocol.StatusPending, protocol.StatusQueued, protocol.StatusRunning,
-		protocol.StatusSucceeded, protocol.StatusFailed, protocol.StatusCancelled} {
-		run, err := e.s.store.CreateRun("auto", "R-"+st, "t", "", "", protocol.StatusPending, nil)
+	for _, st := range []string{model.StatusPending, model.StatusQueued, model.StatusRunning,
+		model.StatusSucceeded, model.StatusFailed, model.StatusCancelled} {
+		run, err := e.s.store.CreateRun(store.NewRun{Project: "auto", Task: model.Task{Key: "R-" + st, Title: "t"}, Status: model.StatusPending})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -219,7 +220,7 @@ func TestSetRepoByStatus(t *testing.T) {
 		}
 		code, body := e.postAs("admin", "/api/runs/"+run.ID+"/repo", protocol.SetRepoRequest{Repo: "app"})
 		wantCode, wantRepo, wantEvents := 409, "", 0
-		if st == protocol.StatusPending || st == protocol.StatusQueued {
+		if st == model.StatusPending || st == model.StatusQueued {
 			wantCode, wantRepo, wantEvents = 204, "app", 1
 		}
 		e.expect(st, wantCode, code, body)
@@ -236,7 +237,7 @@ func TestSetRepoByStatus(t *testing.T) {
 
 func TestSetRepoStoreFailure(t *testing.T) {
 	e := newAPResultEnv(t)
-	run, err := e.s.store.CreateRun("auto", "R-1", "t", "", "", protocol.StatusPending, nil)
+	run, err := e.s.store.CreateRun(store.NewRun{Project: "auto", Task: model.Task{Key: "R-1", Title: "t"}, Status: model.StatusPending})
 	if err != nil {
 		t.Fatal(err)
 	}

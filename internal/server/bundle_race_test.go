@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 func newBundleRaceEnv(t *testing.T) (*Server, *httptest.Server, string) {
@@ -38,7 +40,7 @@ func newBundleRaceEnv(t *testing.T) (*Server, *httptest.Server, string) {
 			t.Fatalf("%s not loaded: %v", p, s.projects[p].err)
 		}
 	}
-	s.leaseWait = 50 * time.Millisecond
+	s.opts.leaseWait = 50 * time.Millisecond
 	ts := httptest.NewServer(s.routes())
 	t.Cleanup(ts.Close)
 	return s, ts, wTok
@@ -52,7 +54,7 @@ func breakProject(s *Server, id string) {
 
 func breakOnCall(s *Server, id string, n int) {
 	calls := 0
-	s.afterProjectsFor = func() {
+	s.opts.afterProjectsFor = func() {
 		if calls++; calls == n {
 			breakProject(s, id)
 		}
@@ -90,7 +92,7 @@ func TestLeaseBundleLostMidRequest(t *testing.T) {
 
 	t.Run("run in valid project: leased", func(t *testing.T) {
 		s, ts, tok := newBundleRaceEnv(t)
-		run, err := s.store.CreateRun("acme", "ACME-1", "t", "", "", protocol.StatusQueued, []byte(`{"key":"ACME-1"}`))
+		run, err := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "ACME-1", Title: "t"}, Status: model.StatusQueued})
 		if err != nil || run == nil {
 			t.Fatalf("create run: %v", err)
 		}

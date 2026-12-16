@@ -51,7 +51,7 @@ func (s *Store) SetPingSlot(sub, slot, result, detail string, at time.Time) erro
 func (s *Store) FinishPings(sub, project string, r protocol.PingResult) (int64, error) {
 	at := r.At
 	if at.IsZero() {
-		at = time.Now()
+		at = s.Now()
 	}
 	res, err := s.db.Exec(`UPDATE usage_pings SET result=?, detail=?, at=? WHERE subscription_id=? AND project=? AND result=?`,
 		r.Result, r.Detail, at.UnixMilli(), sub, project, protocol.PingSent)

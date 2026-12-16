@@ -16,8 +16,12 @@ type Layout struct {
 }
 
 func NewLayout(dataDir, project string) Layout {
-	return Layout{Root: filepath.Join(dataDir, "projects", project)}
+	return Layout{Root: filepath.Join(ProjectsDir(dataDir), project)}
 }
+
+func ProjectsDir(dataDir string) string { return filepath.Join(dataDir, "projects") }
+
+func HostSkillsSrc(dataDir string) string { return filepath.Join(dataDir, "host-skills-src") }
 
 func (l Layout) Workspaces() string { return filepath.Join(l.Root, "workspaces") }
 func (l Layout) ClaudeDir() string  { return filepath.Join(l.Root, "claude") }
@@ -25,13 +29,29 @@ func (l Layout) GitConfig() string  { return filepath.Join(l.Root, "gitconfig") 
 func (l Layout) Home() string       { return filepath.Join(l.Root, "home") }
 func (l Layout) Tmp() string        { return filepath.Join(l.Root, "tmp") }
 
-func (l Layout) Attachments(runID string) string { return filepath.Join(l.Root, "attachments", runID) }
+func (l Layout) Attachments(runID string) string { return filepath.Join(l.attachments(), runID) }
+func (l Layout) attachments() string             { return filepath.Join(l.Root, "attachments") }
+
+func (l Layout) IngestTmp(ingestID string) string { return filepath.Join(l.Tmp(), "ingest-"+ingestID) }
+
 func (l Layout) Run(id string) string {
 	return filepath.Join(l.Workspaces(), id)
 }
 
+func (l Layout) Checkout(id, repo string) string { return filepath.Join(l.Run(id), repo) }
+
+func (l Layout) AutopilotCheckout(repo string) string {
+	return filepath.Join(l.Workspaces(), "autopilot-"+repo)
+}
+
+func (l Layout) MCP() string { return filepath.Join(l.Root, "mcp") }
+
+func (l Layout) HostSetup() string { return filepath.Join(l.Root, "host_setup") }
+
+func (l Layout) SkillsSrc() string { return filepath.Join(l.Root, "skills-src") }
+
 func (l Layout) Ensure(p *config.Project) error {
-	for _, d := range []string{l.Root, l.Workspaces(), l.ClaudeDir(), l.Home(), l.Tmp()} {
+	for _, d := range []string{l.Root, l.Workspaces(), l.ClaudeDir(), l.Home(), l.Tmp(), l.MCP(), l.HostSetup()} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
@@ -61,7 +81,7 @@ func NewEnv(p *config.Project, l Layout, sec *secrets.Resolver) (*Env, error) {
 			e.vars[k] = v
 		}
 	}
-	if p.Isolation.Home == "project" {
+	if p.Isolation.Home == config.HomeProject {
 		e.vars["HOME"] = l.Home()
 	} else {
 		e.vars["HOME"] = os.Getenv("HOME")

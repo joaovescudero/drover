@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/agent"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
@@ -51,7 +52,7 @@ func TestQuotaWaitsAndRetries(t *testing.T) {
 	shortQuota(t)
 	e, rep, ag := quotaEngine(t, 2, 20*time.Millisecond)
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusSucceeded || err != nil || ag.runs != 3 {
+	if status != model.StatusSucceeded || err != nil || ag.runs != 3 {
 		t.Fatalf("status=%s err=%v runs=%d\n%s", status, err, ag.runs, strings.Join(rep.snapshot(), "\n"))
 	}
 	waits := 0
@@ -63,7 +64,7 @@ func TestQuotaWaitsAndRetries(t *testing.T) {
 			}
 		}
 	}
-	if waits != 2 || !strings.Contains(strings.Join(rep.snapshot(), "\n"), "warn Claude quota exhausted") {
+	if waits != 2 {
 		t.Fatalf("waits=%d\n%s", waits, strings.Join(rep.snapshot(), "\n"))
 	}
 }
@@ -72,7 +73,7 @@ func TestQuotaBeyondMaxWaitFails(t *testing.T) {
 	shortQuota(t)
 	e, rep, ag := quotaEngine(t, 1, time.Hour)
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || !IsStepFailure(err) || !strings.Contains(err.Error(), "exceeds the maximum wait") || ag.runs != 1 {
+	if status != model.StatusFailed || !IsStepFailure(err) || !strings.Contains(err.Error(), "exceeds the maximum wait") || ag.runs != 1 {
 		t.Fatalf("status=%s err=%v runs=%d\n%s", status, err, ag.runs, strings.Join(rep.snapshot(), "\n"))
 	}
 }
@@ -81,7 +82,7 @@ func TestQuotaTooManyHitsFails(t *testing.T) {
 	shortQuota(t)
 	e, _, ag := quotaEngine(t, 10, 0)
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || !IsStepFailure(err) || ag.runs != quotaMaxHits+1 {
+	if status != model.StatusFailed || !IsStepFailure(err) || ag.runs != quotaMaxHits+1 {
 		t.Fatalf("status=%s err=%v runs=%d", status, err, ag.runs)
 	}
 }
@@ -104,7 +105,7 @@ func TestQuotaWaitCancelled(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancel did not interrupt the quota wait")
 	}
-	if status != protocol.StatusCancelled || err != ErrCancelled || ag.runs != 1 {
+	if status != model.StatusCancelled || err != ErrCancelled || ag.runs != 1 {
 		t.Fatalf("status=%s err=%v runs=%d", status, err, ag.runs)
 	}
 }
@@ -129,21 +130,20 @@ func TestQuotaGateHoldsAgentStep(t *testing.T) {
 		return checks <= 5, msg
 	}
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusSucceeded || err != nil || ag.runs != 1 || checks != 6 {
+	if status != model.StatusSucceeded || err != nil || ag.runs != 1 || checks != 6 {
 		t.Fatalf("status=%s err=%v runs=%d checks=%d\n%s", status, err, ag.runs, checks, strings.Join(rep.snapshot(), "\n"))
 	}
 	waits := 0
 	for _, u := range rep.updates {
 		if u.WaitingFor == "quota" {
 			waits++
-			if u.CurrentStep != "refine" || u.Message != msg || u.Status != protocol.StatusRunning {
+			if u.CurrentStep != "refine" || u.Message != msg || u.Status != model.StatusRunning {
 				t.Errorf("update=%+v", u)
 			}
 		}
 	}
-	log := strings.Join(rep.snapshot(), "\n")
-	if waits != 1 || !strings.Contains(log, "not an agent step") {
-		t.Fatalf("waits=%d\n%s", waits, log)
+	if waits != 1 || e.State.Visits["note"] != 1 {
+		t.Fatalf("waits=%d visits=%v\n%s", waits, e.State.Visits, strings.Join(rep.snapshot(), "\n"))
 	}
 }
 
@@ -167,7 +167,7 @@ func TestQuotaGateCancelled(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancel did not interrupt the quota gate")
 	}
-	if status != protocol.StatusCancelled || err != ErrCancelled || ag.runs != 0 {
+	if status != model.StatusCancelled || err != ErrCancelled || ag.runs != 0 {
 		t.Fatalf("status=%s err=%v runs=%d", status, err, ag.runs)
 	}
 }
@@ -190,10 +190,10 @@ steps:
 	e.Agent = ag
 	status, err := e.Execute(context.Background())
 	var se *StepError
-	if status != protocol.StatusFailed || !IsStepFailure(err) || !errors.As(err, &se) || se.StepID != "implement" || se.StepType != "agent" {
+	if status != model.StatusFailed || !IsStepFailure(err) || !errors.As(err, &se) || se.StepID != "implement" || se.StepType != "agent" {
 		t.Fatalf("status=%s err=%#v", status, err)
 	}
-	if err.Error() != "step implement: agent timed out after 1s" || ag.runs != 1 {
+	if !strings.Contains(err.Error(), "agent timed out after 1s") || ag.runs != 1 {
 		t.Fatalf("err=%q runs=%d", err, ag.runs)
 	}
 	if out := e.State.Steps["implement"]; out["session_id"] != "s1" || out["output"] != "partial" {

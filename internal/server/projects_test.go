@@ -109,7 +109,7 @@ func TestProjectSettingsAPI(t *testing.T) {
 		}
 		return r
 	}
-	if r := beat("w1"); strings.Join(r.Intake, ",") != "alpha" || r.Projects["alpha"] != v0 {
+	if r := beat("w1"); r.Worker != "w1" || strings.Join(r.Intake, ",") != "alpha" || r.Projects["alpha"] != v0 {
 		t.Fatalf("heartbeat before: %+v", r)
 	}
 
@@ -278,6 +278,28 @@ func TestHealthHostsValidated(t *testing.T) {
 	}
 	if fail == nil || fail.Op != "project_config" || ent.bundle == nil {
 		t.Fatalf("fail = %+v, kept bundle = %v", fail, ent.bundle != nil)
+	}
+}
+
+func TestProjectHostsValidated(t *testing.T) {
+	e := newProjEnv(t)
+	base, _ := e.s.bundle("alpha")
+	for _, c := range []struct {
+		hosts string
+		ok    bool
+	}{
+		{"hosts: ['*']", true}, {"hosts: [w1, w2]", true}, {"hosts: [w1, w3]", false},
+	} {
+		files := maps.Clone(base.Files)
+		files["project.yaml"] = strings.Replace(projYAML, "hosts: [w1]", c.hosts, 1)
+		b, err := config.BundleFromFiles(files)
+		if err != nil {
+			t.Fatalf("%s: %v", c.hosts, err)
+		}
+		err = e.s.checkBundle(b, "alpha")
+		if c.ok != (err == nil) || (!c.ok && !strings.Contains(err.Error(), `hosts: unknown host "w3"`)) {
+			t.Errorf("%q: err = %v", c.hosts, err)
+		}
 	}
 }
 

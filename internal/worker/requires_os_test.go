@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/joaovescudero/drover/internal/client"
 	"github.com/joaovescudero/drover/internal/model"
@@ -39,7 +39,7 @@ func TestCheckRunOS(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	api := client.New(srv.URL, strings.Repeat("t", 20))
-	w := &Worker{api: api, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	w := newWorker(&Config{}, api, quietLog())
 
 	for _, tc := range []struct {
 		name       string
@@ -56,14 +56,14 @@ func TestCheckRunOS(t *testing.T) {
 		{"other os", []string{"os:macos"}, "", func(err error) bool { return errors.Is(err, errRequeuedOS) }, true, true, "darwin"},
 		{"invalid", []string{"os:windows"}, "", func(err error) bool {
 			var le *model.OSLabelError
-			return errors.As(err, &le) && classify(protocol.StatusFailed, err).kind == protocol.FailureTask
+			return errors.As(err, &le) && classify(model.StatusFailed, err).kind == protocol.FailureTask
 		}, false, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mu.Lock()
 			calls, bodies = nil, nil
 			mu.Unlock()
-			rep := newReporter(api, "r1")
+			rep := newReporter(api, "r1", noRedact, quietLog(), time.Millisecond)
 			err := w.checkRunOS(context.Background(), &protocol.Run{ID: "r1", RequiresOS: tc.column}, tc.labels, rep)
 			rep.Close()
 			if !tc.wantErr(err) {

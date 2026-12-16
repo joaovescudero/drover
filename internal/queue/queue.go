@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/joaovescudero/drover/internal/model"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const (
@@ -46,13 +47,19 @@ var itemNext = map[string][]string{
 	ItemRemoved: {ItemWaiting},
 }
 
-func QueueTerminal(s string) bool { return s == Done || s == Cancelled }
+var TerminalStates = []string{Done, Cancelled}
 
-func ItemTerminal(s string) bool { return s == ItemDone || s == ItemSkipped || s == ItemRemoved }
+var FinishedItemStates = []string{ItemDone, ItemSkipped}
 
-func CanQueue(from, to string) bool { return slices.Contains(queueNext[from], to) }
+func QueueTerminal(s string) bool { return slices.Contains(TerminalStates, s) }
 
-func CanItem(from, to string) bool { return slices.Contains(itemNext[from], to) }
+func ItemFinished(s string) bool { return slices.Contains(FinishedItemStates, s) }
+
+func itemTerminal(s string) bool { return ItemFinished(s) || s == ItemRemoved }
+
+func canQueue(from, to string) bool { return slices.Contains(queueNext[from], to) }
+
+func canItem(from, to string) bool { return slices.Contains(itemNext[from], to) }
 
 type Queue struct {
 	ID        string
@@ -77,10 +84,6 @@ type Item struct {
 type Run struct {
 	ID     string
 	Status string
-}
-
-func (r Run) active() bool {
-	return r.Status == "pending" || r.Status == "queued" || r.Status == "running"
 }
 
 // Change is one recorded state change. Item is empty for the queue itself;
@@ -118,7 +121,7 @@ func (m *machine) setQueue(to, reason string) error {
 	if m.q.State == to {
 		return nil
 	}
-	if !CanQueue(m.q.State, to) {
+	if !canQueue(m.q.State, to) {
 		return fmt.Errorf("queue %s: %s → %s is not allowed", m.q.ID, m.q.State, to)
 	}
 	m.changes = append(m.changes, Change{From: m.q.State, To: to, Reason: reason})
@@ -130,7 +133,7 @@ func (m *machine) setItem(it *Item, to, reason string) error {
 	if it.State == to {
 		return nil
 	}
-	if !CanItem(it.State, to) {
+	if !canItem(it.State, to) {
 		return fmt.Errorf("queue %s: item %s: %s → %s is not allowed", m.q.ID, it.Key, it.State, to)
 	}
 	m.changes = append(m.changes, Change{Item: it.Key, From: it.State, To: to, Reason: reason})
@@ -184,7 +187,7 @@ func (m *machine) merge(children []model.Child, holdLabels []string) error {
 		it.Position = i + 1
 		it.Task = c.Task
 		it.Closed = c.Closed
-		it.Held = hasAny(c.Task.Labels, holdLabels)
+		it.Held = textutil.AnyEqualFold(c.Task.Labels, holdLabels)
 		it.BlockedBy, it.OpenExternal = nil, nil
 		for _, b := range c.BlockedBy {
 			if b.Key == k || slices.Contains(it.BlockedBy, b.Key) {
@@ -209,17 +212,6 @@ func (m *machine) merge(children []model.Child, holdLabels []string) error {
 	return nil
 }
 
-func hasAny(labels, want []string) bool {
-	for _, l := range labels {
-		for _, w := range want {
-			if strings.EqualFold(l, w) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (m *machine) member(key string) *Item {
 	if it := m.byKey[key]; it != nil && it.State != ItemRemoved {
 		return it
@@ -231,7 +223,7 @@ func (m *machine) pendingBlockers(it *Item) []string {
 	var out []string
 	for _, b := range it.BlockedBy {
 		if o := m.member(b); o != nil {
-			if o.State != ItemDone && o.State != ItemSkipped {
+			if !ItemFinished(o.State) {
 				out = append(out, b)
 			}
 		} else if slices.Contains(it.OpenExternal, b) {
@@ -242,20 +234,20 @@ func (m *machine) pendingBlockers(it *Item) []string {
 }
 
 func (m *machine) step(it *Item, run Run) error {
-	if ItemTerminal(it.State) {
+	if itemTerminal(it.State) {
 		return nil
 	}
 	if run.ID != "" {
 		it.RunID = run.ID
 	}
 	switch {
-	case run.ID != "" && run.Status == "succeeded":
+	case run.ID != "" && run.Status == model.StatusSucceeded:
 		return m.setItem(it, ItemDone, "run "+run.ID+" succeeded")
 	case it.Closed:
 		return m.setItem(it, ItemDone, "closed in the tracker")
-	case run.ID != "" && run.active():
+	case run.ID != "" && model.Active(run.Status):
 		return m.setItem(it, ItemRunning, "run "+run.ID+" "+run.Status)
-	case run.ID != "" && (run.Status == "failed" || run.Status == "cancelled"):
+	case run.ID != "" && model.Terminal(run.Status):
 		return m.setItem(it, ItemFailed, "run "+run.ID+" "+run.Status)
 	case it.State == ItemRunning && it.RunID != "":
 		return m.setItem(it, ItemFailed, "linked run "+it.RunID+" missing")
@@ -277,16 +269,12 @@ func (m *machine) deriveQueue() error {
 	if m.q.State == Proposed {
 		return nil
 	}
-	live, finished, progressing := 0, 0, false
+	live, finished, progressing := m.live(), 0, false
 	for _, it := range m.items {
-		if it.State == ItemRemoved {
-			continue
-		}
-		live++
-		switch it.State {
-		case ItemDone, ItemSkipped:
+		switch {
+		case ItemFinished(it.State):
 			finished++
-		case ItemReady, ItemRunning:
+		case it.State == ItemReady || it.State == ItemRunning:
 			progressing = true
 		}
 	}
@@ -300,6 +288,16 @@ func (m *machine) deriveQueue() error {
 		return m.setQueue(Active, "an item can move again")
 	}
 	return nil
+}
+
+func (m *machine) live() int {
+	n := 0
+	for _, it := range m.items {
+		if it.State != ItemRemoved {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *machine) stallReason() string {
@@ -411,7 +409,6 @@ func Startable(q *Queue, items []*Item) []*Item {
 			out = append(out, it)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Position < out[j].Position })
 	return out
 }
 
@@ -460,13 +457,7 @@ func Act(q *Queue, items []*Item, action, itemKey, reason string) ([]Change, err
 		if q.Problem != "" {
 			return nil, fmt.Errorf("queue %s cannot run: %s", q.ID, q.Problem)
 		}
-		live := 0
-		for _, it := range items {
-			if it.State != ItemRemoved {
-				live++
-			}
-		}
-		if live == 0 {
+		if m.live() == 0 {
 			return nil, fmt.Errorf("queue %s has no sub-tasks yet (the tracker was not read, or the parent has none)", q.ID)
 		}
 		err = m.setQueue(Active, why("approved"))
@@ -490,7 +481,7 @@ func Act(q *Queue, items []*Item, action, itemKey, reason string) ([]Change, err
 		if it.State == ItemRunning {
 			return nil, fmt.Errorf("item %s is running: cancel its run first", itemKey)
 		}
-		if ItemTerminal(it.State) {
+		if itemTerminal(it.State) {
 			return nil, fmt.Errorf("item %s is already %s", itemKey, it.State)
 		}
 		err = m.setItem(it, ItemSkipped, why("skipped by the operator"))

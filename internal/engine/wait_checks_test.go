@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/joaovescudero/drover/internal/model"
-	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 func TestWaitChecksConflictJumps(t *testing.T) {
@@ -18,7 +17,7 @@ func TestWaitChecksConflictJumps(t *testing.T) {
 	fixCI := 0
 	e, rep, _ := setup(t, flow, nil, fv, waitChecksAgent(t, &fixCI))
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if fixCI != 0 || e.State.Visits["sync"] != 1 || e.State.Visits["checks"] != 2 {
@@ -48,7 +47,7 @@ func TestWaitChecksStaleConflictIgnored(t *testing.T) {
 	fixCI := 0
 	e, rep, _ := setup(t, flow, nil, fv, waitChecksAgent(t, &fixCI))
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if e.State.Visits["sync"] != 0 || e.State.Visits["checks"] != 1 {
@@ -64,7 +63,7 @@ func TestWaitChecksNoneIsEnvFailure(t *testing.T) {
 	fixCI := 0
 	e, rep, _ := setup(t, flow, nil, fv, waitChecksAgent(t, &fixCI))
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), "CI never started") {
+	if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), "CI never started") {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if fixCI != 0 || e.State.Cursor != "checks" {

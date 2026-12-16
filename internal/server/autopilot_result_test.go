@@ -60,7 +60,7 @@ autopilot: {enabled: true}
 	t.Cleanup(func() { db.Close() })
 	e.db = db
 	now := time.Now()
-	if err := s.store.SetUsage("auto", &model.Usage{Pct: 10, HasPct: true, Status: "allowed", ResetsAt: now.Add(time.Hour), At: now}); err != nil {
+	if err := s.store.SetUsage("auto", &model.Usage{Pct: 10, HasPct: true, Window: "five_hour", Status: "allowed", ResetsAt: now.Add(time.Hour), At: now}); err != nil {
 		t.Fatal(err)
 	}
 	return e

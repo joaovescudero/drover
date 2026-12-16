@@ -11,14 +11,10 @@ import (
 	"github.com/joaovescudero/drover/internal/tracker"
 )
 
-type QueueProposer interface {
-	ProposeQueue(ctx context.Context, snap protocol.QueueSnapshot) (string, error)
-}
-
-func (e *Engine) stepQueuePropose(ctx context.Context, step config.Step, w map[string]any) (map[string]any, error) {
-	rel, ok := tracker.AsRelations(e.Tracker)
+func (e *Engine) stepQueuePropose(ctx context.Context, step config.Step, _ *params) (map[string]any, error) {
+	rel, ok := e.Tracker.(tracker.Relations)
 	if !ok {
-		return nil, fmt.Errorf("queue.propose: the %s tracker cannot read sub-tasks", e.Project.Tracker.Type)
+		return nil, fmt.Errorf("queue.propose: the %s tracker cannot read sub-tasks", e.Bundle.Project.Tracker.Type)
 	}
 	key := e.State.Task.Key
 	parent, kids, err := rel.Children(ctx, key)
@@ -31,11 +27,7 @@ func (e *Engine) stepQueuePropose(ctx context.Context, step config.Step, w map[s
 	if c := queue.Cycle(kids); c != nil {
 		return nil, failf("queue.propose: dependency cycle between sub-tasks of %s: %s", key, strings.Join(c, " → "))
 	}
-	p, ok := e.Reporter.(QueueProposer)
-	if !ok {
-		return nil, fmt.Errorf("queue.propose: this runner cannot open queues")
-	}
-	id, err := p.ProposeQueue(ctx, protocol.QueueSnapshot{Parent: parent, Children: kids})
+	id, err := e.Reporter.ProposeQueue(ctx, protocol.QueueSnapshot{Parent: parent, Children: kids})
 	if err != nil {
 		return nil, err
 	}
@@ -45,6 +37,6 @@ func (e *Engine) stepQueuePropose(ctx context.Context, step config.Step, w map[s
 			blocked++
 		}
 	}
-	e.Reporter.Event(step.ID, "info", fmt.Sprintf("queue %s proposed: %d sub-tasks, %d with blockers; waiting for the operator's approval", id, len(kids), blocked))
+	e.Reporter.Event(step.ID, protocol.EventInfo, fmt.Sprintf("queue %s proposed: %d sub-tasks, %d with blockers; waiting for the operator's approval", id, len(kids), blocked))
 	return map[string]any{"queue": id, "children": len(kids), "blocked": blocked}, nil
 }

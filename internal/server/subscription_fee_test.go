@@ -60,7 +60,7 @@ func TestSubscriptionFeeMismatch(t *testing.T) {
 
 	var logs bytes.Buffer
 	e.s.log = slog.New(slog.NewTextHandler(&logs, nil))
-	if got := e.s.reloadProjects(); len(got) != 0 {
+	if got := e.s.loadProjects(); len(got) != 0 {
 		t.Fatalf("reported before grace: %+v", got)
 	}
 	warnings := func() map[string]string {
@@ -84,7 +84,7 @@ func TestSubscriptionFeeMismatch(t *testing.T) {
 		t.Fatalf("warnings = %+v", w)
 	}
 	time.Sleep(30 * time.Millisecond)
-	got := e.s.reloadProjects()
+	got := e.s.loadProjects()
 	var projects []string
 	for _, r := range got {
 		if r.Op != "subscription_fee" || r.Kind != reportProcess || r.Message != msg {
@@ -96,7 +96,7 @@ func TestSubscriptionFeeMismatch(t *testing.T) {
 	if !slices.Equal(projects, []string{"fa", "fb"}) {
 		t.Fatalf("reports = %+v", got)
 	}
-	if got := e.s.reloadProjects(); len(got) != 0 {
+	if got := e.s.loadProjects(); len(got) != 0 {
 		t.Fatalf("reported again: %+v", got)
 	}
 
@@ -109,14 +109,14 @@ func TestSubscriptionFeeMismatch(t *testing.T) {
 	if w := warnings(); len(w) != 0 {
 		t.Fatalf("warnings after fix = %+v", w)
 	}
-	if len(e.s.feeAt) != 0 || len(e.s.feeRep) != 0 {
-		t.Fatalf("state not reset: %v %v", e.s.feeAt, e.s.feeRep)
+	if len(e.s.feeReports.since) != 0 || len(e.s.feeReports.reported) != 0 {
+		t.Fatalf("state not reset: %+v", e.s.feeReports)
 	}
 
 	writeFeeProject(t, e.root, "fb", "{subscription: {id: team, monthly_usd: 300}}")
 	e.s.reloadProjects()
 	time.Sleep(30 * time.Millisecond)
-	if got := e.s.reloadProjects(); len(got) != 2 {
+	if got := e.s.loadProjects(); len(got) != 2 {
 		t.Fatalf("new mismatch not reported: %+v", got)
 	}
 

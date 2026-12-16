@@ -18,6 +18,7 @@ import (
 
 	"github.com/joaovescudero/drover/internal/client"
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/secrets"
 	"github.com/joaovescudero/drover/internal/vcs"
@@ -206,24 +207,26 @@ steps:
 		return out
 	}
 
-	st := waitFor("cycle 1 tasks finished", func(st protocol.AutopilotStatus) bool {
-		done := cycles(st, protocol.CycleDone)
-		if len(done) != 1 || len(done[0].Tasks) != 2 {
-			return false
-		}
-		for _, tk := range done[0].Tasks {
-			if tk.RunStatus != protocol.StatusSucceeded {
-				return false
-			}
-		}
-		return true
-	})
+	st := waitFor("cycle 1 done", func(st protocol.AutopilotStatus) bool { return len(cycles(st, protocol.CycleDone)) == 1 })
 	if len(cycles(st, protocol.CycleSkipped)) == 0 || cycles(st, protocol.CycleSkipped)[0].Reason != protocol.ReasonQuotaUnknown {
 		t.Errorf("expected a skipped quota_unknown check before the first reading: %+v", st.Cycles)
 	}
 	if st.QuotaSource != "subscription" || st.UsagePct < 33 || st.UsagePct > 35 || st.Usage == nil || st.Usage.ResetsAt.IsZero() {
 		t.Errorf("usage = %+v pct=%v src=%s", st.Usage, st.UsagePct, st.QuotaSource)
 	}
+	setRate(t, fake, 0.85)
+	st = waitFor("cycle 1 tasks finished", func(st protocol.AutopilotStatus) bool {
+		done := cycles(st, protocol.CycleDone)
+		if len(done) != 1 || len(done[0].Tasks) != 2 {
+			return false
+		}
+		for _, tk := range done[0].Tasks {
+			if tk.RunStatus != model.StatusSucceeded {
+				return false
+			}
+		}
+		return true
+	})
 	c1 := cycles(st, protocol.CycleDone)[0]
 	if c1.CostUSD != 0.25 || !strings.Contains(c1.Summary, "2 task(s) created") {
 		t.Errorf("cycle 1 = %+v", c1)
@@ -245,7 +248,7 @@ steps:
 	var ingests []protocol.Ingest
 	admin.Do(ctx, "GET", "/api/ingest?project=auto", nil, &ingests)
 	for _, in := range ingests {
-		if in.Source != "autopilot" || strings.Join(in.Labels, ",") != "ai-agent,autopilot" || !strings.Contains(in.Briefing, "autopilot (cycle "+c1.ID) {
+		if in.Source != "autopilot" || strings.Join(in.Labels, ",") != "autopilot" || !strings.Contains(in.Briefing, "autopilot (cycle "+c1.ID) {
 			t.Errorf("ingest = %+v", in)
 		}
 	}
@@ -272,7 +275,6 @@ steps:
 		t.Errorf("push not disabled in %s: %s %v", ws, out, err)
 	}
 
-	setRate(t, fake, 0.85)
 	st = waitFor("cycle 2 done", func(st protocol.AutopilotStatus) bool { return len(cycles(st, protocol.CycleDone)) == 2 })
 	c2 := cycles(st, protocol.CycleDone)[0]
 	if c2.StartedAt.Before(lastRunUpdate) {

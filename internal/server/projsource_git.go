@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
@@ -31,7 +32,10 @@ type gitSource struct {
 	fails  int
 }
 
-const maxFetchFails = 3
+const (
+	maxFetchFails = 3
+	gitTmpPrefix  = "git-tmp-"
+)
 
 type gitState struct {
 	URL string `json:"url"`
@@ -61,12 +65,7 @@ func (g *gitSource) root() string {
 	return filepath.Join(g.dir, filepath.FromSlash(g.path))
 }
 
-func (g *gitSource) version() string {
-	if len(g.head) > 12 {
-		return g.head[:12]
-	}
-	return g.head
-}
+func (g *gitSource) version() string { return textutil.ShortSHA(g.head) }
 
 func (g *gitSource) env(token string) []string {
 	env := []string{
@@ -88,8 +87,9 @@ func (g *gitSource) env(token string) []string {
 		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes")
 	}
 	if token != "" {
-		env = append(env, "GIT_ASKPASS="+g.askpass, "DROVER_ASKPASS=1",
-			workspace.AskpassUserVar+"="+g.user, workspace.AskpassPassVar+"="+token)
+		for k, v := range workspace.AskpassEnv(g.askpass, g.user, token) {
+			env = append(env, k+"="+v)
+		}
 	}
 	return env
 }
@@ -110,10 +110,7 @@ func (g *gitSource) run(ctx context.Context, dir, token string, args ...string) 
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("git %s: %w", args[0], ctx.Err())
 		}
-		msg := strings.TrimSpace(errb.String())
-		if len(msg) > 1500 {
-			msg = msg[len(msg)-1500:]
-		}
+		msg := textutil.Tail(strings.TrimSpace(errb.String()), 1500)
 		return "", errors.New(g.mask(fmt.Sprintf("git %s: %v: %s", args[0], err, msg)))
 	}
 	return strings.TrimSpace(out.String()), nil
@@ -122,6 +119,7 @@ func (g *gitSource) run(ctx context.Context, dir, token string, args ...string) 
 func (g *gitSource) stateFile() string { return filepath.Join(g.base, "git.json") }
 
 func (g *gitSource) load() {
+	removeTemps(g.base, gitTmpPrefix)
 	g.head = ""
 	b, err := os.ReadFile(g.stateFile())
 	if err != nil {
@@ -163,16 +161,9 @@ func (g *gitSource) checkPath(ctx context.Context, dir, sha string) error {
 	}
 	t, err := g.run(ctx, dir, "", "cat-file", "-t", sha+":"+g.path)
 	if err != nil || t != "tree" {
-		return fmt.Errorf("path %q not found in %s@%s (%s)", g.path, displayURL(g.url), g.ref, shortSHA(sha))
+		return fmt.Errorf("path %q not found in %s@%s (%s)", g.path, displayURL(g.url), g.ref, textutil.ShortSHA(sha))
 	}
 	return nil
-}
-
-func shortSHA(s string) string {
-	if len(s) > 12 {
-		return s[:12]
-	}
-	return s
 }
 
 func (g *gitSource) fetch(ctx context.Context, token string) (func(context.Context) (bool, error), error) {
@@ -215,7 +206,7 @@ func (g *gitSource) fetch(ctx context.Context, token string) (func(context.Conte
 }
 
 func (g *gitSource) clone(ctx context.Context, token string) (func(context.Context) (bool, error), error) {
-	tmp, err := os.MkdirTemp(g.base, "git-tmp-")
+	tmp, err := os.MkdirTemp(g.base, gitTmpPrefix)
 	if err != nil {
 		return nil, err
 	}

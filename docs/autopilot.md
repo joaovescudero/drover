@@ -95,9 +95,9 @@ drover autopilot <project> --set max_usage_pct=60 --set idle_interval=2h
 drover autopilot <project> --reset               # back to project.yaml
 ```
 
-The overrides live in the control plane's SQLite, take effect on the next check (no
-restart), survive restarts and win over the YAML; the dashboard shows the origin of
-each limit. "Rodar agora" (Run now) skips only the `idle_interval` — locks and pause remain
+The overrides are the project's `autopilot.*` settings (the same ones `drover projects`
+edits, see below): they take effect on the next check (no restart), survive restarts
+and win over the YAML; the dashboard shows the origin of each limit. "Rodar agora" (Run now) skips only the `idle_interval` — locks and pause remain
 in effect. Three failed cycles in a row pause the loop automatically.
 
 **Duplicates.** A `fingerprint` or normalized title that is open, or was

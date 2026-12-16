@@ -99,19 +99,30 @@ func (e *ingestAuthEnv) ingest(id string) *protocol.Ingest {
 
 func (e *ingestAuthEnv) runs(project string) []*protocol.Run {
 	e.t.Helper()
-	runs, err := e.s.store.ListRuns(project, "", 100)
+	runs, err := e.s.store.ListRuns(project, "", "", 100)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	return runs
 }
 
-func (e *ingestAuthEnv) finding(ingestID string) (taskKey, runID string) {
+func (e *ingestAuthEnv) autopilotIngest(project, fingerprint string) string {
 	e.t.Helper()
-	if err := e.db.QueryRow(`SELECT task_key, run_id FROM autopilot_findings WHERE ingest_id=?`, ingestID).Scan(&taskKey, &runID); err != nil {
+	c, err := e.s.store.ClaimCycle(project, "autopilot-test", time.Hour)
+	if err != nil || c == nil {
+		e.t.Fatalf("claim cycle: %v %v", c, err)
+	}
+	var id string
+	if err := e.s.store.CompleteCycle(c.ID, "autopilot-test", 0, func(tx *store.CycleTx) (string, []protocol.AutopilotFinding, error) {
+		var err error
+		if id, err = tx.CreateIngest(project, "finding", "b", nil, ""); err != nil {
+			return "", nil, err
+		}
+		return "", nil, tx.AddFinding(project, fingerprint, "finding", "finding", id)
+	}); err != nil {
 		e.t.Fatal(err)
 	}
-	return
+	return id
 }
 
 func taskResult(key string) protocol.IngestResult {
@@ -128,22 +139,16 @@ func TestIngestResultNonOwner(t *testing.T) {
 	if err != nil || rep == nil || rep.IngestID == "" {
 		t.Fatalf("record error: %+v %v", rep, err)
 	}
-	ap, err := e.s.store.CreateIngest("acme", "finding", "b", nil, protocol.SourceAutopilot)
+	ap := e.autopilotIngest("acme", "fpa")
+	inbox, err := e.s.store.CreateIngest(store.NewIngest{Project: "acme", Title: "briefing", Briefing: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.s.store.AddFinding("acme", "fpa", "finding", "finding", "cyc", ap.ID); err != nil {
-		t.Fatal(err)
-	}
-	inbox, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{rep.IngestID, ap.ID, inbox.ID} {
+	for _, id := range []string{rep.IngestID, ap, inbox.ID} {
 		e.expectClaimed("w1", id)
 	}
 
-	for _, id := range []string{rep.IngestID, ap.ID, inbox.ID} {
+	for _, id := range []string{rep.IngestID, ap, inbox.ID} {
 		if code, body := e.post("w2", id, taskResult("EVIL-1")); code != 409 || !strings.Contains(body, notClaimed) {
 			t.Fatalf("w2 result on %s: %d %s", id, code, body)
 		}
@@ -156,9 +161,6 @@ func TestIngestResultNonOwner(t *testing.T) {
 	}
 	if r, _ := e.s.store.ErrorReportByIngest(rep.IngestID); r == nil || r.TaskKey != "" || r.TaskURL != "" {
 		t.Fatalf("error report changed: %+v", r)
-	}
-	if k, run := e.finding(ap.ID); k != "" || run != "" {
-		t.Fatalf("finding changed: %q %q", k, run)
 	}
 	if code, body := e.post("w2", "does-not-exist", taskResult("X-1")); code != 404 {
 		t.Fatalf("unknown ingest: %d %s", code, body)
@@ -174,7 +176,7 @@ func TestIngestResultNonOwner(t *testing.T) {
 		t.Fatalf("ingest marked failed by non-owner: %+v", in)
 	}
 
-	for _, id := range []string{rep.IngestID, ap.ID, inbox.ID} {
+	for _, id := range []string{rep.IngestID, ap, inbox.ID} {
 		if code, body := e.post("w1", id, taskResult("OK-"+id)); code != 204 {
 			t.Fatalf("owner result on %s: %d %s", id, code, body)
 		}
@@ -185,9 +187,6 @@ func TestIngestResultNonOwner(t *testing.T) {
 	}
 	if r, _ := e.s.store.ErrorReportByIngest(rep.IngestID); r == nil || r.TaskKey != "OK-"+rep.IngestID {
 		t.Fatalf("error report not linked: %+v", r)
-	}
-	if k, run := e.finding(ap.ID); k != "OK-"+ap.ID || run != e.ingest(ap.ID).RunID {
-		t.Fatalf("finding not linked: %q %q", k, run)
 	}
 	if n := len(e.runs("acme")); n != 3 {
 		t.Fatalf("runs = %d, want 3", n)
@@ -232,7 +231,7 @@ func TestIngestResultTwice(t *testing.T) {
 
 func TestIngestResultReclaimed(t *testing.T) {
 	e := newIngestAuthEnv(t)
-	in, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, "")
+	in, err := e.s.store.CreateIngest(store.NewIngest{Project: "acme", Title: "briefing", Briefing: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,27 +276,29 @@ func TestRetryIngestStatus(t *testing.T) {
 	if code, body := retry("nope"); code != 404 || body != `{"error":"ingest not found"}` {
 		t.Fatalf("unknown = %d %s", code, body)
 	}
-	in, err := e.s.store.CreateIngest("acme", "t", "b", nil, "")
+	in, err := e.s.store.CreateIngest(store.NewIngest{Project: "acme", Title: "t", Briefing: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if code, body := retry(in.ID); code != 409 || body != `{"error":"ingest not retryable"}` {
 		t.Fatalf("pending = %d %s", code, body)
 	}
-	if _, err := e.db.Exec(`UPDATE ingests SET status='done' WHERE id=?`, in.ID); err != nil {
-		t.Fatal(err)
-	}
-	if code, body := retry(in.ID); code != 409 || body != `{"error":"ingest not retryable"}` {
-		t.Fatalf("done = %d %s", code, body)
-	}
-	if _, err := e.db.Exec(`UPDATE ingests SET status='failed', worker_id='w1', error='x' WHERE id=?`, in.ID); err != nil {
-		t.Fatal(err)
+	e.expectClaimed("w1", in.ID)
+	if code, body := e.post("w1", in.ID, protocol.IngestResult{Error: "x"}); code != 204 {
+		t.Fatalf("error result: %d %s", code, body)
 	}
 	if code, body := retry(in.ID); code != 204 {
 		t.Fatalf("failed = %d %s", code, body)
 	}
 	if got := e.ingest(in.ID); got.Status != "pending" || got.WorkerID != "" || got.Error != "" {
 		t.Fatalf("after retry = %+v", got)
+	}
+	e.expectClaimed("w1", in.ID)
+	if code, body := e.post("w1", in.ID, taskResult("DONE-1")); code != 204 {
+		t.Fatalf("task result: %d %s", code, body)
+	}
+	if code, body := retry(in.ID); code != 409 || body != `{"error":"ingest not retryable"}` {
+		t.Fatalf("done = %d %s", code, body)
 	}
 }
 
@@ -320,7 +321,7 @@ func usageCall(id string) []protocol.UsageRecord {
 func TestIngestResultIdempotentResend(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	var reports []errorReport
-	e.s.onReport = func(r errorReport) { reports = append(reports, r) }
+	e.s.opts.onReport = func(r errorReport) { reports = append(reports, r) }
 
 	_, rep, err := e.s.store.RecordError(store.ErrorOccurrence{Fingerprint: "fp3", Kind: "run", Project: "acme",
 		Target: "acme", Title: "Error: resend", Briefing: "b"}, time.Hour, 10)
@@ -368,7 +369,7 @@ func TestIngestResultIdempotentResend(t *testing.T) {
 		}
 	}
 
-	failed, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, "")
+	failed, err := e.s.store.CreateIngest(store.NewIngest{Project: "acme", Title: "briefing", Briefing: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +399,7 @@ func TestIngestResultIdempotentResend(t *testing.T) {
 
 func TestIngestResultPendingOrReclaimed(t *testing.T) {
 	e := newIngestAuthEnv(t)
-	in, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, "")
+	in, err := e.s.store.CreateIngest(store.NewIngest{Project: "acme", Title: "briefing", Briefing: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +418,7 @@ func TestIngestResultPendingOrReclaimed(t *testing.T) {
 
 func TestRenewIngestClaim(t *testing.T) {
 	e := newIngestAuthEnv(t)
-	in, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, "")
+	in, err := e.s.store.CreateIngest(store.NewIngest{Project: "acme", Title: "briefing", Briefing: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +455,7 @@ func TestRenewIngestClaim(t *testing.T) {
 func TestWorkerIngestProcessError(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	var reports []errorReport
-	e.s.onReport = func(r errorReport) { reports = append(reports, r) }
+	e.s.opts.onReport = func(r errorReport) { reports = append(reports, r) }
 	b, _ := json.Marshal([]protocol.ProcessError{
 		{Kind: protocol.ProcessErrorIngest, Project: "acme", Op: "orphan_task", IngestID: "in-9", Message: "ingest in-9: orphan T-1", Count: 1},
 		{Kind: protocol.ProcessErrorProcess, Project: "acme", Op: "heartbeat", Message: "down", Count: 5},

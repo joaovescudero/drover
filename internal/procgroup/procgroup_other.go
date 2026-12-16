@@ -6,11 +6,11 @@ import "os/exec"
 
 func Set(cmd *exec.Cmd) {}
 
-func Term(cmd *exec.Cmd) error {
+func term(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return nil
 	}
 	return cmd.Process.Kill()
 }
 
-func Kill(cmd *exec.Cmd) error { return Term(cmd) }
+func kill(cmd *exec.Cmd) error { return term(cmd) }

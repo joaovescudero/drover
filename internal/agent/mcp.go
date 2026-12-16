@@ -7,22 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/secrets"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const WorkspaceVar = "DROVER_WORKSPACE"
-
-func isRef(v string) bool {
-	for _, p := range []string{"secret:", "file:", "osenv:"} {
-		if strings.HasPrefix(v, p) {
-			return true
-		}
-	}
-	return false
-}
 
 func resolveMap(m map[string]string, sec *secrets.Resolver) (map[string]string, error) {
 	if len(m) == 0 {
@@ -30,14 +21,11 @@ func resolveMap(m map[string]string, sec *secrets.Resolver) (map[string]string, 
 	}
 	out := make(map[string]string, len(m))
 	for k, v := range m {
-		if isRef(v) {
-			r, err := sec.Resolve(v)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", k, err)
-			}
-			v = r
+		r, err := sec.Resolve(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", k, err)
 		}
-		out[k] = v
+		out[k] = r
 	}
 	return out, nil
 }
@@ -91,27 +79,7 @@ func writeMCPConfig(servers map[string]config.MCPServer, dir, workspace string, 
 	if err != nil {
 		return "", err
 	}
-	dir = filepath.Join(dir, "mcp")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
 	sum := sha256.Sum256([]byte(workspace))
 	path := filepath.Join(dir, hex.EncodeToString(sum[:8])+".json")
-	tmp, err := os.CreateTemp(dir, ".mcp-*.json")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return "", err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		return "", err
-	}
-	return path, os.Rename(tmp.Name(), path)
+	return path, textutil.WriteFileAtomic(path, b, 0o600)
 }

@@ -3,8 +3,12 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"net/url"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -64,6 +68,117 @@ func (s *SkillSource) Label() string {
 	return s.Type
 }
 
+func (s *SkillSource) validate() error {
+	s.Type = strings.TrimSpace(s.Type)
+	s.Run = strings.TrimSpace(s.Run)
+	s.URL = strings.TrimSpace(s.URL)
+	s.Ref = strings.TrimSpace(s.Ref)
+	s.Path = strings.TrimRight(strings.TrimSpace(s.Path), "/")
+	switch s.Type {
+	case SkillSourceCommand:
+		if s.Run == "" || len(s.Run) > 4<<10 {
+			return errors.New("source.run is required (up to 4 KB)")
+		}
+		if s.URL != "" || s.Ref != "" || s.Path != "" {
+			return errors.New("source.url, ref and path are for type git")
+		}
+		if s.Timeout == 0 {
+			s.Timeout = Duration(SkillSourceDefaultTimeout)
+		}
+		if d := s.Timeout.D(); d < 10*time.Second || d > 30*time.Minute {
+			return errors.New("source.timeout must be between 10s and 30m")
+		}
+	case SkillSourceGit:
+		if s.Run != "" || s.Timeout != 0 {
+			return errors.New("source.run and timeout are for type command")
+		}
+		if s.URL == "" {
+			return errors.New("source.url is required")
+		}
+		if !gitRemoteOK(s.URL) {
+			return errors.New("source.url must be https://, ssh:// or git@host:org/repo.git, without credentials")
+		}
+		if s.Ref == "" {
+			s.Ref = "main"
+		}
+		if strings.HasPrefix(s.Ref, "-") || strings.ContainsAny(s.Ref, " \t\r\n~^:?*[\\") || strings.Contains(s.Ref, "..") {
+			return errors.New("source.ref must be a branch or tag name")
+		}
+		if filepath.IsAbs(s.Path) || strings.HasPrefix(s.Path, "/") || strings.HasPrefix(s.Path, "\\") || slices.Contains(strings.Split(strings.ReplaceAll(s.Path, "\\", "/"), "/"), "..") {
+			return errors.New("source.path must be relative, without ..")
+		}
+	case "":
+		return errors.New("source.type is required (command or git)")
+	default:
+		return fmt.Errorf("source.type %q invalid (command or git)", s.Type)
+	}
+	return nil
+}
+
+var ScpLikeRe = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^/]`)
+
+func gitRemoteOK(raw string) bool {
+	if !strings.Contains(raw, "://") && ScpLikeRe.MatchString(raw) {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return false
+	}
+	if u.User != nil {
+		if _, hasPass := u.User.Password(); hasPass || u.Scheme != "ssh" {
+			return false
+		}
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return u.Host != ""
+	case "ssh", "git+ssh":
+		return true
+	}
+	return false
+}
+
+var SkillNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+func ValidateExtras(skills []Skill, mcp map[string]MCPServer) error {
+	seen := map[string]bool{}
+	for i := range skills {
+		sk := &skills[i]
+		sk.Name = strings.TrimSpace(sk.Name)
+		sk.Description = strings.TrimSpace(sk.Description)
+		if !SkillNameRe.MatchString(sk.Name) {
+			return fmt.Errorf("skills: name %q invalid (lowercase letters, digits and -, up to 64)", sk.Name)
+		}
+		if seen[sk.Name] {
+			return fmt.Errorf("skills: %q appears twice", sk.Name)
+		}
+		seen[sk.Name] = true
+		if len(sk.Description) > 1024 || strings.ContainsAny(sk.Description, "\r\n") {
+			return fmt.Errorf("skills.%s: description must be one line, up to 1024 chars", sk.Name)
+		}
+		if sk.Source != nil {
+			if sk.Body != "" {
+				return fmt.Errorf("skills.%s: body and source are exclusive", sk.Name)
+			}
+			if err := sk.Source.validate(); err != nil {
+				return fmt.Errorf("skills.%s: %w", sk.Name, err)
+			}
+			continue
+		}
+		if sk.Description == "" {
+			return fmt.Errorf("skills.%s: description is required (one line, up to 1024 chars)", sk.Name)
+		}
+		if strings.TrimSpace(sk.Body) == "" || len(sk.Body) > 64<<10 {
+			return fmt.Errorf("skills.%s: instructions are required (up to 64 KB)", sk.Name)
+		}
+	}
+	if len(skills) > 50 || len(mcp) > 50 {
+		return fmt.Errorf("at most 50 skills and 50 MCP servers")
+	}
+	return validateMCPServers("mcp_servers", mcp)
+}
+
 type ProjectSettings struct {
 	Hosts          *[]string            `json:"hosts,omitempty"`
 	AI             *AISettings          `json:"ai,omitempty"`
@@ -112,43 +227,45 @@ type IngestSettings struct {
 }
 
 type AutopilotSettings struct {
-	Enabled          *bool     `json:"enabled,omitempty"`
-	MaxActiveTasks   *int      `json:"max_active_tasks,omitempty"`
-	MaxTasksPerCycle *int      `json:"max_tasks_per_cycle,omitempty"`
-	MaxTasksPerDay   *int      `json:"max_tasks_per_day,omitempty"`
-	MaxUsagePct      *float64  `json:"max_usage_pct,omitempty"`
-	BudgetUSDPerDay  *float64  `json:"budget_usd_per_day,omitempty"`
-	IdleInterval     *Duration `json:"idle_interval,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+	LimitOverrides
+}
+
+func (s *ProjectSettings) SetLimits(o LimitOverrides, reset bool) {
+	a := AutopilotSettings{}
+	if s.Autopilot != nil {
+		a = *s.Autopilot
+	}
+	if reset {
+		a.LimitOverrides = LimitOverrides{}
+	}
+	a.LimitOverrides = a.LimitOverrides.Update(o)
+	s.Autopilot = &a
 }
 
 func (s *ProjectSettings) Normalize() {
-	if s.AI != nil && s.AI.Ping != nil && *s.AI.Ping == (PingSettings{}) {
+	if s.AI != nil {
 		a := *s.AI
-		a.Ping = nil
+		dropZero(&a.Ping)
+		dropZero(&a.Quota)
 		s.AI = &a
 	}
-	if s.AI != nil && s.AI.Quota != nil && *s.AI.Quota == (QuotaSettings{}) {
-		a := *s.AI
-		a.Quota = nil
-		s.AI = &a
-	}
-	if s.AI != nil && *s.AI == (AISettings{}) {
-		s.AI = nil
-	}
-	if s.Intake != nil && *s.Intake == (IntakeSettings{}) {
-		s.Intake = nil
-	}
-	if s.Ingest != nil && *s.Ingest == (IngestSettings{}) {
-		s.Ingest = nil
-	}
-	if s.Autopilot != nil && *s.Autopilot == (AutopilotSettings{}) {
-		s.Autopilot = nil
-	}
+	dropZero(&s.AI)
+	dropZero(&s.Intake)
+	dropZero(&s.Ingest)
+	dropZero(&s.Autopilot)
 	if len(s.Skills) == 0 {
 		s.Skills = nil
 	}
 	if len(s.MCPServers) == 0 {
 		s.MCPServers = nil
+	}
+}
+
+func dropZero[T comparable](p **T) {
+	var zero T
+	if *p != nil && **p == zero {
+		*p = nil
 	}
 }
 
@@ -168,7 +285,7 @@ func (s ProjectSettings) Canonical() string {
 	return string(b)
 }
 
-func ParseProjectSettings(raw string) (ProjectSettings, error) {
+func parseProjectSettings(raw string) (ProjectSettings, error) {
 	var s ProjectSettings
 	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
 	dec.DisallowUnknownFields()
@@ -178,67 +295,20 @@ func ParseProjectSettings(raw string) (ProjectSettings, error) {
 	return s, nil
 }
 
-func ApplyProjectSettings(p *Project, s ProjectSettings) {
-	if s.Hosts != nil {
-		p.Hosts = slices.Clone(*s.Hosts)
+func (b *Bundle) LimitOverrides() LimitOverrides {
+	raw, ok := b.Files[SettingsFile]
+	if !ok {
+		return LimitOverrides{}
 	}
-	if a := s.AI; a != nil {
-		setIf(&p.AI.Model, a.Model)
-		setIf(&p.AI.FallbackModel, a.FallbackModel)
-		setIf(&p.AI.Timeout, a.Timeout)
-		if o := a.Ping; o != nil {
-			c := PingConfig{}
-			if p.AI.Ping != nil {
-				c = *p.AI.Ping
-			}
-			setIf(&c.Enabled, o.Enabled)
-			setIf(&c.TZ, o.TZ)
-			if o.Times != nil {
-				c.Times = slices.Clone(*o.Times)
-			}
-			if o.SkipIfActive != nil {
-				v := *o.SkipIfActive
-				c.SkipIfActive = &v
-			}
-			p.AI.Ping = &c
-		}
-		if o := a.Quota; o != nil {
-			c := QuotaConfig{}
-			if p.AI.Quota != nil {
-				c = *p.AI.Quota
-			}
-			setIf(&c.Max5hPct, o.Max5hPct)
-			setIf(&c.Max7dPct, o.Max7dPct)
-			setIf(&c.BudgetUSDPerDay, o.BudgetUSDPerDay)
-			p.AI.Quota = &c
-		}
+	ps, _ := parseProjectSettings(raw)
+	if ps.Autopilot == nil {
+		return LimitOverrides{}
 	}
-	if i := s.Intake; i != nil {
-		setIf(&p.Intake.Enabled, i.Enabled)
-		setIf(&p.Intake.Interval, i.Interval)
-		setIf(&p.Intake.MaxConcurrent, i.MaxConcurrent)
-		setIf(&p.Intake.AutoStart, i.AutoStart)
-	}
-	if i := s.Ingest; i != nil {
-		setIf(&p.Ingest.Enabled, i.Enabled)
-		setIf(&p.Ingest.StartRun, i.StartRun)
-		if i.ReviewSpec != nil {
-			v := *i.ReviewSpec
-			p.Ingest.ReviewSpec = &v
-		}
-	}
-	if a := s.Autopilot; a != nil {
-		setIf(&p.Autopilot.Enabled, a.Enabled)
-		setIf(&p.Autopilot.MaxActiveTasks, a.MaxActiveTasks)
-		setIf(&p.Autopilot.MaxTasksPerCycle, a.MaxTasksPerCycle)
-		setIf(&p.Autopilot.MaxTasksPerDay, a.MaxTasksPerDay)
-		setIf(&p.Autopilot.MaxUsagePct, a.MaxUsagePct)
-		setIf(&p.Autopilot.BudgetUSDPerDay, a.BudgetUSDPerDay)
-		setIf(&p.Autopilot.IdleInterval, a.IdleInterval)
-	}
-	if s.ExternalWrites != nil {
-		p.ExternalWrites = *s.ExternalWrites
-	}
+	return ps.Autopilot.LimitOverrides
+}
+
+func (s ProjectSettings) applyTo(p *Project) {
+	overlay(p, s)
 	if len(s.MCPServers) > 0 {
 		m := maps.Clone(p.AI.MCPServers)
 		if m == nil {
@@ -252,11 +322,5 @@ func ApplyProjectSettings(p *Project, s ProjectSettings) {
 		if !sk.Disabled {
 			p.Skills = append(p.Skills, sk)
 		}
-	}
-}
-
-func setIf[T any](dst *T, v *T) {
-	if v != nil {
-		*dst = *v
 	}
 }

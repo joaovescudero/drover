@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/store"
 )
@@ -46,22 +47,22 @@ func skipReasons(r protocol.RetryFailedResponse) map[string]string {
 
 func TestRetryFailedIDs(t *testing.T) {
 	e := newCloseEnv(t)
-	open := e.run("acme", "A-1", protocol.StatusFailed, "")
-	closed := e.run("acme", "A-2", protocol.StatusFailed, "")
+	open := e.run("acme", "A-1", model.StatusFailed, "")
+	closed := e.run("acme", "A-2", model.StatusFailed, "")
 	if code, body := e.do("admin", "POST", "/api/runs/"+closed+"/close", nil); code != 204 {
 		t.Fatalf("close: %d %s", code, body)
 	}
-	conflict := e.run("acme", "A-3", protocol.StatusFailed, "")
+	conflict := e.run("acme", "A-3", model.StatusFailed, "")
 	if _, err := e.s.store.Decide(protocol.Decision{RunID: open, Key: "gate#1", Approved: true}); err != nil {
 		t.Fatal(err)
 	}
-	blocker, err := e.s.store.CreateRun("acme", "A-3", "t", "", "", protocol.StatusPending, nil)
+	blocker, err := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-3", Title: "t"}, Status: model.StatusPending})
 	if err != nil || blocker == nil {
 		t.Fatalf("blocker: %v %v", blocker, err)
 	}
-	succeeded := e.run("acme", "A-5", protocol.StatusSucceeded, "")
-	cancelled := e.run("acme", "A-6", protocol.StatusCancelled, "")
-	running := e.run("acme", "A-7", protocol.StatusRunning, "")
+	succeeded := e.run("acme", "A-5", model.StatusSucceeded, "")
+	cancelled := e.run("acme", "A-6", model.StatusCancelled, "")
+	running := e.run("acme", "A-7", model.StatusRunning, "")
 
 	ids := []string{open, open, closed, conflict, succeeded, cancelled, running, "nope"}
 	r := e.retryFailed(protocol.RetryFailedRequest{IDs: ids, Project: "other"})
@@ -87,7 +88,7 @@ func TestRetryFailedIDs(t *testing.T) {
 	}
 
 	run := e.get(open)
-	if run.Status != protocol.StatusQueued || run.StartStep != "build" {
+	if run.Status != model.StatusQueued || run.StartStep != "build" {
 		t.Fatalf("retried run = %+v", run)
 	}
 	if c, _ := e.s.store.Control(open); len(c.Decisions) != 0 {
@@ -99,7 +100,7 @@ func TestRetryFailedIDs(t *testing.T) {
 			t.Errorf("events missing %q:\n%s", w, ev)
 		}
 	}
-	if r := e.get(conflict); r.Status != protocol.StatusFailed {
+	if r := e.get(conflict); r.Status != model.StatusFailed {
 		t.Fatalf("conflicting run changed: %+v", r)
 	}
 
@@ -111,14 +112,14 @@ func TestRetryFailedIDs(t *testing.T) {
 
 func TestRetryFailedEndStep(t *testing.T) {
 	e := newCloseEnv(t)
-	r, err := e.s.store.CreateRun("acme", "A-1", "t", "", "app", protocol.StatusQueued, nil)
+	r, err := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Repo: "app", Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.store.Lease("w1", "", []string{"acme"}, leaseFor, 0, nil); err != nil {
+	if _, err := e.s.store.Lease("w1", "", []string{"acme"}, store.RunLease, 0, nil, store.Yield{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.s.store.UpdateRun(r.ID, "w1", protocol.RunUpdate{Status: protocol.StatusFailed, CurrentStep: "end", Repo: "app"}); err != nil {
+	if err := e.s.store.UpdateRun(r.ID, "w1", protocol.RunUpdate{Status: model.StatusFailed, CurrentStep: "end", Repo: "app"}); err != nil {
 		t.Fatal(err)
 	}
 	out := e.retryFailed(protocol.RetryFailedRequest{IDs: []string{r.ID}})
@@ -137,19 +138,27 @@ func TestRetryFailedFilters(t *testing.T) {
 	e := newCloseEnv(t)
 	var acme []string
 	for i := 0; i < 205; i++ {
-		r, err := e.s.store.CreateRun("acme", fmt.Sprintf("A-%d", i), "t", "", "", protocol.StatusQueued, nil)
+		source := ""
+		if i == 0 {
+			source = protocol.SourceAutopilot
+		}
+		r, err := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: fmt.Sprintf("A-%d", i), Title: "t"}, Status: model.StatusQueued, Source: source})
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.s.store.SetStatus(r.ID, store.AnyStatus, protocol.StatusFailed, "", "boom")
+		e.s.store.SetStatus(r.ID, anyStatus, model.StatusFailed, "boom")
 		acme = append(acme, r.ID)
 	}
 	auto := acme[0]
-	if err := e.s.store.SetRunSource(auto, protocol.SourceAutopilot); err != nil {
-		t.Fatal(err)
-	}
-	other := e.run("gh", "#1", protocol.StatusFailed, "")
+	other := e.run("gh", "#1", model.StatusFailed, "")
 
+	dry := e.retryFailed(protocol.RetryFailedRequest{Project: "acme", Source: "autopilot", DryRun: true})
+	if len(dry.Retried) != 1 || dry.Retried[0] != auto || len(dry.Runs) != 1 || dry.Runs[0].ID != auto || dry.Runs[0].State != nil {
+		t.Fatalf("dry run = %+v", dry)
+	}
+	if r := e.get(auto); r.Status != model.StatusFailed {
+		t.Fatalf("dry run retried %+v", r)
+	}
 	out := e.retryFailed(protocol.RetryFailedRequest{Project: "acme", Source: "autopilot"})
 	if len(out.Retried) != 1 || out.Retried[0] != auto {
 		t.Fatalf("autopilot = %+v", out)
@@ -158,7 +167,7 @@ func TestRetryFailedFilters(t *testing.T) {
 	if len(out.Retried) != 204 || len(out.Skipped) != 0 {
 		t.Fatalf("manual: retried %d skipped %+v", len(out.Retried), out.Skipped)
 	}
-	if r := e.get(other); r.Status != protocol.StatusFailed {
+	if r := e.get(other); r.Status != model.StatusFailed {
 		t.Fatalf("other project touched: %+v", r)
 	}
 	out = e.retryFailed(map[string]any{})
@@ -198,7 +207,7 @@ func TestRetrySingleUnchanged(t *testing.T) {
 	if code, _ := e.do("admin", "POST", "/api/runs/nope/retry", nil); code != 404 {
 		t.Fatalf("missing: %d", code)
 	}
-	id := e.run("acme", "A-1", protocol.StatusFailed, "")
+	id := e.run("acme", "A-1", model.StatusFailed, "")
 	if code, body := e.do("admin", "POST", "/api/runs/"+id+"/retry", nil); code != 204 {
 		t.Fatalf("retry: %d %s", code, body)
 	}

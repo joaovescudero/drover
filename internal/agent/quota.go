@@ -1,10 +1,13 @@
 package agent
 
 import (
-	"errors"
+	"cmp"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/joaovescudero/drover/internal/model"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 type QuotaError struct {
@@ -28,20 +31,9 @@ func (e *QuotaError) Error() string {
 	return b.String()
 }
 
-func IsQuota(err error) bool {
-	var qe *QuotaError
-	return errors.As(err, &qe)
-}
-
-func AsQuota(err error) (*QuotaError, bool) {
-	var qe *QuotaError
-	ok := errors.As(err, &qe)
-	return qe, ok
-}
-
 var quotaText = regexp.MustCompile(`(?i)hit your .*limit|usage limit|limit reached`)
 
-func quotaFailure(u *Usage, texts ...string) *QuotaError {
+func quotaFailure(u *model.Usage, texts ...string) *QuotaError {
 	msg := ""
 	for _, t := range texts {
 		if t = strings.TrimSpace(t); t != "" && quotaText.MatchString(t) {
@@ -49,14 +41,13 @@ func quotaFailure(u *Usage, texts ...string) *QuotaError {
 			break
 		}
 	}
-	rejected := u != nil && u.Status == "rejected"
-	if !rejected && msg == "" {
+	if !u.Rejected() && msg == "" {
 		return nil
 	}
 	if msg == "" {
-		msg = firstNonEmpty(trimAll(texts)...)
+		msg = cmp.Or(trimAll(texts)...)
 	}
-	qe := &QuotaError{Message: truncate(msg, 500)}
+	qe := &QuotaError{Message: textutil.Truncate(msg, 500)}
 	if u != nil {
 		qe.Window, qe.ResetsAt = u.Window, u.ResetsAt
 	}

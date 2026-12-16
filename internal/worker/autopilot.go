@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -21,12 +22,10 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/quota"
 	"github.com/joaovescudero/drover/internal/secrets"
+	"github.com/joaovescudero/drover/internal/textutil"
 	"github.com/joaovescudero/drover/internal/vcs"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
-
-//go:embed autopilot_prompt.md
-var defaultAutopilotPrompt string
 
 const (
 	outputLines   = 200
@@ -43,7 +42,7 @@ func (w *Worker) noteUsage(project string) func(*model.Usage) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if cur := w.usage[project]; cur == nil || !u.At.Before(cur.At) {
-			c := *model.MergeUsage(cur, u, u.At)
+			c := *model.MergeUsage(cur, u)
 			w.usage[project] = &c
 		}
 	}
@@ -54,16 +53,12 @@ func (w *Worker) quotaGate(project string) func() (bool, string) {
 		now := time.Now()
 		w.mu.Lock()
 		st := w.quota[w.quotaSubs[project]]
-		var best *model.Usage
+		var readings []*model.Usage
 		if st != nil {
-			best = st.Usage
+			readings = append(readings, st.Usage)
 			for p, u := range w.usage {
-				b := w.bundles[p]
-				if b == nil || b.Project.SubscriptionID() != st.Subscription || u == nil {
-					continue
-				}
-				if best == nil || u.At.After(best.At) {
-					best = model.MergeUsage(best, u, now)
+				if b := w.bundles[p]; b != nil && b.Project.SubscriptionID() == st.Subscription {
+					readings = append(readings, u)
 				}
 			}
 		}
@@ -71,8 +66,8 @@ func (w *Worker) quotaGate(project string) func() (bool, string) {
 		if st == nil {
 			return false, ""
 		}
-		q := quota.Evaluate(quota.Input{Subscription: st.Subscription, Caps: st.Caps, Usage: best, Spent: st.Spent, Now: now})
-		return q.Blocked, q.Message(nil)
+		q := quota.Evaluate(quota.Input{Subscription: st.Subscription, Caps: st.Caps, Usage: model.FoldUsage(readings), Spent: st.Spent, SpentUnknown: st.SpentUnknown, Now: now})
+		return q.Blocked, q.Message()
 	}
 }
 
@@ -95,10 +90,11 @@ func (w *Worker) syncUsageProbes(ctx context.Context, projects []string) {
 		return
 	}
 	for _, p := range projects {
+		if w.cycles.passes.has(p) {
+			continue
+		}
 		w.mu.Lock()
-		last := w.probes[p]
-		_, running := w.cycles[p]
-		if running || time.Since(last) < probeEvery {
+		if time.Since(w.probes[p]) < probeEvery {
 			w.mu.Unlock()
 			continue
 		}
@@ -133,7 +129,7 @@ func (w *Worker) syncUsagePings(ctx context.Context, projects []string) {
 				if res.Detail == "" {
 					res.Detail = "agent reported an error"
 				}
-			case out != nil && out.Usage != nil && (out.Usage.Status == "rejected" || out.Usage.FiveHourStatus == "rejected"):
+			case out != nil && out.Usage.Rejected():
 				res.Result, res.Detail = protocol.PingFailed, "rejected: subscription limit reached"
 			}
 			res.At = time.Now().UTC()
@@ -183,76 +179,12 @@ func (w *Worker) runPing(ctx context.Context, project string) (*agent.Result, er
 	if b == nil {
 		return nil, fmt.Errorf("project %s not loaded on this worker", project)
 	}
-	newRunner := w.pingRunner
-	if newRunner == nil {
-		newRunner = w.agentFor
-	}
-	r, dir, err := newRunner(b)
-	if err != nil {
-		return nil, err
-	}
-	r = &slotRunner{Runner: r, slots: w.slots, rep: logSink{w.log.With("project", project)}, onUsage: w.noteUsage(project)}
-	pctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-	return r.Run(pctx, agent.Request{Prompt: "Reply with OK.", Dir: dir, Model: "haiku", Timeout: 2 * time.Minute}, nil)
-}
-
-func (w *Worker) agentFor(b *config.Bundle) (agent.Runner, string, error) {
-	sec, layout, env, err := w.projectDeps(b)
-	if err != nil {
-		return nil, "", err
-	}
-	r, err := agent.New(&b.Project, layout, env, sec, w.hostExtras())
-	if err != nil {
-		return nil, "", err
-	}
-	return r, layout.Tmp(), nil
-}
-
-type logSink struct{ log *slog.Logger }
-
-func (l logSink) Event(step, kind, msg string) {
-	if kind == "error" || kind == "warn" {
-		l.log.Warn(msg, "step", step)
-		return
-	}
-	l.log.Debug(msg, "step", step, "kind", kind)
-}
-
-func (w *Worker) cycleIDs() []string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	var out []string
-	for _, id := range w.cycles {
-		if id != "" {
-			out = append(out, id)
-		}
-	}
-	return out
+	return w.askAgent(ctx, b, w.log.With("project", project), "Reply with OK.", 2*time.Minute)
 }
 
 func (w *Worker) syncAutopilot(ctx context.Context, due []string) {
-	if w.draining() {
-		return
-	}
 	for _, p := range due {
-		w.mu.Lock()
-		_, running := w.cycles[p]
-		if !running {
-			w.cycles[p] = ""
-		}
-		w.mu.Unlock()
-		if running {
-			continue
-		}
-		go func() {
-			defer func() {
-				w.mu.Lock()
-				delete(w.cycles, p)
-				w.mu.Unlock()
-			}()
-			w.processAutopilot(ctx, p)
-		}()
+		w.startPass(ctx, &w.cycles, p, func(ctx context.Context) { w.processAutopilot(ctx, p) })
 	}
 }
 
@@ -262,55 +194,20 @@ func (w *Worker) processAutopilot(ctx context.Context, project string) {
 		return
 	}
 	var claim protocol.AutopilotClaim
-	got, err := w.api.Do(ctx, "POST", "/api/worker/autopilot/"+project+"/claim", nil, &claim)
-	if err != nil {
-		w.log.Warn("autopilot claim failed", "project", project, "err", err)
-		return
-	}
-	if !got || claim.Cycle == nil {
+	if !w.claim(ctx, &w.cycles, project, &claim) || claim.Cycle == nil {
 		return
 	}
 	id := claim.Cycle.ID
-	w.mu.Lock()
-	w.cycles[project] = id
-	w.mu.Unlock()
-	log := w.log.With("project", project, "cycle", id)
-	log.Info("autopilot cycle started", "max", claim.Max)
-	res := w.runCycle(ctx, b, claim, log)
-	if ctx.Err() != nil {
-		log.Info("worker stopping; autopilot cycle abandoned (lease will expire)")
-		return
-	}
-	err = w.postResult(ctx, "/api/worker/autopilot/"+id+"/result", res)
-	log.Info("autopilot cycle finished", "findings", len(res.Findings), "err", res.Error, "report_err", err)
-}
-
-type CmdOutput struct {
-	Name     string
-	Command  string
-	ExitCode int
-	OK       bool
-	Duration string
-	Output   string
-}
-
-type AppInfo struct {
-	Enabled bool
-	URL     string
-	Ready   bool
-	Error   string
-	Log     string
-	E2E     []CmdOutput
-}
-
-type promptData struct {
-	Project  string
-	Repo     config.RepoConfig
-	Commands []CmdOutput
-	App      AppInfo
-	Recent   []string
-	Focus    []string
-	Max      int
+	w.work(ctx, &w.cycles, id, project, func() (any, []any) {
+		log := w.log.With("project", project, "cycle", id)
+		log.Info("autopilot cycle started", "max", claim.Max)
+		res := w.runCycle(ctx, b, claim, log)
+		if ctx.Err() != nil {
+			log.Info("worker stopping; autopilot cycle abandoned (lease will expire)")
+			return nil, nil
+		}
+		return res, []any{"findings", len(res.Findings), "result_err", res.Error}
+	})
 }
 
 type cycleEnv struct {
@@ -339,20 +236,17 @@ func (w *Worker) runCycle(ctx context.Context, b *config.Bundle, claim protocol.
 	if err != nil {
 		return protocol.AutopilotResult{Error: err.Error()}
 	}
-	p.AI.DisallowedTools = append(append([]string{}, p.AI.DisallowedTools...), "Bash(git push:*)")
-	runner, err := agent.New(&p, layout, env, sec, w.hostExtras())
-	if err != nil {
-		return protocol.AutopilotResult{Error: err.Error()}
-	}
-	ce := &cycleEnv{b: b, sec: sec, layout: layout, env: env, log: log, claim: claim, newVCS: w.NewVCS}
-	onUsage := w.noteUsage(p.ID)
-	ce.runner = &slotRunner{Runner: runner, slots: w.slots, rep: logSink{log}, onUsage: func(u *model.Usage) {
-		onUsage(u)
+	p.AI.DisallowedTools = append(append([]string{}, p.AI.DisallowedTools...), agent.GitPushTool)
+	ce := &cycleEnv{b: b, sec: sec, layout: layout, env: env, log: log, claim: claim, newVCS: w.newVCS}
+	ce.runner, err = w.newAgent(&p, layout, env, sec, logSink{log}, func(u *model.Usage) {
 		ce.mu.Lock()
 		c := *u
 		ce.usage = &c
 		ce.mu.Unlock()
-	}}
+	})
+	if err != nil {
+		return protocol.AutopilotResult{Error: err.Error()}
+	}
 	remaining := claim.Max
 	var summaries []string
 	for _, repo := range p.AutopilotRepos() {
@@ -377,7 +271,7 @@ func (w *Worker) runCycle(ctx context.Context, b *config.Bundle, claim protocol.
 			summaries = append(summaries, repo.Name+": "+summary)
 		}
 	}
-	res.Summary = sec.Redact(truncateStr(strings.Join(summaries, "\n"), 2000))
+	res.Summary = sec.Redact(textutil.Truncate(strings.Join(summaries, "\n"), 2000))
 	if res.Findings == nil {
 		res.Findings = []protocol.AutopilotFinding{}
 	}
@@ -387,7 +281,7 @@ func (w *Worker) runCycle(ctx context.Context, b *config.Bundle, claim protocol.
 func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max int) ([]protocol.AutopilotFinding, string, error) {
 	p := &ce.b.Project
 	a := p.Autopilot
-	dir := filepath.Join(ce.layout.Workspaces(), "autopilot-"+repo.Name)
+	dir := ce.layout.AutopilotCheckout(repo.Name)
 	if err := ce.prepareWorkspace(ctx, repo, dir); err != nil {
 		return nil, "", fmt.Errorf("workspace: %w", err)
 	}
@@ -401,13 +295,13 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 			return nil, "", fmt.Errorf("setup %q failed (exit %d):\n%s", c, out.ExitCode, tailLines(out.Output, 40))
 		}
 	}
-	var outputs []CmdOutput
+	var outputs []config.CommandOutput
 	for _, name := range p.AutopilotCommands(repo) {
 		ce.log.Info("autopilot command", "repo", repo.Name, "cmd", name)
 		outputs = append(outputs, ce.run(ctx, work, name, repo.Commands[name], nil, a.Timeout.D()))
 	}
 	var findings []protocol.AutopilotFinding
-	app := AppInfo{}
+	app := config.AppStatus{}
 	if a.App != nil {
 		app.Enabled, app.URL = true, a.App.URL
 		stop := ce.startApp(ctx, work, a.App, &app)
@@ -423,17 +317,13 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 			})
 		}
 	}
-	data := promptData{Project: p.ID, Repo: repo, Commands: outputs, App: app, Recent: ce.claim.Recent, Focus: a.Focus, Max: max - len(findings)}
+	data := config.AutopilotPrompt{Project: p.ID, Repo: repo, Commands: outputs, App: app, Recent: ce.claim.Recent, Focus: a.Focus, Max: max - len(findings)}
 	if data.Max <= 0 {
 		return findings, "app failed to start", nil
 	}
-	tmpl := defaultAutopilotPrompt
-	if a.PromptFile != "" {
-		tmpl = ce.b.Files[a.PromptFile]
-	}
-	prompt, err := renderPrompt(tmpl, data)
+	prompt, err := config.RenderAutopilotPrompt(ce.b.AutopilotPromptTemplate(), data)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("autopilot prompt: %w", err)
 	}
 	res, err := ce.runner.Run(ctx, agent.Request{
 		Prompt: prompt, Dir: work, Model: a.Model, Timeout: a.Timeout.D(),
@@ -442,7 +332,7 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 	if res != nil {
 		ce.mu.Lock()
 		ce.cost += res.CostUSD
-		ce.calls = append(ce.calls, res.Records("autopilot")...)
+		ce.calls = append(ce.calls, res.Records(protocol.StepAutopilot)...)
 		if res.Usage != nil {
 			ce.usage = res.Usage
 		}
@@ -451,14 +341,14 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 	if err != nil {
 		return nil, "", fmt.Errorf("agent: %w", err)
 	}
-	parsed, summary, err := ParseFindings(res.Output)
+	parsed, summary, err := parseFindings(res.Output)
 	if err != nil {
 		return nil, "", err
 	}
 	for i := range parsed {
 		f := &parsed[i]
-		f.Title = ce.sec.Redact(truncateStr(f.Title, 200))
-		f.Briefing = ce.sec.Redact(truncateStr(f.Briefing, maxBriefing))
+		f.Title = ce.sec.Redact(textutil.Truncate(f.Title, 200))
+		f.Briefing = ce.sec.Redact(textutil.Truncate(f.Briefing, maxBriefing))
 		if f.Repo == "" {
 			f.Repo = repo.Name
 		}
@@ -467,11 +357,7 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 }
 
 func (ce *cycleEnv) prepareWorkspace(ctx context.Context, repo config.RepoConfig, dir string) error {
-	newVCS := ce.newVCS
-	if newVCS == nil {
-		newVCS = vcs.New
-	}
-	prov, err := newVCS(repo, ce.sec)
+	prov, err := ce.newVCS(repo, ce.sec)
 	if err != nil {
 		return err
 	}
@@ -497,33 +383,15 @@ func (ce *cycleEnv) prepareWorkspace(ctx context.Context, repo config.RepoConfig
 	return nil
 }
 
-func (ce *cycleEnv) run(ctx context.Context, dir, name, script string, extra map[string]string, timeout time.Duration) CmdOutput {
-	if timeout <= 0 {
-		timeout = 45 * time.Minute
-	}
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	env := ce.env.Clone()
-	for k, v := range extra {
-		env.Set(k, v)
-	}
+func (ce *cycleEnv) run(ctx context.Context, dir, name, script string, extra map[string]string, timeout time.Duration) config.CommandOutput {
 	start := time.Now()
-	cmd := exec.CommandContext(cctx, "bash", "-o", "pipefail", "-c", script)
-	cmd.Dir = dir
-	cmd.Env = env.List()
-	procgroup.Configure(cmd, 10*time.Second)
-	var b bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &b, &b
-	err := cmd.Run()
-	out := CmdOutput{Name: name, Command: script, OK: err == nil, Duration: time.Since(start).Round(time.Second).String(),
-		Output: tailLines(ce.sec.Redact(b.String()), outputLines)}
+	res, err := workspace.Shell{Dir: dir, Script: script, Env: ce.env, Extra: extra, Timeout: timeout}.Run(ctx)
+	out := config.CommandOutput{Name: name, Command: script, OK: err == nil, Duration: time.Since(start).Round(time.Second).String(),
+		Output: tailLines(ce.sec.Redact(res), outputLines)}
 	if err != nil {
 		out.ExitCode = -1
 		if ee, ok := err.(*exec.ExitError); ok {
 			out.ExitCode = ee.ExitCode()
-		}
-		if cctx.Err() == context.DeadlineExceeded {
-			out.Output += fmt.Sprintf("\n[drover: timed out after %s]", timeout)
 		}
 	}
 	return out
@@ -550,26 +418,19 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-func (ce *cycleEnv) startApp(ctx context.Context, dir string, cfg *config.AutopilotApp, info *AppInfo) (stop func()) {
+func (ce *cycleEnv) startApp(ctx context.Context, dir string, cfg *config.AutopilotApp, info *config.AppStatus) (stop func()) {
 	stop = func() {}
 	extra := map[string]string{}
 	if cfg.URL != "" {
 		extra["APP_URL"] = cfg.URL
 	}
 	if cfg.Start != "" {
-		if ready := strings.TrimSpace(cfg.Ready); isReadyURL(ready) && readyURLAnswers(ctx, ready) {
+		if ready := cfg.ReadyURL(); ready != "" && readyURLAnswers(ctx, ready) {
 			ce.log.Warn("autopilot app port busy", "ready", ready)
 			info.Error = fmt.Sprintf("ready URL %s already answers before app.start; another process holds the port", ready)
 			return stop
 		}
-		env := ce.env.Clone()
-		for k, v := range extra {
-			env.Set(k, v)
-		}
-		cmd := exec.Command("bash", "-o", "pipefail", "-c", cfg.Start)
-		cmd.Dir = dir
-		cmd.Env = env.List()
-		procgroup.Set(cmd)
+		cmd := workspace.Shell{Dir: dir, Script: cfg.Start, Env: ce.env, Extra: extra}.Command(ctx)
 		logBuf := &syncBuffer{}
 		cmd.Stdout, cmd.Stderr = logBuf, logBuf
 		if err := cmd.Start(); err != nil {
@@ -584,17 +445,7 @@ func (ce *cycleEnv) startApp(ctx context.Context, dir string, cfg *config.Autopi
 		var once sync.Once
 		stop = func() {
 			once.Do(func() {
-				procgroup.Term(cmd)
-				select {
-				case <-exited.done:
-				case <-time.After(10 * time.Second):
-				}
-				procgroup.Kill(cmd)
-				select {
-				case <-exited.done:
-				case <-time.After(5 * time.Second):
-				}
-				info.Log = tailLines(ce.sec.Redact(logBuf.String()), outputLines)
+				procgroup.Stop(cmd, exited.done, procgroup.DefaultGrace)
 				ce.log.Info("autopilot app stopped")
 			})
 		}
@@ -625,11 +476,6 @@ type procExit struct {
 
 const readyProbeTimeout = 2 * time.Second
 
-func isReadyURL(ready string) bool {
-	ready = strings.TrimSpace(ready)
-	return strings.HasPrefix(ready, "http://") || strings.HasPrefix(ready, "https://")
-}
-
 func readyURLAnswers(ctx context.Context, url string) bool {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -645,12 +491,15 @@ func readyURLAnswers(ctx context.Context, url string) bool {
 
 func (ce *cycleEnv) waitReady(ctx context.Context, dir string, cfg *config.AutopilotApp, exited *procExit, extra map[string]string) error {
 	timeout := cfg.ReadyTimeout.D()
-	if timeout <= 0 {
-		timeout = 2 * time.Minute
-	}
 	deadline := time.Now().Add(timeout)
 	ready := strings.TrimSpace(cfg.Ready)
-	isURL := isReadyURL(ready)
+	var req *http.Request
+	if u := cfg.ReadyURL(); u != "" {
+		var err error
+		if req, err = http.NewRequestWithContext(ctx, http.MethodGet, u, nil); err != nil {
+			return fmt.Errorf("autopilot.app.ready: %w", err)
+		}
+	}
 	client := &http.Client{Timeout: 5 * time.Second}
 	last := ""
 	var exitedCh <-chan struct{}
@@ -674,8 +523,7 @@ func (ce *cycleEnv) waitReady(ctx context.Context, dir string, cfg *config.Autop
 			return fmt.Errorf("app exited before becoming ready: %v", exited.err)
 		default:
 		}
-		if isURL {
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ready, nil)
+		if req != nil {
 			if resp, err := client.Do(req); err == nil {
 				resp.Body.Close()
 				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -703,48 +551,38 @@ func (ce *cycleEnv) waitReady(ctx context.Context, dir string, cfg *config.Autop
 	}
 }
 
-func renderPrompt(tmpl string, data promptData) (string, error) {
-	t, err := config.ParseAutopilotPrompt(tmpl)
+func parseFindings(out string) ([]protocol.AutopilotFinding, string, error) {
+	p, err := textutil.DecodeJSON[findingsPayload](out)
+	if errors.Is(err, textutil.ErrNoJSON) {
+		return nil, "", fmt.Errorf("no findings JSON in agent output: %s", textutil.Truncate(strings.TrimSpace(out), 300))
+	}
 	if err != nil {
-		return "", fmt.Errorf("autopilot prompt: %w", err)
+		return nil, "", fmt.Errorf("invalid findings JSON: %w", err)
 	}
-	var b strings.Builder
-	if err := t.Execute(&b, data); err != nil {
-		return "", fmt.Errorf("autopilot prompt: %w", err)
-	}
-	return b.String(), nil
+	return p.findings, p.summary, nil
 }
 
-func ParseFindings(out string) ([]protocol.AutopilotFinding, string, error) {
-	s := strings.TrimSpace(out)
-	if i := strings.Index(s, "```json"); i >= 0 {
-		rest := s[i+7:]
-		if j := strings.Index(rest, "```"); j >= 0 {
-			s = strings.TrimSpace(rest[:j])
-		}
+type findingsPayload struct {
+	findings []protocol.AutopilotFinding
+	summary  string
+}
+
+func (p *findingsPayload) UnmarshalJSON(b []byte) error {
+	if b[0] == '[' {
+		return json.Unmarshal(b, &p.findings)
 	}
-	var payload struct {
+	var obj struct {
 		Findings *[]protocol.AutopilotFinding `json:"findings"`
 		Summary  string                       `json:"summary"`
 	}
-	if start, end := strings.Index(s, "{"), strings.LastIndex(s, "}"); start >= 0 && end > start &&
-		(strings.Index(s, "[") < 0 || start < strings.Index(s, "[")) {
-		if err := json.Unmarshal([]byte(s[start:end+1]), &payload); err != nil {
-			return nil, "", fmt.Errorf("invalid findings JSON: %w", err)
-		}
-		if payload.Findings == nil {
-			return nil, "", fmt.Errorf(`invalid findings JSON: missing "findings" array`)
-		}
-		return *payload.Findings, payload.Summary, nil
+	if err := json.Unmarshal(b, &obj); err != nil {
+		return err
 	}
-	if start, end := strings.Index(s, "["), strings.LastIndex(s, "]"); start >= 0 && end > start {
-		var list []protocol.AutopilotFinding
-		if err := json.Unmarshal([]byte(s[start:end+1]), &list); err != nil {
-			return nil, "", fmt.Errorf("invalid findings JSON: %w", err)
-		}
-		return list, "", nil
+	if obj.Findings == nil {
+		return errors.New(`missing "findings" array`)
 	}
-	return nil, "", fmt.Errorf("no findings JSON in agent output: %s", truncateStr(s, 300))
+	p.findings, p.summary = *obj.Findings, obj.Summary
+	return nil
 }
 
 func tailLines(s string, n int) string {
@@ -762,11 +600,4 @@ func tailLines(s string, n int) string {
 		out = "[… truncated]\n" + out
 	}
 	return out
-}
-
-func truncateStr(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

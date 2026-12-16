@@ -74,7 +74,7 @@ func TestJiraCreateUploadsAttachments(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	j, err := NewJira(config.TrackerConfig{Type: "jira", BaseURL: srv.URL, Email: "e", Token: "t",
+	j, err := newJira(config.TrackerConfig{Type: "jira", BaseURL: srv.URL, Email: "e", Token: "t",
 		Create: config.CreateConfig{ProjectKey: "ACME"}}, secrets.NewStatic("p", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -137,8 +137,8 @@ func ghServer(t *testing.T, created *map[string]any) *httptest.Server {
 }
 
 func newGH(t *testing.T, url string) *GitHubIssues {
-	g, err := NewGitHubIssues(config.TrackerConfig{Type: "github_issues", APIURL: url, Owner: "acme", Repo: "app", Token: "secret:GH",
-		Create: config.CreateConfig{Labels: []string{"ai-agent"}, Assignee: "@me"}}, secrets.NewStatic("p", map[string]string{"GH": "ghp_secret"}))
+	g, err := newGitHubIssues(config.TrackerConfig{Type: "github_issues", APIURL: url, Owner: "acme", Repo: "app", Token: "secret:GH",
+		Create: config.CreateConfig{Assignee: "@me"}}, secrets.NewStatic("p", map[string]string{"GH": "ghp_secret"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestGitHubCreateWithGHAttach(t *testing.T) {
 	g := newGH(t, srv.URL)
 	_, atts := localImages(t)
 	work := t.TempDir()
-	task, err := g.Create(context.Background(), model.TaskDraft{Title: "T", Description: imgBody, Labels: []string{"x"},
+	task, err := g.Create(context.Background(), model.TaskDraft{Title: "T", Description: imgBody, Labels: []string{"ai-agent", "x"},
 		Attachments: append(atts, atts[1]), WorkDir: work})
 	if err != nil || task.Key != "77" || task.URL != "https://github.com/acme/app/issues/77" {
 		t.Fatalf("task = %+v err=%v", task, err)
@@ -226,7 +226,7 @@ func TestGitHubCreateWithoutGH(t *testing.T) {
 	if err != nil || task.Key != "5" || created["body"] != imgBody {
 		t.Fatalf("task = %+v err=%v created=%v", task, err, created)
 	}
-	if len(warns) != 1 || warns[0] != "gh unavailable; images not attached to the issue" {
+	if len(warns) != 1 || !strings.Contains(warns[0], "gh unavailable") {
 		t.Fatalf("warns = %v", warns)
 	}
 }

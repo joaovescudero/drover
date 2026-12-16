@@ -29,7 +29,11 @@ func TestMCPConfigPerRun(t *testing.T) {
 		}}}
 	sec := secrets.NewStatic("demo", map[string]string{"FIGMA_TOKEN": "fig-$123", "DOCS_AUTH": "Bearer abc"})
 	env := (&workspace.Env{}).Clone().Set("PATH", os.Getenv("PATH")).Set("HOME", "/home/u")
-	r, err := New(p, workspace.NewLayout(dir, "demo"), env, sec)
+	layout := workspace.NewLayout(dir, "demo")
+	if err := layout.Ensure(p); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(p, layout, env, sec, Extras{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +85,7 @@ func TestMCPConfigPerRun(t *testing.T) {
 func TestMCPMissingSecretFails(t *testing.T) {
 	p := &config.Project{ID: "demo", AI: config.AIConfig{Provider: "claude-code",
 		MCPServers: map[string]config.MCPServer{"x": {Command: "x", Env: map[string]string{"T": "secret:NOPE"}}}}}
-	if _, err := New(p, workspace.NewLayout(t.TempDir(), "demo"), &workspace.Env{}, secrets.NewStatic("demo", nil)); err == nil {
+	if _, err := New(p, workspace.NewLayout(t.TempDir(), "demo"), &workspace.Env{}, secrets.NewStatic("demo", nil), Extras{}); err == nil {
 		t.Fatal("expected error for missing secret")
 	}
 }

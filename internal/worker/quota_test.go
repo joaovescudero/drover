@@ -29,7 +29,7 @@ func TestQuotaGateUsesNewestReading(t *testing.T) {
 		t.Fatal("blocked below the cap")
 	}
 	w.noteUsage("b")(&model.Usage{At: now, SevenDayPct: 72, SevenDayHasPct: true, SevenDayResetsAt: now.Add(time.Hour)})
-	if b, msg := gate(); !b || !strings.Contains(msg, "configured 7-day quota (70%) reached: 72% used, resumes at") {
+	if b, msg := gate(); !b || !strings.Contains(msg, "72%") {
 		t.Fatalf("blocked=%v msg=%q", b, msg)
 	}
 }

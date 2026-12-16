@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,6 +21,10 @@ type Task struct {
 	Internal    bool     `json:"internal,omitempty"`
 	Origin      string   `json:"origin,omitempty"`
 }
+
+const InternalKeyPrefix = "IN-"
+
+func (t Task) IsInternal() bool { return t.Internal || strings.HasPrefix(t.Key, InternalKeyPrefix) }
 
 const OriginIngest = "ingest"
 
@@ -45,13 +50,19 @@ type PullRequest struct {
 	Title     string `json:"title"`
 	Branch    string `json:"branch"`
 	Base      string `json:"base"`
-	State     string `json:"state"` // open | closed | merged
+	State     string `json:"state"`
 	HeadSHA   string `json:"head_sha"`
 	Draft     bool   `json:"draft"`
 	Merged    bool   `json:"merged"`
 	Conflicts bool   `json:"conflicts,omitempty"`
 	Body      string `json:"-"`
 }
+
+const (
+	PROpen   = "open"
+	PRClosed = "closed"
+	PRMerged = "merged"
+)
 
 type PROptions struct {
 	Title  string
@@ -81,6 +92,33 @@ type Check struct {
 	Summary    string `json:"summary,omitempty"`
 }
 
+const (
+	CheckInProgress = "in_progress"
+	CheckCompleted  = "completed"
+
+	ConclusionSuccess   = "success"
+	ConclusionNeutral   = "neutral"
+	ConclusionSkipped   = "skipped"
+	ConclusionFailure   = "failure"
+	ConclusionCancelled = "cancelled"
+	ConclusionStale     = "stale"
+)
+
+func (c Check) Passed() bool {
+	if c.Status != CheckCompleted {
+		return false
+	}
+	switch c.Conclusion {
+	case ConclusionSuccess, ConclusionNeutral, ConclusionSkipped:
+		return true
+	}
+	return false
+}
+
+func (c Check) Failed() bool {
+	return c.Status == CheckCompleted && !c.Passed() && c.Conclusion != "" && c.Conclusion != ConclusionStale
+}
+
 type Review struct {
 	ID          string    `json:"id"`
 	Author      string    `json:"author"`
@@ -88,6 +126,11 @@ type Review struct {
 	Body        string    `json:"body"`
 	SubmittedAt time.Time `json:"submitted_at"`
 }
+
+const (
+	ReviewApproved         = "APPROVED"
+	ReviewChangesRequested = "CHANGES_REQUESTED"
+)
 
 const (
 	CommentInline = "inline"
@@ -141,7 +184,7 @@ type Usage struct {
 	Pct              float64   `json:"pct"`
 	HasPct           bool      `json:"has_pct"`
 	ResetsAt         time.Time `json:"resets_at"`
-	Status           string    `json:"status"` // allowed | allowed_warning | rejected
+	Status           string    `json:"status"`
 	At               time.Time `json:"at"`
 	FiveHourResetsAt time.Time `json:"five_hour_resets_at,omitzero"`
 	FiveHourStatus   string    `json:"five_hour_status,omitempty"`
@@ -153,14 +196,28 @@ type Usage struct {
 	SevenDayStatus   string    `json:"seven_day_status,omitempty"`
 }
 
+const (
+	UsageAllowed        = "allowed"
+	UsageAllowedWarning = "allowed_warning"
+	UsageRejected       = "rejected"
+)
+
+const (
+	WindowFiveHour = "five_hour"
+	WindowSevenDay = "seven_day"
+)
+
+const FiveHourWindow = 5 * time.Hour
+
 func IsSevenDay(window string) bool {
-	return window == "seven_day" || strings.HasPrefix(window, "seven_day_")
+	return window == WindowSevenDay || strings.HasPrefix(window, WindowSevenDay+"_")
 }
 
-func MergeUsage(prev, next *Usage, now time.Time) *Usage {
+func MergeUsage(prev, next *Usage) *Usage {
 	if prev == nil || next == nil {
 		return next
 	}
+	now := next.At
 	out := *next
 	changed := false
 	if !out.FiveHourHasPct && prev.FiveHourHasPct && prev.FiveHourResetsAt.After(now) {
@@ -184,6 +241,24 @@ func MergeUsage(prev, next *Usage, now time.Time) *Usage {
 	return &out
 }
 
+func FoldUsage(readings []*Usage) *Usage {
+	all := slices.DeleteFunc(slices.Clone(readings), func(u *Usage) bool { return u == nil })
+	slices.SortStableFunc(all, func(a, b *Usage) int { return a.At.Compare(b.At) })
+	var acc *Usage
+	for _, u := range all {
+		acc = MergeUsage(acc, u)
+	}
+	return acc
+}
+
+func (u *Usage) Fresh(now time.Time) bool {
+	return u != nil && now.Sub(u.At) < FiveHourWindow
+}
+
+func (u *Usage) Rejected() bool {
+	return u != nil && (u.Status == UsageRejected || u.FiveHourStatus == UsageRejected || u.SevenDayStatus == UsageRejected)
+}
+
 func (u *Usage) FiveHourOpen(now time.Time) bool {
-	return u != nil && now.Sub(u.At) < 5*time.Hour && u.FiveHourResetsAt.After(now)
+	return u.Fresh(now) && u.FiveHourResetsAt.After(now)
 }

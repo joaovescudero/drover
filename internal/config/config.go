@@ -2,10 +2,12 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,7 +15,9 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/quota"
+	"github.com/joaovescudero/drover/internal/textutil"
 
 	"gopkg.in/yaml.v3"
 )
@@ -70,8 +74,35 @@ func (h HostSetup) AppliesTo(worker, goos string) bool {
 }
 
 func appliesTo(oses, hosts []string, worker, goos string) bool {
-	return (len(oses) == 0 || slices.Contains(oses, goos)) &&
-		(len(hosts) == 0 || slices.Contains(hosts, worker) || slices.Contains(hosts, "*"))
+	return (len(oses) == 0 || slices.Contains(oses, goos)) && hostAllowed(hosts, worker)
+}
+
+const AnyHost = "*"
+
+func hostAllowed(hosts []string, worker string) bool {
+	return len(hosts) == 0 || slices.Contains(hosts, worker) || slices.Contains(hosts, AnyHost)
+}
+
+func CheckHosts(hosts []string, known func(worker string) bool) error {
+	for _, h := range hosts {
+		if h != AnyHost && !known(h) {
+			return fmt.Errorf("unknown host %q", h)
+		}
+	}
+	return nil
+}
+
+func validateHostEntry(field string, i int, name string, oses []string, seen map[string]bool) error {
+	if name == "" || seen[name] {
+		return fmt.Errorf("%s[%d]: name is required and must be unique", field, i)
+	}
+	seen[name] = true
+	for _, o := range oses {
+		if !slices.Contains(knownGOOS, o) {
+			return fmt.Errorf("%s %s: unknown os %q (GOOS: %s)", field, name, o, strings.Join(knownGOOS, ", "))
+		}
+	}
+	return nil
 }
 
 var knownGOOS = []string{"aix", "android", "darwin", "dragonfly", "freebsd", "illumos", "ios", "js",
@@ -90,7 +121,10 @@ const (
 	WritePRComments   = "pr_comments"
 )
 
-var WriteKinds = []string{WriteTaskCreate, WriteTaskComments, WriteTaskFields, WriteTaskLabels, WriteTaskStatus, WritePRComments}
+const (
+	writeModeAll      = "all"
+	WriteModeInternal = "internal"
+)
 
 type ExternalWrites struct {
 	Mode         string `yaml:"mode" json:"mode"`
@@ -102,35 +136,57 @@ type ExternalWrites struct {
 	PRComments   *bool  `yaml:"pr_comments" json:"pr_comments,omitempty"`
 }
 
+var writeKinds = Keys(ExternalWrites{})
+
 func (w ExternalWrites) Allow(kind string) bool {
-	var v *bool
-	switch kind {
-	case WriteTaskCreate:
-		v = w.TaskCreate
-	case WriteTaskComments:
-		v = w.TaskComments
-	case WriteTaskFields:
-		v = w.TaskFields
-	case WriteTaskLabels:
-		v = w.TaskLabels
-	case WriteTaskStatus:
-		v = w.TaskStatus
-	case WritePRComments:
-		v = w.PRComments
+	if f, ok := fieldByJSON(reflect.ValueOf(w), kind); ok && f.Kind() == reflect.Pointer && !f.IsNil() {
+		return f.Elem().Bool()
 	}
-	if v != nil {
-		return *v
+	return w.Mode != WriteModeInternal
+}
+
+type Recorder func(kind, what, content string)
+
+func (w ExternalWrites) Permit(kind, what, content string, rec Recorder) bool {
+	if w.Allow(kind) {
+		return true
 	}
-	return w.Mode != "internal"
+	if rec != nil {
+		rec(kind, what, content)
+	}
+	return false
 }
 
 func (w ExternalWrites) Summary() map[string]bool {
 	m := map[string]bool{}
-	for _, k := range WriteKinds {
+	for _, k := range writeKinds {
 		m[k] = w.Allow(k)
 	}
 	return m
 }
+
+const (
+	TrackerNone         = "none"
+	TrackerJira         = "jira"
+	TrackerGitHubIssues = "github_issues"
+)
+
+const (
+	RepoGitHub    = "github"
+	RepoBitbucket = "bitbucket"
+)
+
+const (
+	ProviderClaudeCode = "claude-code"
+	ProviderCommand    = "command"
+)
+
+const (
+	StepEnd  = "end"
+	StepFail = "fail"
+)
+
+const TransitionClosed = "closed"
 
 type TrackerConfig struct {
 	Type        string            `yaml:"type" json:"type"`
@@ -223,7 +279,7 @@ type MCPServer struct {
 
 var mcpNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-func ValidateMCPServers(field string, servers map[string]MCPServer) error {
+func validateMCPServers(field string, servers map[string]MCPServer) error {
 	for name, m := range servers {
 		if !mcpNameRe.MatchString(name) {
 			return fmt.Errorf("%s: name %q invalid (letters, digits, - _)", field, name)
@@ -263,40 +319,7 @@ type AIConfig struct {
 	MCPServers      map[string]MCPServer `yaml:"mcp_servers" json:"mcp_servers,omitempty"`
 	Subscription    *Subscription        `yaml:"subscription" json:"subscription,omitempty"`
 	Ping            *PingConfig          `yaml:"ping" json:"ping,omitempty"`
-	Quota           *QuotaConfig         `yaml:"quota" json:"quota,omitempty"`
-}
-
-type QuotaConfig struct {
-	Max5hPct        float64 `yaml:"max_5h_pct" json:"max_5h_pct"`
-	Max7dPct        float64 `yaml:"max_7d_pct" json:"max_7d_pct"`
-	BudgetUSDPerDay float64 `yaml:"budget_usd_per_day" json:"budget_usd_per_day"`
-}
-
-func (p *Project) QuotaCaps() quota.Caps {
-	q := p.AI.Quota
-	if q == nil {
-		return quota.Caps{}
-	}
-	return quota.Caps{Max5hPct: q.Max5hPct, Max7dPct: q.Max7dPct, BudgetUSDPerDay: q.BudgetUSDPerDay}
-}
-
-func (p *Project) validateQuota() error {
-	q := p.AI.Quota
-	if q == nil {
-		return nil
-	}
-	for _, f := range []struct {
-		name string
-		v    float64
-	}{{"max_5h_pct", q.Max5hPct}, {"max_7d_pct", q.Max7dPct}} {
-		if f.v < 0 || f.v > 100 {
-			return fmt.Errorf("ai.quota.%s: must be in (0,100] (0 or absent = no cap), got %g", f.name, f.v)
-		}
-	}
-	if q.BudgetUSDPerDay < 0 {
-		return fmt.Errorf("ai.quota.budget_usd_per_day: must be >= 0, got %g", q.BudgetUSDPerDay)
-	}
-	return nil
+	Quota           quota.Caps           `yaml:"quota" json:"quota,omitzero"`
 }
 
 func (p *Project) SubscriptionID() string {
@@ -315,12 +338,16 @@ type PingConfig struct {
 
 func (c *PingConfig) SkipActive() bool { return c == nil || c.SkipIfActive == nil || *c.SkipIfActive }
 
-func (c *PingConfig) Location() (*time.Location, error) {
+const defaultPingTZ = "UTC"
+
+func (c *PingConfig) Zone() string {
 	if c == nil || c.TZ == "" {
-		return time.UTC, nil
+		return defaultPingTZ
 	}
-	return time.LoadLocation(c.TZ)
+	return c.TZ
 }
+
+func (c *PingConfig) Location() (*time.Location, error) { return time.LoadLocation(c.Zone()) }
 
 func ParseClock(s string) (h, m int, ok bool) {
 	if len(s) != 5 || s[2] != ':' {
@@ -335,7 +362,28 @@ func ParseClock(s string) (h, m int, ok bool) {
 	return h, m, h < 24 && m < 60
 }
 
-func (p *Project) CanPing() bool { return p.AI.Provider == "claude-code" && p.AI.APIKey == "" }
+func (p *Project) CanPing() bool { return p.AI.Provider == ProviderClaudeCode && p.AI.APIKey == "" }
+
+func (p *Project) RouteRepo(t model.Task) string {
+	var def string
+	for _, r := range p.Repos {
+		m := r.Match
+		if m.Default && def == "" {
+			def = r.Name
+		}
+		if textutil.AnyEqualFold(m.Labels, t.Labels) || textutil.AnyEqualFold(m.Components, t.Components) {
+			return r.Name
+		}
+		if m.TitleRegex != "" {
+			if ok, _ := regexp.MatchString(m.TitleRegex, t.Title); ok {
+				return r.Name
+			}
+		}
+	}
+	return def
+}
+
+func (p *Project) HasTracker() bool { return p.Tracker.Type != TrackerNone }
 
 func (p *Project) validatePing() error {
 	c := p.AI.Ping
@@ -358,11 +406,8 @@ func (p *Project) validatePing() error {
 		}
 	}
 	if c.Enabled {
-		if p.AI.Provider != "claude-code" {
-			return fmt.Errorf("ai.ping.enabled requires ai.provider: claude-code")
-		}
-		if p.AI.APIKey != "" {
-			return fmt.Errorf("ai.ping.enabled requires a subscription login (remove ai.api_key)")
+		if !p.CanPing() {
+			return fmt.Errorf("ai.ping.enabled requires a subscription login (ai.provider: claude-code, remove ai.api_key)")
 		}
 		if len(c.Times) == 0 {
 			return fmt.Errorf("ai.ping.times: at least one time is required when enabled")
@@ -393,6 +438,11 @@ type IsolationConfig struct {
 	Home    string   `yaml:"home" json:"home"`
 	PassEnv []string `yaml:"pass_env" json:"pass_env"`
 }
+
+const (
+	HomeReal    = "real"
+	HomeProject = "project"
+)
 
 type Workflow struct {
 	Name  string         `yaml:"name" json:"name"`
@@ -509,16 +559,16 @@ func BundleFromFiles(files map[string]string) (*Bundle, error) {
 	p := &b.Project
 	applyProjectDefaults(p)
 	if raw, ok := files[SettingsFile]; ok {
-		ps, err := ParseProjectSettings(raw)
+		ps, err := parseProjectSettings(raw)
 		if err != nil {
 			return nil, err
 		}
-		ApplyProjectSettings(p, ps)
+		ps.applyTo(p)
 	}
-	if err := p.Validate(); err != nil {
+	if err := p.validate(); err != nil {
 		return nil, err
 	}
-	if err := p.validateAutopilot(files); err != nil {
+	if err := p.validateAutopilotPrompt(files); err != nil {
 		return nil, err
 	}
 	for name, content := range files {
@@ -594,17 +644,7 @@ func (p *Project) Repo(name string) (*RepoConfig, bool) {
 	return nil, false
 }
 
-func (p *Project) AllowsHost(worker string) bool {
-	if len(p.Hosts) == 0 {
-		return true
-	}
-	for _, h := range p.Hosts {
-		if h == worker || h == "*" {
-			return true
-		}
-	}
-	return false
-}
+func (p *Project) AllowsHost(worker string) bool { return hostAllowed(p.Hosts, worker) }
 
 func applyProjectDefaults(p *Project) {
 	if p.Name == "" {
@@ -614,7 +654,7 @@ func applyProjectDefaults(p *Project) {
 		p.Workflow = "workflow.yaml"
 	}
 	if p.AI.Provider == "" {
-		p.AI.Provider = "claude-code"
+		p.AI.Provider = ProviderClaudeCode
 	}
 	if p.AI.PermissionMode == "" {
 		p.AI.PermissionMode = "bypassPermissions"
@@ -626,10 +666,10 @@ func applyProjectDefaults(p *Project) {
 		p.Intake.MaxConcurrent = 2
 	}
 	if p.Isolation.Home == "" {
-		p.Isolation.Home = "real"
+		p.Isolation.Home = HomeReal
 	}
 	if p.Tracker.Type == "" {
-		p.Tracker.Type = "none"
+		p.Tracker.Type = TrackerNone
 	}
 	if p.Ingest.RefineStep == "" {
 		p.Ingest.RefineStep = "refine"
@@ -649,27 +689,27 @@ func applyProjectDefaults(p *Project) {
 	}
 }
 
-func (p *Project) Validate() error {
+func (p *Project) validate() error {
 	if !idRe.MatchString(p.ID) {
 		return fmt.Errorf("project id %q invalid (lowercase letters, digits, - _)", p.ID)
 	}
 	switch p.Tracker.Type {
-	case "jira":
+	case TrackerJira:
 		if p.Tracker.BaseURL == "" || p.Tracker.Token == "" || p.Tracker.Email == "" {
 			return fmt.Errorf("tracker jira requires base_url, email and token")
 		}
-	case "github_issues":
+	case TrackerGitHubIssues:
 		if p.Tracker.Owner == "" || p.Tracker.Repo == "" || p.Tracker.Token == "" {
 			return fmt.Errorf("tracker github_issues requires owner, repo and token")
 		}
-	case "none":
+	case TrackerNone:
 		if p.Ingest.Enabled {
 			return fmt.Errorf("ingest requires a tracker")
 		}
 	default:
 		return fmt.Errorf("unknown tracker type %q", p.Tracker.Type)
 	}
-	if p.UsesIngest() && p.Tracker.Type == "jira" && p.Tracker.Create.ProjectKey == "" {
+	if p.UsesIngest() && p.Tracker.Type == TrackerJira && p.Tracker.Create.ProjectKey == "" {
 		return fmt.Errorf("ingest on jira requires tracker.create.project_key")
 	}
 	if c := p.Knowledge.Confluence; c != nil && (c.BaseURL == "" || c.Email == "" || c.Token == "") {
@@ -684,7 +724,7 @@ func (p *Project) Validate() error {
 			return fmt.Errorf("duplicate repo name %q", r.Name)
 		}
 		seen[r.Name] = true
-		if r.Type != "github" && r.Type != "bitbucket" {
+		if r.Type != RepoGitHub && r.Type != RepoBitbucket {
 			return fmt.Errorf("repo %s: type must be github or bitbucket", r.Name)
 		}
 		if r.Owner == "" || r.Repo == "" || r.Token == "" {
@@ -702,8 +742,8 @@ func (p *Project) Validate() error {
 		}
 	}
 	switch p.AI.Provider {
-	case "claude-code":
-	case "command":
+	case ProviderClaudeCode:
+	case ProviderCommand:
 		if len(p.AI.Command) == 0 {
 			return fmt.Errorf("ai provider command requires ai.command")
 		}
@@ -713,65 +753,52 @@ func (p *Project) Validate() error {
 	if sub := p.AI.Subscription; sub != nil && (sub.MonthlyUSD < 0 || sub.MonthlyUSD > 100000) {
 		return fmt.Errorf("ai.subscription.monthly_usd must be between 0 and 100000")
 	}
-	if err := ValidateMCPServers("ai.mcp_servers", p.AI.MCPServers); err != nil {
+	if err := validateMCPServers("ai.mcp_servers", p.AI.MCPServers); err != nil {
 		return err
 	}
 	if err := p.validatePing(); err != nil {
 		return err
 	}
-	if err := p.validateQuota(); err != nil {
-		return err
+	if err := p.AI.Quota.Validate(); err != nil {
+		return fmt.Errorf("ai.quota.%w", err)
+	}
+	if p.AI.Timeout < 0 {
+		return fmt.Errorf("ai.timeout must be >= 0 (0 = default)")
+	}
+	if i := p.Intake; i.MaxConcurrent < 1 || i.MaxConcurrent > 50 {
+		return fmt.Errorf("intake.max_concurrent must be between 1 and 50")
+	} else if i.Interval.D() < 30*time.Second {
+		return fmt.Errorf("intake.interval must be >= 30s")
 	}
 	healthSeen := map[string]bool{}
 	for i, h := range p.Health {
-		if h.Name == "" || healthSeen[h.Name] {
-			return fmt.Errorf("health[%d]: name is required and must be unique", i)
+		if err := validateHostEntry("health", i, h.Name, h.OS, healthSeen); err != nil {
+			return err
 		}
-		healthSeen[h.Name] = true
 		if strings.TrimSpace(h.Check) == "" || len(h.Steps) == 0 {
 			return fmt.Errorf("health %s: check and steps are required", h.Name)
-		}
-		for _, o := range h.OS {
-			if !slices.Contains(knownGOOS, o) {
-				return fmt.Errorf("health %s: unknown os %q (GOOS: %s)", h.Name, o, strings.Join(knownGOOS, ", "))
-			}
 		}
 	}
 	setupSeen := map[string]bool{}
 	for i, h := range p.HostSetup {
-		if h.Name == "" || setupSeen[h.Name] {
-			return fmt.Errorf("host_setup[%d]: name is required and must be unique", i)
+		if err := validateHostEntry("host_setup", i, h.Name, h.OS, setupSeen); err != nil {
+			return err
 		}
-		setupSeen[h.Name] = true
 		if strings.TrimSpace(h.Run) == "" {
 			return fmt.Errorf("host_setup %s: run is required", h.Name)
 		}
-		for _, o := range h.OS {
-			if !slices.Contains(knownGOOS, o) {
-				return fmt.Errorf("host_setup %s: unknown os %q (GOOS: %s)", h.Name, o, strings.Join(knownGOOS, ", "))
-			}
-		}
 	}
 	switch p.ExternalWrites.Mode {
-	case "", "all", "internal":
+	case "", writeModeAll, WriteModeInternal:
 	default:
 		return fmt.Errorf("external_writes.mode must be all or internal")
 	}
 	switch p.Isolation.Home {
-	case "real", "project":
+	case HomeReal, HomeProject:
 	default:
-		return fmt.Errorf("isolation.home must be real or project")
+		return fmt.Errorf("isolation.home must be %s or %s", HomeReal, HomeProject)
 	}
-	return p.validateAutopilot(nil)
-}
-
-var KnownStepTypes = map[string]bool{
-	"agent": true, "shell": true, "approval": true, "log": true, "set": true,
-	"workspace.prepare": true, "git.commit_push": true, "git.sync_base": true, "queue.propose": true,
-	"tracker.transition": true, "tracker.comment": true,
-	"vcs.open_pr": true, "vcs.wait_checks": true, "vcs.wait_review": true,
-	"vcs.comment": true, "vcs.reply_comments": true, "vcs.merge": true,
-	"ask": true, "task.update": true, "confluence.search": true,
+	return p.validateAutopilot()
 }
 
 func (w *Workflow) Validate(files map[string]string) error {
@@ -786,15 +813,15 @@ func (w *Workflow) Validate(files map[string]string) error {
 		if ids[s.ID] {
 			return fmt.Errorf("duplicate step id %q", s.ID)
 		}
-		if s.ID == "end" {
-			return fmt.Errorf("step id \"end\" is reserved")
+		if s.ID == StepEnd || s.ID == StepFail {
+			return fmt.Errorf("step id %q is reserved", s.ID)
 		}
 		ids[s.ID] = true
 		w.Steps[i].Name = strings.TrimSpace(s.Name)
 		if !KnownStepTypes[s.Type] {
 			return fmt.Errorf("step %s: unknown type %q", s.ID, s.Type)
 		}
-		for _, k := range []string{"prompt_file", "body_file"} {
+		for _, k := range BundleFileKeys {
 			if f, ok := s.With[k].(string); ok {
 				if _, ok := files[f]; !ok {
 					return fmt.Errorf("step %s: %s %q not found in project dir", s.ID, k, f)
@@ -804,15 +831,23 @@ func (w *Workflow) Validate(files map[string]string) error {
 	}
 	for _, s := range w.Steps {
 		for _, target := range []string{s.Next, s.OnFailure, s.OnBlocked, s.OnNoCode} {
-			if target != "" && target != "end" && target != "fail" && !ids[target] {
+			if target != "" && target != StepEnd && target != StepFail && !ids[target] {
 				return fmt.Errorf("step %s: jumps to unknown step %q", s.ID, target)
 			}
 		}
-		if t, ok := s.With["changes_to"].(string); ok && s.Type == "approval" && !strings.Contains(t, "{{") && !ids[t] {
-			return fmt.Errorf("step %s: changes_to unknown step %q", s.ID, t)
+		if k := withJumps[s.Type]; k != "" {
+			if t, ok := s.With[k].(string); ok && t != "" && !strings.Contains(t, "{{") && !ids[t] {
+				return fmt.Errorf("step %s: %s unknown step %q", s.ID, k, t)
+			}
 		}
 	}
 	return nil
+}
+
+var withJumps = map[string]string{
+	StepTypeApproval:      WithChangesTo,
+	StepTypeVCSWaitChecks: WithOnConflict,
+	StepTypeVCSMerge:      WithOnChecks,
 }
 
 func (w *Workflow) StepIndex(id string) int {
@@ -828,4 +863,17 @@ func strictUnmarshal(b []byte, v any) error {
 	dec := yaml.NewDecoder(strings.NewReader(string(b)))
 	dec.KnownFields(true)
 	return dec.Decode(v)
+}
+
+func IsUnknownFieldErr(err error) bool {
+	var te *yaml.TypeError
+	if !errors.As(err, &te) {
+		return false
+	}
+	for _, e := range te.Errors {
+		if strings.Contains(e, "not found in type") {
+			return true
+		}
+	}
+	return false
 }

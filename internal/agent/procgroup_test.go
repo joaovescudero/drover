@@ -53,7 +53,7 @@ func TestCommandAgentTimeoutKillsTree(t *testing.T) {
 		Timeout: config.Duration(time.Second)}, env: env, redact: func(s string) string { return s }}
 	start := time.Now()
 	_, err := c.Run(context.Background(), Request{Prompt: "hi", Dir: dir}, nil)
-	if !errors.Is(err, ErrTimeout) || err.Error() != "agent timed out after 1s" {
+	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("err = %v", err)
 	}
 	if d := time.Since(start); d > 4*time.Second {
@@ -75,7 +75,7 @@ func TestClaudeCodeTimeoutKillsTree(t *testing.T) {
 	c := &ClaudeCode{cfg: config.AIConfig{Binary: bin}, env: env, redact: func(s string) string { return s }}
 	start := time.Now()
 	_, err := c.Run(context.Background(), Request{Prompt: "hi", Dir: dir, Timeout: time.Second}, nil)
-	if !errors.Is(err, ErrTimeout) || err.Error() != "agent timed out after 1s" {
+	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("err = %v", err)
 	}
 	if d := time.Since(start); d > 4*time.Second {

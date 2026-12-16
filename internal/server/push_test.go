@@ -19,8 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/push"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 func writeP8(t *testing.T, dir string) string {
@@ -114,17 +116,16 @@ func newPushEnv(t *testing.T) *pushEnv {
 	t.Cleanup(f.Close)
 	e.apns = f
 
-	a := s.push.sender.(*push.APNs)
+	a := s.push.apns
 	a.Client, a.ProductionURL, a.SandboxURL = f.Client(), f.URL+"/production", f.URL+"/sandbox"
-	s.push.backoff = func(n int, _ time.Duration) time.Duration { return time.Duration(n) * time.Second }
-	s.push.sleep = func(_ context.Context, d time.Duration) error {
+	s.opts.sleep = func(_ context.Context, d time.Duration) error {
 		e.mu.Lock()
 		e.waits = append(e.waits, d)
 		e.mu.Unlock()
 		return nil
 	}
-	s.push.done = func(j pushJob) { e.jobs <- j }
-	s.onReport = func(r errorReport) {
+	s.opts.pushDone = func(j pushJob) { e.jobs <- j }
+	s.opts.onReport = func(r errorReport) {
 		e.mu.Lock()
 		e.reports = append(e.reports, r)
 		e.mu.Unlock()
@@ -145,11 +146,11 @@ func (e *pushEnv) register(tok, env, bundle, kind, run string) {
 
 func (e *pushEnv) leased(key string) *protocol.Run {
 	e.t.Helper()
-	run, err := e.s.store.CreateRun("acme", key, "Title "+key, "", "", protocol.StatusQueued, nil)
+	run, err := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: key, Title: "Title " + key}, Status: model.StatusQueued})
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if l, err := e.s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil); err != nil || l == nil || l.ID != run.ID {
+	if l, err := e.s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil, store.Yield{}); err != nil || l == nil || l.ID != run.ID {
 		e.t.Fatalf("lease: %v %v", l, err)
 	}
 	return run
@@ -199,7 +200,7 @@ func (e *pushEnv) nextOf(kind string) (pushJob, []apnsReq) {
 
 func (e *pushEnv) tokens() map[string]bool {
 	e.t.Helper()
-	ds, err := e.s.store.ListDevices("")
+	ds, err := appDevices(e.s.store)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -211,7 +212,7 @@ func (e *pushEnv) tokens() map[string]bool {
 }
 
 func waiting(step, kind string, visit int) protocol.RunUpdate {
-	return protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: step, WaitingFor: kind,
+	return protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: step, WaitingFor: kind,
 		State: json.RawMessage(`{"visits":{"` + step + `":` + strconv.Itoa(visit) + `}}`)}
 }
 
@@ -226,7 +227,7 @@ func TestPushDispatch(t *testing.T) {
 
 	e.update(run.ID, waiting("gate", "approval", 1))
 	j, reqs := e.next()
-	if j.event != push.EventApproval || len(reqs) != 2 {
+	if j.event != protocol.WaitingApproval || len(reqs) != 2 {
 		t.Fatalf("approval: event %s, %d requests", j.event, len(reqs))
 	}
 	got := map[string]string{}
@@ -248,10 +249,10 @@ func TestPushDispatch(t *testing.T) {
 	}
 
 	e.update(run.ID, waiting("gate", "approval", 1))
-	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "refine", WaitingFor: "input",
+	e.update(run.ID, protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "refine", WaitingFor: "input",
 		State: json.RawMessage(`{"visits":{"refine":1},"ask":{"key":"ask#1"}}`)})
 	j, reqs = e.next()
-	if j.event != push.EventInput || len(reqs) != 2 || reqs[0].payload["approval_key"] != "ask#1" ||
+	if j.event != protocol.WaitingInput || len(reqs) != 2 || reqs[0].payload["approval_key"] != "ask#1" ||
 		reqs[0].payload["aps"].(map[string]any)["category"] != push.CategoryInput ||
 		reqs[0].payload["aps"].(map[string]any)["alert"].(map[string]any)["body"] != "Waiting for answers in refine" {
 		t.Fatalf("input: event %s, %d requests, %s", j.event, len(reqs), reqs[0].raw)
@@ -265,7 +266,7 @@ func TestPushDispatch(t *testing.T) {
 		t.Fatalf("repeated decision: %d, want 409", code)
 	}
 
-	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusFailed, CurrentStep: "refine", ErrorStep: "build",
+	e.update(run.ID, protocol.RunUpdate{Status: model.StatusFailed, CurrentStep: "refine", ErrorStep: "build",
 		Message: strings.Repeat("error ", 2000), FailureKind: protocol.FailureTask})
 	j, reqs = e.next()
 	if j.event != push.EventFailed || len(reqs) != 2 {
@@ -281,9 +282,9 @@ func TestPushDispatch(t *testing.T) {
 	}
 
 	r2 := e.leased("A-2")
-	e.update(r2.ID, protocol.RunUpdate{Status: protocol.StatusCancelled})
+	e.update(r2.ID, protocol.RunUpdate{Status: model.StatusCancelled})
 	r3 := e.leased("A-3")
-	e.update(r3.ID, protocol.RunUpdate{Status: protocol.StatusSucceeded, CurrentStep: "pr", PRURL: "https://github.com/o/r/pull/1"})
+	e.update(r3.ID, protocol.RunUpdate{Status: model.StatusSucceeded, CurrentStep: "pr", PRURL: "https://github.com/o/r/pull/1"})
 	j, reqs = e.next()
 	if j.event != push.EventSucceeded || j.run.ID != r3.ID || len(reqs) != 2 {
 		t.Fatalf("succeeded: event %s run %s, %d requests", j.event, j.run.ID, len(reqs))
@@ -309,10 +310,10 @@ func TestPushApprovalAgainAfterLeavingWait(t *testing.T) {
 	e.register("aa01", "sandbox", pushBundle, "device", "")
 	run := e.leased("A-1")
 	e.update(run.ID, waiting("gate", "approval", 1))
-	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "gate", State: json.RawMessage(`{"visits":{"gate":1}}`)})
+	e.update(run.ID, protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "gate", State: json.RawMessage(`{"visits":{"gate":1}}`)})
 	e.update(run.ID, waiting("gate", "approval", 1))
 	for range 2 {
-		if j, reqs := e.next(); j.event != push.EventApproval || len(reqs) != 1 {
+		if j, reqs := e.next(); j.event != protocol.WaitingApproval || len(reqs) != 1 {
 			t.Fatalf("event %s, %d requests", j.event, len(reqs))
 		}
 	}
@@ -367,7 +368,7 @@ func TestPushErrorHandling(t *testing.T) {
 	e.apns.mu.Unlock()
 
 	run := e.leased("A-1")
-	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusSucceeded})
+	e.update(run.ID, protocol.RunUpdate{Status: model.StatusSucceeded})
 	e.next()
 
 	want := map[string]int{"a410": 1, "b410": 1, "c400": 1, "d400": 1, "e403": 1, "f500": 4, "a429": 3, "b413": 1, "c200": 1}
@@ -421,7 +422,7 @@ func TestPushDoesNotBlockHandler(t *testing.T) {
 	start := time.Now()
 	e.update(run.ID, waiting("gate", "approval", 1))
 	for i := 0; i < pushQueueSize+10; i++ {
-		e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "gate", WaitingFor: "approval",
+		e.update(run.ID, protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "gate", WaitingFor: "approval",
 			State: json.RawMessage(`{"visits":{"gate":` + itoa(int64(i+2)) + `}}`)})
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -431,7 +432,7 @@ func TestPushDoesNotBlockHandler(t *testing.T) {
 	close(release)
 	e.apns.Close()
 	r2 := e.leased("A-2")
-	e.update(r2.ID, protocol.RunUpdate{Status: protocol.StatusFailed, Message: "x"})
+	e.update(r2.ID, protocol.RunUpdate{Status: model.StatusFailed, Message: "x"})
 }
 
 func TestPushConfig(t *testing.T) {

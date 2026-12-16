@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/model"
 )
 
 func TestFailureContextForSharedFixStep(t *testing.T) {
@@ -40,7 +40,7 @@ steps:
 	}
 	e, rep, _ := setup(t, flow, nil, &fakeVCS{origin: newOrigin(t)}, ag)
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if len(ag.calls) != 2 {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/secrets"
 	"github.com/joaovescudero/drover/internal/workspace"
@@ -34,7 +35,7 @@ type Result struct {
 	Turns          int          `json:"turns"`
 	IsError        bool         `json:"is_error"`
 	Duration       string       `json:"duration"`
-	Usage          *Usage       `json:"usage,omitempty"`
+	Usage          *model.Usage `json:"usage,omitempty"`
 	Provider       string       `json:"provider,omitempty"`
 	Models         []ModelUsage `json:"models,omitempty"`
 	Measured       bool         `json:"measured,omitempty"`
@@ -105,55 +106,51 @@ func usageID() string {
 	return hex.EncodeToString(b)
 }
 
+type EventKind string
+
+const (
+	EventText   EventKind = "text"
+	EventTool   EventKind = "tool"
+	EventResult EventKind = "result"
+	EventUsage  EventKind = "usage"
+)
+
 type Event struct {
-	Kind    string
+	Kind    EventKind
 	Message string
-	Usage   *Usage
+	Usage   *model.Usage
 }
 
 type Runner interface {
 	Run(ctx context.Context, req Request, onEvent func(Event)) (*Result, error)
 }
 
-func New(p *config.Project, layout workspace.Layout, env *workspace.Env, sec *secrets.Resolver, extra ...Extras) (Runner, error) {
-	var ex Extras
-	for _, x := range extra {
-		ex.Skills = append(ex.Skills, x.Skills...)
-		if x.SkillsCache != "" {
-			ex.SkillsCache = x.SkillsCache
-		}
-		for k, v := range x.MCPServers {
-			if ex.MCPServers == nil {
-				ex.MCPServers = map[string]config.MCPServer{}
-			}
-			ex.MCPServers[k] = v
-		}
-	}
+func New(p *config.Project, layout workspace.Layout, env *workspace.Env, sec *secrets.Resolver, host Extras) (Runner, error) {
 	e := env.Clone()
 	for k, v := range p.AI.Env {
 		e.Set(k, v)
 	}
-	e.Unset("ANTHROPIC_API_KEY").Unset("CLAUDE_CODE_OAUTH_TOKEN").Unset("DROVER_GIT_PASS")
+	e.Unset(envAPIKey).Unset(envOAuthToken).Unset(workspace.AskpassPassVar)
 	switch p.AI.Provider {
-	case "claude-code":
-		cfgDir := claudeConfigDir(p, layout)
-		e.Set("CLAUDE_CONFIG_DIR", cfgDir)
+	case config.ProviderClaudeCode:
+		cfgDir := ConfigDir(p.AI, layout)
+		e.Set(envConfigDir, cfgDir)
 		if p.AI.OAuthToken != "" {
 			v, err := sec.Resolve(p.AI.OAuthToken)
 			if err != nil {
 				return nil, err
 			}
-			e.Set("CLAUDE_CODE_OAUTH_TOKEN", v)
+			e.Set(envOAuthToken, v)
 		}
 		if p.AI.APIKey != "" {
 			v, err := sec.Resolve(p.AI.APIKey)
 			if err != nil {
 				return nil, err
 			}
-			e.Set("ANTHROPIC_API_KEY", v)
+			e.Set(envAPIKey, v)
 		}
 		servers := map[string]config.MCPServer{}
-		for k, v := range ex.MCPServers {
+		for k, v := range host.MCPServers {
 			servers[k] = v
 		}
 		for k, v := range p.AI.MCPServers {
@@ -163,7 +160,7 @@ func New(p *config.Project, layout workspace.Layout, env *workspace.Env, sec *se
 		if err != nil {
 			return nil, err
 		}
-		skills, err := mergeSkills(context.Background(), ex, p.Skills, ProjectSkillsCache(layout), cachedOnly, nil)
+		skills, err := mergeSkills(context.Background(), p.Skills, host, layout.SkillsSrc(), cachedOnly, nil)
 		if err == nil {
 			if err := installSkills(cfgDir, skills); err != nil {
 				return nil, fmt.Errorf("install skills: %w", err)
@@ -171,16 +168,9 @@ func New(p *config.Project, layout workspace.Layout, env *workspace.Env, sec *se
 		} else if !errors.Is(err, errNotCached) {
 			return nil, err
 		}
-		return &ClaudeCode{cfg: p.AI, env: e, redact: sec.Redact, mcp: mcp, mcpDir: layout.Root}, nil
-	case "command":
+		return &ClaudeCode{cfg: p.AI, env: e, redact: sec.Redact, mcp: mcp, mcpDir: layout.MCP()}, nil
+	case config.ProviderCommand:
 		return &Command{cfg: p.AI, env: e, redact: sec.Redact}, nil
 	}
 	return nil, fmt.Errorf("unknown ai provider %q", p.AI.Provider)
-}
-
-func claudeConfigDir(p *config.Project, layout workspace.Layout) string {
-	if p.AI.ConfigDir != "" {
-		return p.AI.ConfigDir
-	}
-	return layout.ClaudeDir()
 }
