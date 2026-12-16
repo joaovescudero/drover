@@ -30,7 +30,43 @@ func TestRedactOverlapping(t *testing.T) {
 			name:   "suffix overlap",
 			values: map[string]string{"A": "xxabcdef", "B": "abcdef12345"},
 			in:     "xxabcdef12345",
-			want:   "xx***",
+			want:   "***",
+		},
+		{
+			name:   "partial overlap equal length",
+			values: map[string]string{"A": "abcdefgh", "B": "cdefghij"},
+			in:     "abcdefghij",
+			want:   "***",
+		},
+		{
+			name:   "partial overlap with surrounding text",
+			values: map[string]string{"A": "abcdefgh", "B": "cdefghij"},
+			in:     "x abcdefghij y",
+			want:   "x *** y",
+		},
+		{
+			name:   "overlapping occurrences of one secret",
+			values: map[string]string{"A": "aaaaaa"},
+			in:     "aaaaaaa",
+			want:   "***",
+		},
+		{
+			name:   "chain of three overlapping secrets",
+			values: map[string]string{"A": "abcdefgh", "B": "efghijkl", "C": "ijklmnop"},
+			in:     "-abcdefghijklmnop-",
+			want:   "-***-",
+		},
+		{
+			name:   "adjacent secrets stay separate",
+			values: map[string]string{"A": "abcdef", "B": "ghijkl"},
+			in:     "abcdefghijkl",
+			want:   "******",
+		},
+		{
+			name:   "no match",
+			values: map[string]string{"A": "abcdef12"},
+			in:     "nothing here",
+			want:   "nothing here",
 		},
 		{
 			name:   "standalone shorter secret",
@@ -269,4 +305,22 @@ func TestRedactAuthorization(t *testing.T) {
 			}
 		})
 	}
+}
+
+func FuzzRedactNoSecretLeaks(f *testing.F) {
+	f.Add("abcdefgh", "cdefghij", "x abcdefghij y")
+	f.Add("aaaaaa", "aaaaab", "aaaaaaaaab")
+	f.Add("xxabcdef", "abcdef12345", "xxabcdef12345")
+	f.Fuzz(func(t *testing.T, a, b, in string) {
+		r := NewStatic("p", map[string]string{"A": a, "B": b})
+		got := r.Redact(in)
+		for _, v := range []string{a, b} {
+			if len(v) < 6 || strings.Contains(v, "*") {
+				continue
+			}
+			if strings.Contains(got, v) {
+				t.Fatalf("Redact(%q) = %q still contains %q", in, got, v)
+			}
+		}
+	})
 }
