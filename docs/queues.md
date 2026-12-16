@@ -24,6 +24,8 @@ merged) or the issue was closed.
   - A circular dependency prevents approval.
   - A change in the tracker does not touch an item already started.
   - Closing the failed run does **not** release the dependents. Only "Pular" (Skip) releases.
+  - A `running` item whose run can no longer be found moves to `failed` ("linked run X
+    missing" or "no linked run"), so the queue stalls and the item can be retried or skipped.
 - **How a queue is born:**
   - **By the agent:** in `implement`, it creates the sub-issues and the "blocked by" and
     answers `"no_code": true, "queue": true`. The `queue.propose` step checks

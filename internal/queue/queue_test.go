@@ -131,6 +131,105 @@ func TestRetryMovesFailedItemBackToRunning(t *testing.T) {
 	}
 }
 
+func itemChanges(changes []Change) []Change {
+	var out []Change
+	for _, c := range changes {
+		if c.Item != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestRunningItemWithoutRunFailsAndStalls(t *testing.T) {
+	q := &Queue{ID: "q", State: Active}
+	items := mustReconcile(t, q, nil, Facts{Fresh: true, Children: []model.Child{child("1"), child("2", "1")},
+		Runs: map[string]Run{"1": {ID: "r1", Status: "running"}}})
+	if got := states(items); got != "1=running 2=waiting" || q.State != Active {
+		t.Fatalf("states = %s queue = %s", got, q.State)
+	}
+	items, changes, err := Reconcile(q, items, Facts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := states(items); got != "1=failed 2=waiting" || q.State != Stalled {
+		t.Fatalf("states = %s queue = %s", got, q.State)
+	}
+	ic := itemChanges(changes)
+	want := Change{Item: "1", From: ItemRunning, To: ItemFailed, Reason: "linked run r1 missing"}
+	if len(ic) != 1 || ic[0] != want {
+		t.Fatalf("item changes = %+v", ic)
+	}
+	if items[0].RunID != "r1" {
+		t.Fatalf("run id = %q, want r1 kept", items[0].RunID)
+	}
+	var stall string
+	for _, c := range changes {
+		if c.Item == "" && c.To == Stalled {
+			stall = c.Reason
+		}
+	}
+	if !strings.Contains(stall, "failed: 1") {
+		t.Fatalf("stall reason = %q", stall)
+	}
+	items, changes, err = Reconcile(q, items, Facts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ic := itemChanges(changes); len(ic) != 0 || items[0].State != ItemFailed {
+		t.Fatalf("repeat reconcile changes = %+v states = %s", ic, states(items))
+	}
+	if _, err := Act(q, items, ActionSkip, "1", ""); err != nil {
+		t.Fatal(err)
+	}
+	items = mustReconcile(t, q, items, Facts{})
+	if got := states(items); got != "1=skipped 2=ready" || q.State != Active {
+		t.Fatalf("states = %s queue = %s", got, q.State)
+	}
+}
+
+func TestRunningItemWithoutRunRetries(t *testing.T) {
+	q := &Queue{ID: "q", State: Active}
+	items := mustReconcile(t, q, nil, Facts{Fresh: true, Children: []model.Child{child("1")},
+		Runs: map[string]Run{"1": {ID: "r1", Status: "running"}}})
+	items = mustReconcile(t, q, items, Facts{})
+	if items[0].State != ItemFailed || q.State != Stalled {
+		t.Fatalf("states = %s queue = %s", states(items), q.State)
+	}
+	items = mustReconcile(t, q, items, Facts{Runs: map[string]Run{"1": {ID: "r2", Status: "queued"}}})
+	if items[0].State != ItemRunning || items[0].RunID != "r2" || q.State != Active {
+		t.Fatalf("states = %s run = %s queue = %s", states(items), items[0].RunID, q.State)
+	}
+}
+
+func TestRunningItemWithoutRunIDFails(t *testing.T) {
+	q := &Queue{ID: "q", State: Active}
+	items := []*Item{{Key: "1", State: ItemRunning}}
+	items, changes, err := Reconcile(q, items, Facts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ic := itemChanges(changes)
+	want := Change{Item: "1", From: ItemRunning, To: ItemFailed, Reason: "no linked run"}
+	if len(ic) != 1 || ic[0] != want || items[0].State != ItemFailed {
+		t.Fatalf("item changes = %+v states = %s", ic, states(items))
+	}
+}
+
+func TestRunningItemWithExistingRunIsUnchanged(t *testing.T) {
+	for _, status := range []string{"pending", "queued", "running"} {
+		q := &Queue{ID: "q", State: Active}
+		items := []*Item{{Key: "1", State: ItemRunning, RunID: "r1"}}
+		items, changes, err := Reconcile(q, items, Facts{Runs: map[string]Run{"1": {ID: "r1", Status: status}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(changes) != 0 || items[0].State != ItemRunning || q.State != Active {
+			t.Fatalf("%s: changes = %+v states = %s queue = %s", status, changes, states(items), q.State)
+		}
+	}
+}
+
 func TestHeldAndExternalBlockers(t *testing.T) {
 	q := &Queue{ID: "q", State: Active}
 	c := child("1")
