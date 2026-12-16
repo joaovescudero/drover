@@ -13,10 +13,14 @@ import (
 
 type queuedAgent struct {
 	fakeAgent
-	queue time.Duration
+	queue   time.Duration
+	waiting chan struct{}
 }
 
 func (a *queuedAgent) Run(ctx context.Context, r agent.Request, on func(agent.Event)) (*agent.Result, error) {
+	if a.waiting != nil {
+		close(a.waiting)
+	}
 	select {
 	case <-time.After(a.queue):
 	case <-ctx.Done():
@@ -45,11 +49,15 @@ func TestAgentStepSlotWaitDoesNotConsumeTimeout(t *testing.T) {
 }
 
 func TestAgentStepSlotWaitCancelled(t *testing.T) {
-	ag := &queuedAgent{fakeAgent: fakeAgent{act: func(dir, p string) string { return "ok" }}, queue: time.Hour}
+	ag := &queuedAgent{fakeAgent: fakeAgent{act: func(dir, p string) string { return "ok" }}, queue: time.Hour, waiting: make(chan struct{})}
 	e, rep, _ := setup(t, agentTimeoutFlow, nil, &fakeVCS{origin: newOrigin(t)}, &ag.fakeAgent)
 	e.Agent = ag
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(100*time.Millisecond, cancel)
+	defer cancel()
+	go func() {
+		<-ag.waiting
+		cancel()
+	}()
 	status, err := e.Execute(ctx)
 	if status != model.StatusCancelled {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))

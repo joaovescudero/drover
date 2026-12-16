@@ -291,6 +291,7 @@ steps:
 		t.Errorf("next_at = %v", st.NextAt)
 	}
 
+	waitFor("usage above the limit", func(st protocol.AutopilotStatus) bool { return st.UsagePct >= 84 })
 	if _, err := admin.Do(ctx, "POST", "/api/autopilot/auto/run", nil, nil); err != nil {
 		t.Fatal(err)
 	}
