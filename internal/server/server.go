@@ -589,6 +589,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /api/worker/runs/{id}/control", s.workerAuth(s.hControl))
 	mux.Handle("GET /api/worker/ingest", s.workerAuth(s.hClaimIngest))
 	mux.Handle("POST /api/worker/ingest/{id}/result", s.workerAuth(s.hIngestResult))
+	mux.Handle("POST /api/worker/ingest/{id}/renew", s.workerAuth(s.hRenewIngest))
 	mux.Handle("GET /api/worker/closes", s.workerAuth(s.hClaimCloses))
 	mux.Handle("POST /api/worker/closes/{id}/result", s.workerAuth(s.hCloseResult))
 	mux.Handle("GET /api/worker/attachments/{id}", s.workerAuth(s.hWorkerAttachment))
@@ -1811,6 +1812,10 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wid := workerID(r)
+	if in.WorkerID == wid && slices.Contains(s.projectsFor(wid, nil), in.Project) && sameIngestResult(in, res) {
+		w.WriteHeader(204)
+		return
+	}
 	if in.WorkerID != wid || in.Status != "processing" || !slices.Contains(s.projectsFor(wid, nil), in.Project) {
 		httpErr(w, 409, "ingest not claimed by this worker")
 		return
@@ -1860,6 +1865,42 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 		if !isReport {
 			s.report(errorReport{Kind: reportIngest, Project: in.Project, IngestID: in.ID, Worker: wid, Op: "create_run", Message: err.Error()})
 		}
+	}
+	w.WriteHeader(204)
+}
+
+func sameIngestResult(in *protocol.Ingest, res protocol.IngestResult) bool {
+	failed := res.Error != "" || res.Task == nil
+	switch in.Status {
+	case "done", "run_failed":
+		return !failed && in.TaskKey != "" && in.TaskKey == res.Task.Key
+	case "failed":
+		return failed
+	}
+	return false
+}
+
+func (s *Server) hRenewIngest(w http.ResponseWriter, r *http.Request) {
+	wid := workerID(r)
+	in, err := s.store.GetIngest(r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		httpErr(w, 404, "ingest not found")
+		return
+	}
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
+	if !slices.Contains(s.projectsFor(wid, nil), in.Project) {
+		httpErr(w, 409, "ingest not claimed by this worker")
+		return
+	}
+	if err := s.store.RenewIngestClaim(in.ID, wid); errors.Is(err, store.ErrNotFound) {
+		httpErr(w, 409, "ingest not claimed by this worker")
+		return
+	} else if err != nil {
+		httpErr(w, 500, err.Error())
+		return
 	}
 	w.WriteHeader(204)
 }

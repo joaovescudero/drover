@@ -152,8 +152,12 @@ func TestIngestResultStoreFailure(t *testing.T) {
 			if got.Status != tc.want || (tc.res.Task != nil && got.TaskKey != tc.res.Task.Key) {
 				t.Fatalf("ingest = %+v", got)
 			}
+			runs := e.count(`SELECT COUNT(*) FROM runs WHERE project='auto'`)
 			code, body = e.postAs("w1", path, tc.res)
-			e.expect("repeat", 409, code, body)
+			e.expect("repeat", 204, code, body)
+			if n := e.count(`SELECT COUNT(*) FROM runs WHERE project='auto'`); n != runs {
+				t.Fatalf("runs after repeat = %d, want %d", n, runs)
+			}
 		})
 	}
 }
