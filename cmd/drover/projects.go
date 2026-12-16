@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -381,6 +383,9 @@ func projectsList(ctx context.Context, c *client.Client, tw *tabwriter.Writer, a
 	}
 	if srcErr == nil && st.Configured {
 		printSource(tw, st)
+	} else if srcErr != nil && !isNotFound(srcErr) {
+		fmt.Fprintf(tw, "source\tunavailable: %v\n", srcErr)
+		fmt.Fprintln(tw)
 	} else if *refresh {
 		fmt.Fprintln(tw, "projects_dir reloaded (no projects_source in server.yaml)")
 		fmt.Fprintln(tw)
@@ -399,6 +404,11 @@ func projectsList(ctx context.Context, c *client.Client, tw *tabwriter.Writer, a
 			strings.Join(p.Hosts, ","), p.Counts["running"], overrideKeys(p.Settings), errs)
 	}
 	return syncErr
+}
+
+func isNotFound(err error) bool {
+	var se *client.StatusError
+	return errors.As(err, &se) && se.Code == http.StatusNotFound
 }
 
 func printSource(tw *tabwriter.Writer, st protocol.ProjectsSourceStatus) {
