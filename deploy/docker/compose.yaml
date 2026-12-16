@@ -1,23 +1,24 @@
 # Control plane on a VPS:  cd deploy/docker && docker compose up -d
 # HTTPS with Caddy:        DOMAIN=... in .env, then docker compose --profile tls up -d
+# Paths below are relative to the repo root, ${DROVER_REPO:-../..}: from this
+# directory by default. When compose runs with --project-directory set to the
+# repo root, set DROVER_REPO=.
 name: drover
 
 services:
   server:
     build:
-      context: ../..
+      context: ${DROVER_REPO:-../..}
       args:
         VERSION: ${VERSION:-v0.2.0} # x-release-please-version
     image: drover:${VERSION:-v0.2.0} # x-release-please-version
     restart: unless-stopped
     env_file:
-      - path: .env                     # plain VPS: cp .env.example .env
-        required: false                # Dokploy: set them in Environment
+      - path: ${DROVER_REPO:-../..}/deploy/docker/.env   # plain VPS: cp .env.example .env
+        required: false
     environment:
       DROVER_ADMIN_TOKEN: ${DROVER_ADMIN_TOKEN:-}
       DROVER_WORKER_MAC_TOKEN: ${DROVER_WORKER_MAC_TOKEN:-}
-      DROVER_WORKER_AI_MACHINE_TOKEN: ${DROVER_WORKER_AI_MACHINE_TOKEN:-}
-      DROVER_WORKER_VULTR_1_TOKEN: ${DROVER_WORKER_VULTR_1_TOKEN:-}
       # projects_source in server.yaml (git https / archive): read-only token
       DROVER_PROJECTS_TOKEN: ${DROVER_PROJECTS_TOKEN:-}
       TZ: ${TZ:-UTC}
@@ -27,11 +28,11 @@ services:
       - "${BIND_ADDR:-127.0.0.1}:${PORT:-7420}:7420"
     volumes:
       - drover-data:/data
-      - ${SERVER_CONFIG:-./server.yaml}:/config/server.yaml:ro   # your own server.yaml (Dokploy: a File Mount)
-      - ./workers:/config/workers:ro
-      - ${PROJECTS_DIR:-../../projects}:/projects:ro
+      - ${SERVER_CONFIG:-${DROVER_REPO:-../..}/deploy/docker/server.yaml}:/config/server.yaml:ro   # your own server.yaml
+      - ${DROVER_REPO:-../..}/deploy/docker/workers:/config/workers:ro
+      - ${PROJECTS_DIR:-${DROVER_REPO:-../..}/projects}:/projects:ro
       # web dashboard: a drover-ui checkout's web/ folder (set web_dir: /web in server.yaml)
-      # - ${WEB_DIR:-../../../drover-ui/web}:/web:ro
+      # - ${WEB_DIR:-${DROVER_REPO:-../..}/../drover-ui/web}:/web:ro
       # projects_source over git+ssh: deploy key (chmod 600, owned by uid 10001)
       # and known_hosts (ssh-keyscan), both read-only. The checkout goes to /data.
       # - /srv/drover/projects_deploy_key:/config/projects_deploy_key:ro

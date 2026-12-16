@@ -266,7 +266,7 @@ func TestHealthCheckAppliesTo(t *testing.T) {
 	for _, c := range []struct {
 		worker, goos string
 		want         bool
-	}{{"mac", "darwin", true}, {"mac", "linux", false}, {"ai-machine", "darwin", false}} {
+	}{{"mac", "darwin", true}, {"mac", "linux", false}, {"linux-1", "darwin", false}} {
 		if got := h.AppliesTo(c.worker, c.goos); got != c.want {
 			t.Errorf("AppliesTo(%q, %q) = %v", c.worker, c.goos, got)
 		}

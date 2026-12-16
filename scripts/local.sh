@@ -2,7 +2,7 @@
 # Run control plane + worker on this machine, in the background.
 #   scripts/local.sh up|restart|down|status|logs [server|worker]
 # With a role only that process is touched (e.g. `up worker` when the
-# control plane runs elsewhere, like Dokploy).
+# control plane runs elsewhere, like a VPS).
 #
 # On macOS the worker runs as a launchd agent (com.drover.worker):
 # it survives the terminal or agent session that started it, starts at login

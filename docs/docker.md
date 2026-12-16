@@ -59,43 +59,44 @@ header in plain text. Pick one:
   the VPS, set `DOMAIN=` in `.env` and `docker compose --profile tls up -d`;
   workers use `server: https://<DOMAIN>`. Port 7420 stays on localhost only.
 
-### Dokploy
+### Platforms that deploy compose from git
 
-The same `compose.yaml` runs on Dokploy (Traefik does the HTTPS):
+The same `compose.yaml` runs on platforms that clone the repo and run compose
+for you (their proxy does the HTTPS):
 
-1. **Create Service → Compose**, GitHub/Git provider pointing at this repo,
-   branch `main`, **Compose Path** `./deploy/docker/compose.yaml`.
+1. Point the service at this repo, compose file `deploy/docker/compose.yaml`.
 2. **Environment**: `DROVER_ADMIN_TOKEN`, `DROVER_WORKER_MAC_TOKEN`
    (generate each one with `openssl rand -hex 24` or `drover token`) and `TZ`.
-   Do not use files in `deploy/docker/workers/`: Dokploy re-clones the repo on every deploy and deletes what is not in git.
-3. **Domains**: service `server`, port `7420`, HTTPS on (Let's Encrypt).
-   Do not turn on the `tls` profile (Caddy) — Dokploy's Traefik already takes 80/443.
-4. **Projects**: they come from the private configs repo (`projects_source` in
-   `deploy/docker/server.yaml`, `DROVER_PROJECTS_TOKEN` in the
-   Environment). Without it, the projects live in a host directory:
-   `PROJECTS_DIR=/srv/drover/projects` in the Environment and copy the
-   `projects/<id>/` there (re-read within 15s, no redeploy; an id that exists
-   in both uses the host's). A push to the configs repo reaches the server
-   on its own (see [Projects from an external source](project-sources.md#projects-from-an-external-source)).
-   **Own `server.yaml`** (your configs repo, workers, error reports): add it
-   under **Advanced → Mounts → File Mount** (e.g. mount path `server.yaml`) and
-   set `SERVER_CONFIG` in the Environment to its absolute path on the host,
-   `/etc/dokploy/compose/<app name>/files/server.yaml`. The
-   `osenv:` names it uses must be in the Environment. Changing it: redeploy.
-5. Deploy. Data lives in the `drover-data` volume, which survives
-   redeploys. To keep the data of an earlier deploy whose volume has another
-   name, set `DATA_VOLUME` to that volume's full name (`docker volume ls`). Do not increase replicas (SQLite).
-6. **Deploy only releases**: in the service's autodeploy settings, trigger on
-   **tag** instead of push. Each release tag (`vX.Y.Z`, see
+   If the platform re-clones the repo on every deploy, do not use files in
+   `deploy/docker/workers/`: what is not in git is lost.
+3. **Domain**: service `server`, port `7420`, HTTPS on. Do not turn on the
+   `tls` profile (Caddy) when the platform's proxy already takes 80/443.
+4. **Projects**: from a configs repo (`projects_source` in `server.yaml`,
+   `DROVER_PROJECTS_TOKEN` in the environment) or from a host directory
+   (`PROJECTS_DIR=<absolute path>`, re-read within 15s; an id that exists in
+   both uses the host's). See [Projects from an external source](project-sources.md#projects-from-an-external-source).
+5. **Own `server.yaml`** (your configs repo, workers, error reports): keep it
+   outside the repo and set `SERVER_CONFIG` to its path. The `osenv:` names
+   it uses must be in the environment. Changing it: redeploy.
+6. **Project directory**: the paths in `compose.yaml` are relative to the
+   repo root, `${DROVER_REPO:-../..}`, which assumes compose resolves paths
+   from `deploy/docker/`. If the platform runs compose with
+   `--project-directory` set to the repo root, set `DROVER_REPO=.` (and give
+   `SERVER_CONFIG` relative to the repo root or absolute); without it the
+   build fails with `open Dockerfile: no such file or directory`.
+7. Data lives in the `drover-data` volume, which survives redeploys. To use
+   an existing volume with another name, set `DATA_VOLUME` to its full name
+   (`docker volume ls`). Do not run more than one replica (SQLite).
+8. **Deploy only releases**: trigger deploys on tags instead of pushes. Each
+   release tag (`vX.Y.Z`, see
    [CONTRIBUTING](../CONTRIBUTING.md#commit-messages-and-releases)) builds and
-   deploys that release; pushes to `main` do not. The image version comes from
-   `compose.yaml`, which release-please bumps in every release, so no `VERSION`
-   is needed in the Environment.
+   deploys that release. The image version comes from `compose.yaml`, which
+   release-please bumps in every release, so no `VERSION` is needed.
 
 On the workers: `server: https://<domain>` and `token:` equal to
 `DROVER_WORKER_<ID>_TOKEN`; dashboard/CLI with the admin token.
 
-**Firewall** (OVH panel and/or ufw): open only SSH and, if using Caddy, 80/443.
+**Firewall** (provider's panel and/or ufw): open only SSH and, if using Caddy, 80/443.
 
 ```bash
 sudo ufw default deny incoming && sudo ufw allow OpenSSH
@@ -143,7 +144,7 @@ The token goes only in the `Authorization` header (there is no `?token=`), so th
 
   The server also sends `X-Accel-Buffering: no`, which already turns off
   nginx buffering on that response.
-- **Caddy** (`tls` profile) and **Traefik** (Dokploy): work without configuration.
+- **Caddy** (`tls` profile) and **Traefik**: work without configuration.
 - **Cloudflare**: cuts idle connections at 100–125 s and sometimes ends long
   streams. Reconnecting with `Last-Event-ID` is the normal behavior and
   does not lose messages.
