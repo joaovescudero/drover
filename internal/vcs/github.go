@@ -229,33 +229,36 @@ func (g *GitHub) Checks(ctx context.Context, pr *model.PullRequest) (model.Check
 	}
 	sha = url.PathEscape(sha)
 
-	var checks []model.Check
-	logFetches := 0
+	var runs []ghCheckRun
 	err := getAll(ctx, g.api, g.repoPath("/commits/%s/check-runs?per_page=100", sha), 20, func(page struct {
 		CheckRuns []ghCheckRun `json:"check_runs"`
 	}) {
-		for _, cr := range page.CheckRuns {
-			c := model.Check{Name: cr.Name, Status: cr.Status, Conclusion: cr.Conclusion, URL: cr.HTMLURL}
-			if c.URL == "" {
-				c.URL = cr.DetailsURL
-			}
-			if c.Failed() {
-				c.Summary = checkSummary(cr.Output.Title, cr.Output.Summary)
-				if cr.App.Slug == "github-actions" && logFetches < maxLogFetches {
-					logFetches++
-					if tail := g.jobLogTail(ctx, actionsJobID(cr)); tail != "" {
-						if c.Summary != "" {
-							c.Summary += "\n\n"
-						}
-						c.Summary += "--- log tail ---\n" + tail
-					}
-				}
-			}
-			checks = append(checks, c)
-		}
+		runs = append(runs, page.CheckRuns...)
 	})
 	if err != nil {
 		return model.CheckStatus{}, err
+	}
+
+	var checks []model.Check
+	logFetches := 0
+	for _, cr := range latestCheckRuns(runs) {
+		c := model.Check{Name: cr.Name, Status: cr.Status, Conclusion: cr.Conclusion, URL: cr.HTMLURL}
+		if c.URL == "" {
+			c.URL = cr.DetailsURL
+		}
+		if c.Failed() {
+			c.Summary = checkSummary(cr.Output.Title, cr.Output.Summary)
+			if cr.App.Slug == "github-actions" && logFetches < maxLogFetches {
+				logFetches++
+				if tail := g.jobLogTail(ctx, actionsJobID(cr)); tail != "" {
+					if c.Summary != "" {
+						c.Summary += "\n\n"
+					}
+					c.Summary += "--- log tail ---\n" + tail
+				}
+			}
+		}
+		checks = append(checks, c)
 	}
 
 	var cs ghCombinedStatus
@@ -276,6 +279,24 @@ func (g *GitHub) Checks(ctx context.Context, pr *model.PullRequest) (model.Check
 		checks = append(checks, c)
 	}
 	return model.CheckStatus{State: aggregateChecks(checks), Checks: checks}, nil
+}
+
+func latestCheckRuns(runs []ghCheckRun) []ghCheckRun {
+	type key struct{ app, name string }
+	idx := map[key]int{}
+	var out []ghCheckRun
+	for _, cr := range runs {
+		k := key{cr.App.Slug, cr.Name}
+		if i, ok := idx[k]; ok {
+			if cr.ID > out[i].ID {
+				out[i] = cr
+			}
+			continue
+		}
+		idx[k] = len(out)
+		out = append(out, cr)
+	}
+	return out
 }
 
 func checkSummary(title, summary string) string {
