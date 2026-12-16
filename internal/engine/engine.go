@@ -65,10 +65,34 @@ type Note struct {
 }
 
 type AskState struct {
+	Key     string
+	Message string
+	Items   []AskQuestion
+}
+
+type askWire struct {
 	Key       string        `json:"key"`
 	Message   string        `json:"message"`
 	Questions []string      `json:"questions"`
 	Items     []AskQuestion `json:"items,omitempty"`
+}
+
+func (a AskState) MarshalJSON() ([]byte, error) {
+	return json.Marshal(askWire{Key: a.Key, Message: a.Message, Questions: flatQuestions(a.Items), Items: a.Items})
+}
+
+func (a *AskState) UnmarshalJSON(data []byte) error {
+	var w askWire
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	*a = AskState{Key: w.Key, Message: w.Message, Items: w.Items}
+	if len(a.Items) == 0 {
+		for _, q := range w.Questions {
+			a.Items = append(a.Items, AskQuestion{Question: q})
+		}
+	}
+	return nil
 }
 
 type AskQuestion struct {
