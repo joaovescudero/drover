@@ -24,9 +24,8 @@ var ErrNotFound = errors.New("not found")
 var ErrConflict = errors.New("conflict")
 
 type Store struct {
-	db           *sql.DB
-	OnChange     func()
-	WorkerOnline time.Duration
+	db       *sql.DB
+	OnChange func()
 }
 
 const schema = `
@@ -200,7 +199,7 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(deviceSchema); err != nil {
 		return nil, fmt.Errorf("migrate devices: %w", err)
 	}
-	return &Store{db: db, WorkerOnline: defaultWorkerOnline}, nil
+	return &Store{db: db}, nil
 }
 
 func addColumn(db *sql.DB, table, col, def string) error {
@@ -946,7 +945,7 @@ func (s *Store) Heartbeat(id string, hb protocol.HeartbeatRequest) error {
 		return err
 	}
 	cur := workerRow{hb.Hostname, string(p), string(a), hb.Capacity, hb.Version, cf, hb.OS, hb.Arch, hb.BinarySHA256, up}
-	changed := errors.Is(err, sql.ErrNoRows) || prev != cur || now.Sub(time.UnixMilli(ls)) >= s.WorkerOnline
+	changed := errors.Is(err, sql.ErrNoRows) || prev != cur || now.Sub(time.UnixMilli(ls)) >= protocol.WorkerOnlineWindow
 	if _, err := tx.Exec(`INSERT INTO workers (id, hostname, projects, active_runs, capacity, version, last_seen, stats, config, os, arch, binary_sha, update_status)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET hostname=excluded.hostname, projects=excluded.projects, active_runs=excluded.active_runs,

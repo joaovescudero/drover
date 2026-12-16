@@ -222,7 +222,7 @@ func (s *Server) pingStatuses(now time.Time) map[string]*protocol.PingStatus {
 }
 
 func (s *Server) pingOwner(project string) string {
-	workers, _ := s.store.Workers(onlineWithin)
+	workers, _ := s.store.Workers(protocol.WorkerOnlineWindow)
 	for _, wk := range workers {
 		if wk.Online && serves(s.projectsFor(wk.ID, wk.Projects), project) {
 			return wk.ID
