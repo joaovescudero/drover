@@ -28,8 +28,6 @@ type Change struct {
 	RefID string
 }
 
-const defaultWorkerOnline = 45 * time.Second
-
 func recordChange(ex execer, kind, id string) error {
 	if id == "" {
 		return nil

@@ -86,7 +86,7 @@ func (s *Server) hUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	workers := map[string]string{}
-	if ws, err := s.store.Workers(onlineWithin); err == nil {
+	if ws, err := s.store.Workers(protocol.WorkerOnlineWindow); err == nil {
 		for _, wk := range ws {
 			workers[wk.ID] = wk.Hostname
 		}

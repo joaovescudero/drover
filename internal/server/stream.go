@@ -406,7 +406,7 @@ func (s *Server) pruneChanges() {
 func (s *Server) markWorkersOffline(now time.Time) {
 	s.offlineMu.Lock()
 	defer s.offlineMu.Unlock()
-	from, to := s.offlineChecked.Add(-onlineWithin), now.Add(-onlineWithin)
+	from, to := s.offlineChecked.Add(-protocol.WorkerOnlineWindow), now.Add(-protocol.WorkerOnlineWindow)
 	if _, err := s.store.MarkWorkersOffline(from, to); err != nil {
 		s.log.Error("mark workers offline", "err", err)
 		return

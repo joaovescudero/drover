@@ -144,7 +144,7 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 		t.Errorf("in-flight ingest not refreshed: before %v, after %+v", in0.UpdatedAt, in1)
 	}
 	var workers []protocol.Worker
-	if workers, err = s.store.Workers(onlineWithin); err != nil || len(workers) != 1 || !workers[0].Online ||
+	if workers, err = s.store.Workers(protocol.WorkerOnlineWindow); err != nil || len(workers) != 1 || !workers[0].Online ||
 		time.Since(workers[0].LastSeen) > 5*interval {
 		t.Errorf("worker not seen recently: %+v %v", workers, err)
 	}

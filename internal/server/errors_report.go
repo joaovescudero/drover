@@ -326,7 +326,7 @@ func (s *Server) reportBriefing(r errorReport) string {
 	}
 	if r.Worker != "" {
 		ver := ""
-		if ws, err := s.store.Workers(onlineWithin); err == nil {
+		if ws, err := s.store.Workers(protocol.WorkerOnlineWindow); err == nil {
 			for _, wk := range ws {
 				if wk.ID == r.Worker {
 					ver = wk.Version
