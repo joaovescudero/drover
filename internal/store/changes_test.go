@@ -130,6 +130,25 @@ func TestHeartbeatChangesOnlyWhenRelevant(t *testing.T) {
 	}
 }
 
+func TestHeartbeatUsesSharedOnlineWindow(t *testing.T) {
+	s := openTest(t)
+	hb := protocol.HeartbeatRequest{Hostname: "h", Projects: []string{"p"}, Capacity: 1, Version: "v"}
+	if err := s.Heartbeat("w1", hb); err != nil {
+		t.Fatal(err)
+	}
+	at := lastChange(t, s)
+	s.db.Exec(`UPDATE workers SET last_seen=? WHERE id='w1'`, time.Now().Add(-protocol.WorkerOnlineWindow+5*time.Second).UnixMilli())
+	s.Heartbeat("w1", hb)
+	if got := changesSince(t, s, at); len(got) != 0 {
+		t.Fatalf("inside window: %v", got)
+	}
+	s.db.Exec(`UPDATE workers SET last_seen=? WHERE id='w1'`, time.Now().Add(-protocol.WorkerOnlineWindow-time.Second).UnixMilli())
+	s.Heartbeat("w1", hb)
+	if got := changesSince(t, s, at); len(got) != 1 || got[0] != "worker:w1" {
+		t.Fatalf("outside window: %v", got)
+	}
+}
+
 func TestPruneChangesAndBounds(t *testing.T) {
 	s := openTest(t)
 	if min, max, _ := s.ChangeBounds(); min != 1 || max != 0 {

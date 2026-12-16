@@ -360,12 +360,12 @@ func TestStreamWorkerChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantWorker(func(w protocol.Worker) bool { return w.Online && len(w.ActiveRuns) == 1 })
-	e.s.markWorkersOffline(time.Now().Add(onlineWithin + time.Second))
+	e.s.markWorkersOffline(time.Now().Add(protocol.WorkerOnlineWindow + time.Second))
 	m := c.until(t, func(m sseMsg) bool { return m.event == "worker" })
 	if !strings.Contains(m.data, `"id":"w1"`) {
 		t.Fatalf("offline message %s", m.data)
 	}
-	e.s.markWorkersOffline(time.Now().Add(onlineWithin + 20*time.Second))
+	e.s.markWorkersOffline(time.Now().Add(protocol.WorkerOnlineWindow + 20*time.Second))
 	c.quiet(t, 200*time.Millisecond)
 	cap1 := 1
 	if _, err := st.SetWorkerSettings("w1", protocol.WorkerSettings{Capacity: &cap1}); err != nil {

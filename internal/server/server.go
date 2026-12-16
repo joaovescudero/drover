@@ -34,10 +34,9 @@ import (
 )
 
 const (
-	leaseFor     = 2 * time.Minute
-	onlineWithin = 45 * time.Second
-	stickyFor    = 15 * time.Minute
-	yieldGrace   = 15 * time.Second
+	leaseFor   = 2 * time.Minute
+	stickyFor  = 15 * time.Minute
+	yieldGrace = 15 * time.Second
 )
 
 type Config struct {
@@ -200,7 +199,6 @@ func New(cfg *Config, log *slog.Logger) (*Server, error) {
 		conflictAt: map[string]time.Time{}, conflictRep: map[string]bool{},
 		feeAt: map[feeKey]time.Time{}, feeRep: map[feeKey]bool{}}
 	st.OnChange = s.hub.Notify
-	st.WorkerOnline = onlineWithin
 	binDir := DefaultWorkerBinariesDir
 	if cfg.WorkerBinariesDir != nil {
 		binDir = *cfg.WorkerBinariesDir
@@ -852,7 +850,7 @@ func (s *Server) hHeartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ownedProjects(id string, mine []string) []string {
-	workers, _ := s.store.Workers(onlineWithin)
+	workers, _ := s.store.Workers(protocol.WorkerOnlineWindow)
 	var out []string
 	for _, p := range mine {
 		for _, wk := range workers {
@@ -986,7 +984,7 @@ func (s *Server) hLease(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) leaseYield(caller string) store.Yield {
 	y := store.Yield{Grace: yieldGrace}
-	workers, err := s.store.Workers(onlineWithin)
+	workers, err := s.store.Workers(protocol.WorkerOnlineWindow)
 	if err != nil {
 		return y
 	}
@@ -1177,7 +1175,7 @@ func (s *Server) hWorkers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) workerList() ([]protocol.Worker, error) {
-	ws, err := s.store.Workers(onlineWithin)
+	ws, err := s.store.Workers(protocol.WorkerOnlineWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -1228,7 +1226,7 @@ func (s *Server) withOSAvailability(runs ...*protocol.Run) {
 	if !need {
 		return
 	}
-	ws, err := s.store.Workers(onlineWithin)
+	ws, err := s.store.Workers(protocol.WorkerOnlineWindow)
 	if err != nil {
 		return
 	}
