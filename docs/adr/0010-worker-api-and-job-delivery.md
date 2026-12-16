@@ -21,6 +21,13 @@ Server side:
   means the row is no longer claimed or leased by the caller, and 500 means a
   store failure the worker must retry. `hIngestResult` uses one 409 message
   whatever the reason, so it reveals nothing.
+- `hIngestResult` is idempotent for the worker that stored the result: if the
+  row is `done` (or `run_failed`) for the caller with the same task key, or
+  `failed` for the caller and the post is an error result, it answers 204 with
+  no side effects (no second run, usage record or error report). Any other
+  mismatch is still 409.
+- `POST /api/worker/ingest/{id}/renew` renews one ingest claim and answers 204
+  while the caller holds it as `processing`, otherwise 409.
 - Requeue and terminal states keep `runs.worker_id`, so the owning worker can
   still read `/control`. Because of that, handlers that act for a run, such as
   `hQueuePropose`, also require status running; `hControl` deliberately does
@@ -33,19 +40,35 @@ Worker side:
 
 - `HeartbeatRequest.AutopilotCycles`, `ActiveIngests` and `ActiveCloses` renew
   those claims on every heartbeat. A worker that stops heartbeating loses them.
-- `Worker.postResult` retries only temporary failures (transport errors, 5xx,
-  429) with linear backoff. Each attempt uses a context not derived from the
+- `retryResult` in `internal/worker/result.go` is the one retry loop for
+  results: it retries only temporary failures (transport errors, 5xx, 429)
+  with linear backoff and stops at once on success, 409 and any other 4xx.
+  `resultBackoff` resolves the backoff unit.
+- `Worker.postResult` uses `retryResult` with `resultAttempts`; the caller's
+  context stops the waits. Each attempt uses a context not derived from the
   caller's, so a stopping worker still reports.
 - While it retries, the job stays in the `ingesting`/`closing` set so the
-  heartbeat keeps renewing its claim. Ingest and close passes run in the
+  heartbeat keeps renewing its claim. `processIngest` puts every ingest of a
+  claimed batch in the set up front, so items waiting behind a slow one do not
+  go stale and get claimed by another worker. Ingest and close passes run in the
   background (`triggerIngest`, `triggerClose`) so the heartbeat is never
   delayed.
-- A 409 always means "claim lost", even though it may also mean an earlier
-  attempt was stored. It is not an error.
+- A 409 means "claim lost". It is not an error of the worker. A resend of a
+  stored result gets 204, so a lost response is not mistaken for a lost claim.
+- Before creating a tracker task for an ingest, the worker calls `renew`. On
+  409 it skips creation and posts nothing. On any other failure (transport,
+  5xx, 404 from an older server) it proceeds.
+- If the result post still gets 409 after a real tracker task was created
+  (not an internal `IN-` task), the task is a duplicate. The worker comments
+  on it, applies `transitions.closed` if configured, both through
+  `tracker.Guard` with a fresh bounded context and without retries, and
+  reports an error of kind `ingest`, op `orphan_task`, with the ingest ID and
+  task key. The ingest itself is not marked failed.
 - Events are sent before the result.
 - `reporter.Update` holds terminal updates back; `reporter.finalize` sends them
-  once, with the failure classification and a redacted message, retrying up to
-  `finalizeAttempts` times and ignoring shutdown.
+  once, with the failure classification and a redacted message, through
+  `retryResult` with `finalizeAttempts` and a background context, so shutdown
+  does not stop it.
 - `startRun` never starts a second execution of a run already active on this
   host.
 - On shutdown, runs are left `running`, so their lease expires and the server
@@ -57,3 +80,7 @@ Worker side:
 - Results survive transient outages without repeating external writes.
 - Callers must keep a job in the heartbeat set until `postResult` returns.
 - Changing a status code changes retry behaviour across the whole fleet.
+- A lost claim can still leave a duplicate tracker task when task creation
+  takes longer than the claim window, or when the worker gives up posting its
+  result. The first case is commented and closed; the second only shows up as
+  an `ingest_result` failure.
