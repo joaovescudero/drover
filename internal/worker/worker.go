@@ -1048,30 +1048,19 @@ func (r *reporter) finalize(status, msg string, fi failureInfo) {
 	r.mu.Unlock()
 	u.Status, u.Message, u.WaitingFor = status, msg, ""
 	u.FailureKind, u.ErrorStep, u.ErrorStepType = fi.kind, fi.step, fi.stepType
-	unit := r.backoff
-	if unit <= 0 {
-		unit = defaultResultBackoff
-	}
-	for i := 0; i < finalizeAttempts; i++ {
-		err := r.send(u)
-		if err == nil {
-			return
-		}
-		if isConflict(err) {
-			r.logf(slog.LevelWarn, "final run update: run no longer leased by this worker", "status", status, "err", err)
-			return
-		}
-		if !temporaryResultErr(err) {
-			r.logf(slog.LevelError, "final run update rejected", "status", status, "err", err)
-			return
-		}
-		if i == finalizeAttempts-1 {
-			r.logf(slog.LevelError, "final run update failed; giving up", "status", status, "attempts", finalizeAttempts, "err", err)
-			return
-		}
-		r.logf(slog.LevelWarn, "final run update failed; retrying", "status", status, "attempt", i+1, "err", err)
-		t := time.NewTimer(time.Duration(i+1) * unit)
-		<-t.C
+	err := retryResult(context.Background(), finalizeAttempts, resultBackoff(r.backoff), func() error {
+		return r.send(u)
+	}, func(n int, err error) {
+		r.logf(slog.LevelWarn, "final run update failed; retrying", "status", status, "attempt", n, "err", err)
+	})
+	switch {
+	case err == nil:
+	case isConflict(err):
+		r.logf(slog.LevelWarn, "final run update: run no longer leased by this worker", "status", status, "err", err)
+	case !temporaryResultErr(err):
+		r.logf(slog.LevelError, "final run update rejected", "status", status, "err", err)
+	default:
+		r.logf(slog.LevelError, "final run update failed; giving up", "status", status, "attempts", finalizeAttempts, "err", err)
 	}
 }
 
