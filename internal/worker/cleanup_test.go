@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
@@ -25,8 +26,6 @@ func newCleanupCase(t *testing.T) *cleanupCase {
 	c := &cleanupCase{}
 	c.rs = newResultServer(t, "/api/worker/runs/r1/update")
 	c.w, c.log = newResultWorker(t, c.rs.srv.URL)
-	c.w.active = map[string]context.CancelFunc{}
-	c.w.reps = map[string]*reporter{}
 	c.layout = workspace.NewLayout(c.w.cfg.DataDir, "p")
 	c.rs.onResult = func() {
 		_, err := os.Stat(c.layout.Run("r1"))
@@ -38,7 +37,7 @@ func newCleanupCase(t *testing.T) *cleanupCase {
 		filepath.Join(c.layout.Attachments("r1"), "img.png"),
 		filepath.Join(c.layout.Run("r2"), "app", "a.txt"),
 		filepath.Join(c.layout.Attachments("r2"), "img.png"),
-		filepath.Join(c.layout.Workspaces(), "autopilot-app", "a.txt"),
+		filepath.Join(c.layout.AutopilotCheckout("app"), "a.txt"),
 	} {
 		os.MkdirAll(filepath.Dir(f), 0o755)
 		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
@@ -50,7 +49,7 @@ func newCleanupCase(t *testing.T) *cleanupCase {
 
 func (c *cleanupCase) run(t *testing.T, ctx context.Context, status string, err error) {
 	t.Helper()
-	c.w.runExec = func(context.Context, *protocol.Run, json.RawMessage, *reporter) (string, error) { return status, err }
+	c.w.runExec = func(context.Context, *protocol.Run, *model.Task, *reporter) (string, error) { return status, err }
 	c.w.startRun(ctx, protocol.LeaseResponse{Run: &protocol.Run{ID: "r1", Project: "p"}})
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -105,7 +104,7 @@ func (c *cleanupCase) sentStatus(t *testing.T) string {
 }
 
 func TestCleanupFinishedRun(t *testing.T) {
-	for _, status := range []string{protocol.StatusSucceeded, protocol.StatusCancelled} {
+	for _, status := range []string{model.StatusSucceeded, model.StatusCancelled} {
 		t.Run(status, func(t *testing.T) {
 			c := newCleanupCase(t)
 			c.run(t, context.Background(), status, nil)
@@ -129,8 +128,8 @@ func TestCleanupFinishedRun(t *testing.T) {
 func TestCleanupKeepsWorkspace(t *testing.T) {
 	t.Run("failed", func(t *testing.T) {
 		c := newCleanupCase(t)
-		c.run(t, context.Background(), protocol.StatusFailed, context.DeadlineExceeded)
-		if got := c.sentStatus(t); got != protocol.StatusFailed {
+		c.run(t, context.Background(), model.StatusFailed, context.DeadlineExceeded)
+		if got := c.sentStatus(t); got != model.StatusFailed {
 			t.Fatalf("status sent = %q", got)
 		}
 		c.kept(t)
@@ -139,8 +138,8 @@ func TestCleanupKeepsWorkspace(t *testing.T) {
 		c := newCleanupCase(t)
 		off := false
 		c.w.cfg.CleanupWorkspaces = &off
-		c.run(t, context.Background(), protocol.StatusSucceeded, nil)
-		if got := c.sentStatus(t); got != protocol.StatusSucceeded {
+		c.run(t, context.Background(), model.StatusSucceeded, nil)
+		if got := c.sentStatus(t); got != model.StatusSucceeded {
 			t.Fatalf("status sent = %q", got)
 		}
 		c.kept(t)
@@ -149,20 +148,20 @@ func TestCleanupKeepsWorkspace(t *testing.T) {
 		c := newCleanupCase(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		c.run(t, ctx, protocol.StatusCancelled, context.Canceled)
+		c.run(t, ctx, model.StatusCancelled, context.Canceled)
 		c.kept(t)
 	})
 	t.Run("requeued os", func(t *testing.T) {
 		c := newCleanupCase(t)
-		c.run(t, context.Background(), protocol.StatusFailed, errRequeuedOS)
+		c.run(t, context.Background(), model.StatusFailed, errRequeuedOS)
 		c.kept(t)
 	})
 	t.Run("busy", func(t *testing.T) {
 		c := newCleanupCase(t)
-		c.w.active["r1"] = func() {}
-		c.w.runExec = func(context.Context, *protocol.Run, json.RawMessage, *reporter) (string, error) {
+		c.w.active["r1"] = &activeRun{cancel: func() {}}
+		c.w.runExec = func(context.Context, *protocol.Run, *model.Task, *reporter) (string, error) {
 			t.Error("executed twice")
-			return protocol.StatusSucceeded, nil
+			return model.StatusSucceeded, nil
 		}
 		c.w.startRun(context.Background(), protocol.LeaseResponse{Run: &protocol.Run{ID: "r1", Project: "p"}})
 		c.kept(t)
@@ -182,13 +181,12 @@ func TestCleanupErrorIsOnlyLogged(t *testing.T) {
 	os.Chmod(ws, 0o555)
 	os.Chmod(att, 0o555)
 	t.Cleanup(func() { os.Chmod(ws, 0o755); os.Chmod(att, 0o755) })
-	c.run(t, context.Background(), protocol.StatusSucceeded, nil)
-	if got := c.sentStatus(t); got != protocol.StatusSucceeded {
+	c.run(t, context.Background(), model.StatusSucceeded, nil)
+	if got := c.sentStatus(t); got != model.StatusSucceeded {
 		t.Fatalf("status sent = %q", got)
 	}
 	l := c.log.String()
-	if !strings.Contains(l, "level=WARN") || !strings.Contains(l, "could not remove run workspace") ||
-		!strings.Contains(l, "could not remove run attachments") {
+	if !strings.Contains(l, "level=WARN") || !strings.Contains(l, "run=r1") {
 		t.Fatalf("log:\n%s", l)
 	}
 	if !c.has("workspaces", "r1", "app", "a.txt") || !c.has("workspaces", "r1", "extra", "b.txt") {

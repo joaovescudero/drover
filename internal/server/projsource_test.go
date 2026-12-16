@@ -720,6 +720,18 @@ func TestProjectsSourceDownloadLimit(t *testing.T) {
 	}
 }
 
+func getProjectsSource(ctx context.Context, c *client.Client) (protocol.ProjectsSourceStatus, error) {
+	var st protocol.ProjectsSourceStatus
+	_, err := c.Do(ctx, http.MethodGet, "/api/projects/source", nil, &st)
+	return st, err
+}
+
+func refreshProjects(ctx context.Context, c *client.Client) (protocol.ProjectsSourceStatus, error) {
+	var st protocol.ProjectsSourceStatus
+	_, err := c.NoTimeout().Do(ctx, http.MethodPost, "/api/projects/refresh", nil, &st)
+	return st, err
+}
+
 func TestProjectsSourceAPI(t *testing.T) {
 	r := newGitRepo(t)
 	r.commit(map[string]string{"projects/beta/project.yaml": projYAMLFor("beta"), "projects/beta/workflow.yaml": wfYAML})
@@ -728,24 +740,24 @@ func TestProjectsSourceAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	anon := client.New(e.ts.URL, "nope-nope-nope-nope")
-	if _, err := anon.ProjectsSource(t.Context()); err == nil {
+	if _, err := getProjectsSource(t.Context(), anon); err == nil {
 		t.Fatal("GET /api/projects/source without admin accepted")
 	}
-	if _, err := anon.RefreshProjects(t.Context()); err == nil {
+	if _, err := refreshProjects(t.Context(), anon); err == nil {
 		t.Fatal("POST /api/projects/refresh without admin accepted")
 	}
 	wk := client.New(e.ts.URL, e.toks["T_SW1"])
-	if _, err := wk.RefreshProjects(t.Context()); err == nil {
+	if _, err := refreshProjects(t.Context(), wk); err == nil {
 		t.Fatal("refresh with a worker token accepted")
 	}
-	st, err := e.admin.ProjectsSource(t.Context())
+	st, err := getProjectsSource(t.Context(), e.admin)
 	if err != nil || !st.Configured || st.URL != r.url() || st.Version == "" {
 		t.Fatalf("source: %+v %v", st, err)
 	}
 	r.commit(map[string]string{"projects/beta/workflow.yaml": "steps:\n  - {id: now, type: approval}\n"})
 	sig, unsub := e.s.hub.Subscribe()
 	defer unsub()
-	st2, err := e.admin.RefreshProjects(t.Context())
+	st2, err := refreshProjects(t.Context(), e.admin)
 	if err != nil || st2.Version == st.Version || st2.LastError != "" {
 		t.Fatalf("refresh: %+v %v", st2, err)
 	}
@@ -758,7 +770,7 @@ func TestProjectsSourceAPI(t *testing.T) {
 		t.Fatal("no notify after refresh")
 	}
 	r.commit(map[string]string{"projects": ""})
-	st3, err := e.admin.RefreshProjects(t.Context())
+	st3, err := refreshProjects(t.Context(), e.admin)
 	if err != nil || st3.LastError == "" || st3.Version != st2.Version {
 		t.Fatalf("failed refresh: %+v %v", st3, err)
 	}
@@ -766,11 +778,11 @@ func TestProjectsSourceAPI(t *testing.T) {
 
 func TestProjectsSourceAbsent(t *testing.T) {
 	e := newProjEnv(t)
-	st, err := e.admin.ProjectsSource(e.ctx)
+	st, err := getProjectsSource(e.ctx, e.admin)
 	if err != nil || st.Configured {
 		t.Fatalf("source: %+v %v", st, err)
 	}
-	if st, err = e.admin.RefreshProjects(e.ctx); err != nil || st.Configured {
+	if st, err = refreshProjects(e.ctx, e.admin); err != nil || st.Configured {
 		t.Fatalf("refresh: %+v %v", st, err)
 	}
 	if p := e.info(t); p.Source != "local" || p.Conflict != "" {
@@ -811,10 +823,20 @@ func TestProjectsSourceGitSSHEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := strings.Join(g.env(""), "\n")
-	want := "GIT_SSH_COMMAND=ssh -i '/k/key' -o IdentitiesOnly=yes -o UserKnownHostsFile='/k/kh' -o StrictHostKeyChecking=yes -o BatchMode=yes"
-	if !strings.Contains(env, want) || strings.Contains(env, "GIT_ASKPASS") {
-		t.Fatalf("env:\n%s", env)
+	env := g.env("")
+	var sshCmd string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "GIT_SSH_COMMAND="); ok {
+			sshCmd = v
+		}
+		if strings.HasPrefix(kv, "GIT_ASKPASS=") {
+			t.Fatalf("askpass set for an ssh source: %q", kv)
+		}
+	}
+	for _, want := range []string{"-i '/k/key'", "IdentitiesOnly=yes", "UserKnownHostsFile='/k/kh'", "StrictHostKeyChecking=yes", "BatchMode=yes"} {
+		if !strings.Contains(sshCmd, want) {
+			t.Errorf("GIT_SSH_COMMAND %q missing %q", sshCmd, want)
+		}
 	}
 }
 
@@ -854,7 +876,7 @@ func TestProjectsStreamEvent(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("no hello on the stream")
 	}
-	if _, err := e.admin.RefreshProjects(e.ctx); err != nil {
+	if _, err := refreshProjects(e.ctx, e.admin); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -989,7 +1011,12 @@ func TestProjectsSourceBoot(t *testing.T) {
 	for _, p := range left {
 		writeFile(t, filepath.Join(base, p), "x")
 	}
-	removeSourceLeftovers(base)
+	e.s.src.src.load()
+	g, err := newGitSource(&ProjectsSourceConfig{Type: "git", URL: "file:///none", Ref: "main", Path: "."}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.load()
 	for _, p := range []string{"git-tmp-1", "archive/extract-1", "archive/download-1"} {
 		if _, err := os.Stat(filepath.Join(base, p)); !os.IsNotExist(err) {
 			t.Errorf("%s not removed", p)

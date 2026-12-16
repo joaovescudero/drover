@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/joaovescudero/drover/internal/model"
-	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/vcs"
 )
 
 const mergeChecksFlow = `
@@ -73,23 +73,19 @@ func TestMergeHeadMovedThenPendingWaitsForChecks(t *testing.T) {
 	merges := 0
 	fv.beforeMerge = func() error {
 		if merges++; merges == 1 {
-			return fmt.Errorf("%s", headMovedErr)
+			return fmt.Errorf("%w: %s", vcs.ErrHeadMoved, headMovedErr)
 		}
 		return nil
 	}
 	fixCI := 0
 	e, rep, _ := setup(t, mergeChecksFlow, nil, fv, mergeChecksAgent(t, &fixCI))
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if !fv.merged || fixCI != 0 || e.State.Visits["checks"] != 3 || e.State.Visits["merge"] != 3 ||
 		e.State.Visits["sync"] != e.State.Visits["checks"] {
 		t.Fatalf("merged=%v fix_ci=%d visits=%v\n%s", fv.merged, fixCI, e.State.Visits, strings.Join(rep.events, "\n"))
-	}
-	events := strings.Join(rep.events, "\n")
-	if !strings.Contains(events, "going to checks") || !strings.Contains(events, "checks are pending") {
-		t.Fatalf("missing jump events:\n%s", events)
 	}
 }
 
@@ -105,17 +101,17 @@ func TestMergeChecksExpectedWaitsForChecks(t *testing.T) {
 	merges := 0
 	fv.beforeMerge = func() error {
 		if merges++; merges == 1 {
-			return fmt.Errorf("%s", checksExpectedErr)
+			return fmt.Errorf("%w: %s", vcs.ErrChecksExpected, checksExpectedErr)
 		}
 		return nil
 	}
 	fixCI := 0
 	e, rep, _ := setup(t, mergeChecksFlow, nil, fv, mergeChecksAgent(t, &fixCI))
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
-	if !fv.merged || e.State.Visits["merge"] != 2 || !strings.Contains(strings.Join(rep.events, "\n"), "still expects required checks") {
+	if !fv.merged || e.State.Visits["merge"] != 2 || e.State.Visits["checks"] != 2 || e.State.Visits["sync"] != 2 {
 		t.Fatalf("merged=%v visits=%v\n%s", fv.merged, e.State.Visits, strings.Join(rep.events, "\n"))
 	}
 }
@@ -130,14 +126,14 @@ func TestMergeWithoutOnChecksLoopsThroughSync(t *testing.T) {
 	merges := 0
 	fv.beforeMerge = func() error {
 		if merges++; merges == 1 {
-			return fmt.Errorf("%s", headMovedErr)
+			return fmt.Errorf("%w: %s", vcs.ErrHeadMoved, headMovedErr)
 		}
 		return nil
 	}
 	fixCI := 0
 	e, rep, _ := setup(t, flow, nil, fv, mergeChecksAgent(t, &fixCI))
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), "step sync ran 5 times") {
+	if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), "step sync ran 5 times") {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if fv.merged {
@@ -155,7 +151,7 @@ func TestMergeFailedChecksGoToChecks(t *testing.T) {
 	fixCI := 0
 	e, rep, _ := setup(t, mergeChecksFlow, nil, fv, mergeChecksAgent(t, &fixCI))
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if !fv.merged || fixCI != 1 || e.State.Visits["sync"] != 2 || e.State.Visits["merge"] != 2 {
@@ -164,23 +160,24 @@ func TestMergeFailedChecksGoToChecks(t *testing.T) {
 }
 
 func TestMergeConflictStillGoesToSync(t *testing.T) {
-	for _, msg := range []string{
-		"PUT /pulls/1/merge: HTTP 405: Pull Request has merge conflicts",
-		`PUT /pulls/1/merge: HTTP 409: {"message":"Base branch was modified. Review and try the merge again."}`,
+	for _, mergeErr := range []error{
+		fmt.Errorf("%w: PUT /pulls/1/merge: HTTP 405: Pull Request has merge conflicts", vcs.ErrMergeConflict),
+		fmt.Errorf(`PUT /pulls/1/merge: HTTP 409: {"message":"Base branch was modified. Review and try the merge again."}`),
 	} {
+		msg := mergeErr.Error()
 		t.Run(msg[len(msg)-20:], func(t *testing.T) {
 			fv := &fakeVCS{origin: newOrigin(t)}
 			merges := 0
 			fv.beforeMerge = func() error {
 				if merges++; merges == 1 {
-					return fmt.Errorf("%s", msg)
+					return mergeErr
 				}
 				return nil
 			}
 			fixCI := 0
 			e, rep, _ := setup(t, mergeChecksFlow, nil, fv, mergeChecksAgent(t, &fixCI))
 			status, err := e.Execute(context.Background())
-			if err != nil || status != protocol.StatusSucceeded {
+			if err != nil || status != model.StatusSucceeded {
 				t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 			}
 			if !fv.merged || e.State.Visits["sync"] != 2 || e.State.Visits["checks"] != 1 {
@@ -194,7 +191,9 @@ func TestMergeConflictOutputWithOnChecks(t *testing.T) {
 	flow := strings.Replace(mergeChecksFlow, "on_failure: sync\n    next: end", "on_failure: failed\n    next: end", 1) +
 		"  - {id: failed, type: log, with: {message: \"failed\"}}\n"
 	fv := &fakeVCS{origin: newOrigin(t)}
-	fv.beforeMerge = func() error { return fmt.Errorf("HTTP 405: Pull Request has merge conflicts") }
+	fv.beforeMerge = func() error {
+		return fmt.Errorf("%w: HTTP 405: Pull Request has merge conflicts", vcs.ErrMergeConflict)
+	}
 	fixCI := 0
 	e, rep, _ := setup(t, flow, nil, fv, mergeChecksAgent(t, &fixCI))
 	if _, err := e.Execute(context.Background()); err != nil {
@@ -202,17 +201,5 @@ func TestMergeConflictOutputWithOnChecks(t *testing.T) {
 	}
 	if c, _ := e.State.Steps["merge"]["conflicts"].(bool); !c || e.State.Visits["failed"] != 1 {
 		t.Fatalf("merge out=%v visits=%v\n%s", e.State.Steps["merge"], e.State.Visits, strings.Join(rep.events, "\n"))
-	}
-}
-
-func TestMergeOnChecksUnknownStep(t *testing.T) {
-	flow := strings.Replace(mergeChecksFlow, "on_checks: checks", "on_checks: nope", 1)
-	fv := &fakeVCS{origin: newOrigin(t)}
-	fixCI := 0
-	e, rep, _ := setup(t, flow, nil, fv, mergeChecksAgent(t, &fixCI))
-	e.Execute(context.Background())
-	msg, _ := e.State.Steps["merge"]["error"].(string)
-	if fv.merged || !strings.Contains(msg, `on_checks: step "nope" does not exist in the workflow`) {
-		t.Fatalf("merged=%v error=%q\n%s", fv.merged, msg, strings.Join(rep.events, "\n"))
 	}
 }

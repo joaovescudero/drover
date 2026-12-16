@@ -3,6 +3,7 @@ package vcs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +28,7 @@ func newTestBitbucket(t *testing.T, h http.Handler) (*Bitbucket, *httptest.Serve
 	}))
 	t.Cleanup(srv.Close)
 	sec := secrets.NewStatic("p", map[string]string{"BB": bbToken})
-	b, err := NewBitbucket(config.RepoConfig{Owner: "ws", Repo: "app", Token: "secret:BB", Username: "me@example.com", APIURL: srv.URL}, sec)
+	b, err := newBitbucket(config.RepoConfig{Owner: "ws", Repo: "app", Token: "secret:BB", Username: "me@example.com", APIURL: srv.URL, BaseBranch: "main"}, sec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +37,7 @@ func newTestBitbucket(t *testing.T, h http.Handler) (*Bitbucket, *httptest.Serve
 
 func TestBitbucketCloneAndCreds(t *testing.T) {
 	sec := secrets.NewStatic("p", map[string]string{"BB": bbToken})
-	b, err := NewBitbucket(config.RepoConfig{Owner: "ws", Repo: "app", Token: "secret:BB", Username: "me@example.com"}, sec)
+	b, err := newBitbucket(config.RepoConfig{Owner: "ws", Repo: "app", Token: "secret:BB", Username: "me@example.com"}, sec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestBitbucketPRAndReviews(t *testing.T) {
 	if pr, err := b.FindOpenPR(ctx, "feat/x"); err != nil || pr != nil {
 		t.Fatalf("find = %v %v", pr, err)
 	}
-	pr, err := b.OpenPR(ctx, model.PROptions{Title: "t", Body: "b", Branch: "feat/x", Draft: true})
+	pr, err := b.OpenPR(ctx, model.PROptions{Title: "t", Body: "b", Branch: "feat/x", Base: "main", Draft: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,8 +215,8 @@ func TestBitbucketCommentsReplyMerge(t *testing.T) {
 		t.Errorf("general = %+v", c6)
 	}
 
-	if err := b.Reply(ctx, pr, c2, "fixed", true); err != nil {
-		t.Fatal(err)
+	if err := b.Reply(ctx, pr, c2, "fixed", true); !errors.Is(err, ErrNotResolved) {
+		t.Fatalf("err = %v", err)
 	}
 	if reply["parent"].(map[string]any)["id"] != float64(2) || reply["content"].(map[string]any)["raw"] != "fixed" {
 		t.Errorf("reply = %v", reply)

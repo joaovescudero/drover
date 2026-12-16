@@ -4,18 +4,21 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/agent"
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/skillsrc"
 )
 
 func (e *Engine) ensureSkills(ctx context.Context, stepID string) error {
-	if e.skillsDone || e.Project == nil {
+	p := &e.Bundle.Project
+	if e.skillsDone {
 		return nil
 	}
-	if !agent.HasSkillSources(e.Project, e.HostExtras) {
+	if !agent.HasSkillSources(p, e.HostExtras) {
 		e.skillsDone = true
 		return nil
 	}
@@ -33,27 +36,23 @@ func (e *Engine) ensureSkills(ctx context.Context, stepID string) error {
 		if s, ok := skillsrc.Cached(root, src); ok {
 			return s, nil
 		}
-		e.Reporter.Event(stepID, "info", "skill "+entry+": fetching ("+src.Label()+")")
+		e.Reporter.Event(stepID, protocol.EventInfo, "skill "+entry+": fetching ("+src.Label()+")")
 		s, err := skillsrc.Ensure(ctx, root, src, run)
 		if err == nil {
-			names := ""
+			names := make([]string, len(s))
 			for i, x := range s {
-				if i > 0 {
-					names += ", "
-				}
-				names += x.Name
+				names[i] = x.Name
 			}
-			e.Reporter.Event(stepID, "info", "skill "+entry+": ok ("+names+")")
+			e.Reporter.Event(stepID, protocol.EventInfo, "skill "+entry+": ok ("+strings.Join(names, ", ")+")")
 		}
 		return s, err
 	}
-	warn := func(msg string) { e.Reporter.Event(stepID, "warn", msg) }
-	err := agent.SyncSkills(ctx, e.Project, e.Layout, e.HostExtras, resolve, warn)
+	warn := func(msg string) { e.Reporter.Event(stepID, protocol.EventWarn, msg) }
+	err := agent.SyncSkills(ctx, p, e.Layout, e.HostExtras, resolve, warn)
 	if ctx.Err() != nil {
 		return ErrCancelled
 	}
-	var se *agent.SkillSourceError
-	if errors.As(err, &se) {
+	if se, ok := errors.AsType[*agent.SkillSourceError](err); ok {
 		return envf("%s", e.Secrets.Redact(se.Error()))
 	}
 	if err != nil {

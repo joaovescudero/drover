@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/model"
 )
 
 func readPid(t *testing.T, path string) int {
@@ -73,7 +73,7 @@ func TestShellTimeoutKillsBackgroundChildren(t *testing.T) {
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("step took %s", d)
 	}
-	if status != protocol.StatusFailed || err == nil {
+	if status != model.StatusFailed || err == nil {
 		t.Fatalf("status = %s, err = %v", status, err)
 	}
 	if out := fmt.Sprint(e.State.Steps["sh"]["output"]); !strings.Contains(out, "timed out after 1s") {
@@ -93,7 +93,7 @@ func TestShellTimeoutKillsTermIgnoringChild(t *testing.T) {
 	if d := time.Since(start); d > time.Second+grace+2*time.Second+time.Second {
 		t.Fatalf("step took %s", d)
 	}
-	if status != protocol.StatusFailed {
+	if status != model.StatusFailed {
 		t.Fatalf("status = %s", status)
 	}
 	assertDead(t, readPid(t, pidFile), time.Second)
@@ -124,7 +124,7 @@ func TestShellCancelKillsBackgroundChildren(t *testing.T) {
 		if d := r.at.Sub(cancelled); d > grace+2*time.Second {
 			t.Fatalf("returned %s after cancel", d)
 		}
-		if r.status != string(protocol.StatusCancelled) {
+		if r.status != string(model.StatusCancelled) {
 			t.Fatalf("status = %s", r.status)
 		}
 	case <-time.After(20 * time.Second):
@@ -141,7 +141,7 @@ func TestShellDetachedChildDoesNotFailStep(t *testing.T) {
 	start := time.Now()
 	status, err := e.Execute(context.Background())
 	syscall.Kill(readPid(t, pidFile), syscall.SIGKILL)
-	if status != protocol.StatusSucceeded {
+	if status != model.StatusSucceeded {
 		t.Fatalf("status = %s, err = %v", status, err)
 	}
 	if d := time.Since(start); d > 4*time.Second {

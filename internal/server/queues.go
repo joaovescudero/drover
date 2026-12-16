@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/joaovescudero/drover/internal/engine"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/queue"
 	"github.com/joaovescudero/drover/internal/store"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 func (s *Server) queueConfig(project string) store.QueueConfig {
@@ -18,7 +18,7 @@ func (s *Server) queueConfig(project string) store.QueueConfig {
 		return store.QueueConfig{}
 	}
 	p := &b.Project
-	return store.QueueConfig{HoldLabels: p.Queues.HoldLabels, Route: func(t model.Task) string { return engine.RouteRepo(p, t) }}
+	return store.QueueConfig{HoldLabels: p.Queues.HoldLabels, Route: p.RouteRepo}
 }
 
 func (s *Server) advanceQueues() {
@@ -41,12 +41,29 @@ func (s *Server) advanceQueue(id, project string) {
 
 func (s *Server) advanceRunQueues(runID string) {
 	refs, err := s.store.QueueRefs([]string{runID})
-	if err != nil || refs[runID] == nil {
+	if err != nil {
+		s.log.Error("advance run queues: queue refs", "run", runID, "err", err)
 		return
 	}
-	if q, err := s.store.GetQueue(refs[runID].ID); err == nil {
-		s.advanceQueue(q.ID, q.Project)
+	if refs[runID] == nil {
+		return
 	}
+	q, err := s.store.QueueSummary(refs[runID].ID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			s.log.Error("advance run queues: queue", "run", runID, "queue", refs[runID].ID, "err", err)
+		}
+		return
+	}
+	s.advanceQueue(q.ID, q.Project)
+}
+
+func (s *Server) runListView(runs ...*protocol.Run) {
+	if len(runs) == 0 {
+		return
+	}
+	s.withQueueRefs(runs...)
+	s.withOSAvailability(runs...)
 }
 
 func (s *Server) withQueueRefs(runs ...*protocol.Run) {
@@ -56,6 +73,7 @@ func (s *Server) withQueueRefs(runs ...*protocol.Run) {
 	}
 	refs, err := s.store.QueueRefs(ids)
 	if err != nil {
+		s.log.Error("runs: queue refs", "err", err)
 		return
 	}
 	for _, r := range runs {
@@ -78,7 +96,7 @@ func (s *Server) hQueueSnapshot(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	if !serves(s.projectsFor(workerID(r), nil), q.Project) {
+	if _, ok := s.assigned(workerID(r), q.Project); !ok {
 		httpErr(w, 403, "project not assigned to this worker")
 		return
 	}
@@ -109,7 +127,7 @@ func (s *Server) hQueuePropose(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 403, "run not leased by this worker")
 		return
 	}
-	if run.Status != protocol.StatusRunning {
+	if run.Status != model.StatusRunning {
 		httpErr(w, 409, "run is not running")
 		return
 	}
@@ -133,10 +151,10 @@ func (s *Server) hQueuePropose(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.store.AddEvents(run.ID, []protocol.Event{{Kind: "info", Message: "queue " + q.ID + " proposed: approve it in the dashboard or with `drover queue approve " + q.ID + "`"}}); err != nil {
+	if err := s.store.AddEvents(run.ID, []protocol.Event{{Kind: protocol.EventInfo, Message: "queue " + q.ID + " proposed: approve it in the dashboard or with `drover queue approve " + q.ID + "`"}}); err != nil {
 		s.log.Warn("queue propose event not stored", "run", run.ID, "queue", q.ID, "err", err)
 	}
-	writeJSON(w, map[string]string{"id": q.ID})
+	writeJSON(w, protocol.IDResponse{ID: q.ID})
 }
 
 func (s *Server) hListQueues(w http.ResponseWriter, r *http.Request) {
@@ -145,10 +163,7 @@ func (s *Server) hListQueues(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	if qs == nil {
-		qs = []*protocol.Queue{}
-	}
-	writeJSON(w, qs)
+	writeJSON(w, textutil.NonNil(qs))
 }
 
 func (s *Server) hGetQueue(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +194,7 @@ func (s *Server) hCreateQueue(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "parent_key required")
 		return
 	}
-	if b.Project.Tracker.Type == "none" || b.Project.Tracker.Type == "" {
+	if !b.Project.HasTracker() {
 		httpErr(w, 400, "project has no tracker to read sub-tasks from")
 		return
 	}
@@ -205,7 +220,10 @@ func (s *Server) hQueueSkip(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) queueAction(w http.ResponseWriter, r *http.Request, action, item string) {
 	var req protocol.QueueAction
-	decode(r, &req)
+	if err := decodeOptional(r, &req); err != nil {
+		httpErr(w, 400, err.Error())
+		return
+	}
 	q, err := s.store.GetQueue(r.PathValue("id"))
 	if errors.Is(err, store.ErrNotFound) {
 		httpErr(w, 404, "queue not found")

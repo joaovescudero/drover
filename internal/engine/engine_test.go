@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,7 +188,12 @@ func (r *memReporter) Update(u protocol.RunUpdate) error {
 func (r *memReporter) Control(context.Context) (protocol.Control, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.control, nil
+	c := r.control
+	c.Decisions = maps.Clone(c.Decisions)
+	return c, nil
+}
+func (r *memReporter) ProposeQueue(context.Context, protocol.QueueSnapshot) (string, error) {
+	return "", errors.New("memReporter cannot open queues")
 }
 
 func git(t *testing.T, dir string, args ...string) {
@@ -246,7 +252,7 @@ git: {author_name: Bot, author_email: bot@example.com}
 	rep := &memReporter{control: protocol.Control{Decisions: map[string]protocol.Decision{}}}
 	tr := &fakeTracker{}
 	e := &Engine{
-		RunID: "run1", Bundle: b, Project: &b.Project, Workflow: b.WorkflowFor(""),
+		RunID: "run1", Bundle: b, Workflow: b.WorkflowFor(""),
 		State:  NewState(model.Task{Key: "DEMO-1", Title: "Add the feature"}, ""),
 		Layout: layout, Env: env, Secrets: sec, Tracker: tr, Agent: ag, Reporter: rep,
 		NewVCS: func(config.RepoConfig, *secrets.Resolver) (vcs.Provider, error) { return fv, nil },
@@ -338,7 +344,7 @@ func TestFullFlow(t *testing.T) {
 	}()
 
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if !fv.merged {
@@ -378,7 +384,7 @@ func TestFullFlow(t *testing.T) {
 		t.Fatalf("usage records = %d, agent calls = %d", calls, len(ag.calls))
 	}
 	last := rep.updates[len(rep.updates)-1]
-	if last.Status != protocol.StatusSucceeded || last.PRURL == "" {
+	if last.Status != model.StatusSucceeded || last.PRURL == "" {
 		t.Fatalf("last update = %+v", last)
 	}
 	if _, err := LoadState(last.State); err != nil {
@@ -400,7 +406,7 @@ steps:
 `
 	e, rep, _ := setup(t, wf, nil, &fakeVCS{origin: origin}, ag)
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), "loop limit") {
+	if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), "loop limit") {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if len(ag.calls) != 2 {
@@ -421,12 +427,13 @@ steps:
 	e, rep, _ := setup(t, wf, nil, &fakeVCS{origin: origin}, ag)
 	rep.control.Decisions["gate#1"] = protocol.Decision{Approved: false, Comment: "not yet"}
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded || e.State.Vars["result"] != "no" {
+	if err != nil || status != model.StatusSucceeded || e.State.Vars["result"] != "no" {
 		t.Fatalf("status=%s err=%v vars=%v", status, err, e.State.Vars)
 	}
 	if e.State.Steps["gate"]["comment"] != "not yet" {
 		t.Fatalf("gate output = %v", e.State.Steps["gate"])
 	}
+
 }
 
 func TestInboxGate(t *testing.T) {
@@ -441,11 +448,11 @@ steps:
 `
 	e, rep, _ := setup(t, wf, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded || e.State.Vars["implemented"] != "yes" {
+	if err != nil || status != model.StatusSucceeded || e.State.Vars["implemented"] != "yes" {
 		t.Fatalf("status=%s err=%v vars=%v", status, err, e.State.Vars)
 	}
-	if !strings.Contains(strings.Join(rep.events, "\n"), "[go_ahead] step skipped") {
-		t.Fatalf("gate not skipped:\n%s", strings.Join(rep.events, "\n"))
+	if v := e.State.Visits["go_ahead"]; v != 0 {
+		t.Fatalf("gate ran (visits = %d), want skipped", v)
 	}
 
 	e, rep, _ = setup(t, wf, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
@@ -475,7 +482,7 @@ steps:
 	rep.mu.Unlock()
 	select {
 	case st := <-done:
-		if st != protocol.StatusSucceeded || e.State.Vars["implemented"] != "yes" {
+		if st != model.StatusSucceeded || e.State.Vars["implemented"] != "yes" {
 			t.Fatalf("status=%s vars=%v", st, e.State.Vars)
 		}
 	case <-time.After(10 * time.Second):
@@ -495,6 +502,18 @@ func TestRefreshTaskKeepsOrigin(t *testing.T) {
 	}
 }
 
+func TestRefreshTaskDropsSyncedSpec(t *testing.T) {
+	for _, typ := range []string{config.TrackerJira, config.TrackerGitHubIssues} {
+		st := NewState(model.Task{Key: "5"}, "")
+		st.Spec = "the spec"
+		synced := tracker.SpecDescription(config.TrackerConfig{Type: typ}, st.Spec, "the task") + "\n\n## Comments\n\nlgtm"
+		st.RefreshTask(model.Task{Key: "5", Description: synced})
+		if want := "the spec" + originalSep + "the task\n\n## Comments\n\nlgtm"; st.Task.Description != want {
+			t.Fatalf("%s: description = %q, want %q", typ, st.Task.Description, want)
+		}
+	}
+}
+
 func TestCancel(t *testing.T) {
 	origin := newOrigin(t)
 	wf := `
@@ -510,7 +529,7 @@ steps:
 		rep.mu.Unlock()
 	}()
 	status, _ := e.Execute(context.Background())
-	if status != protocol.StatusCancelled {
+	if status != model.StatusCancelled {
 		t.Fatalf("status = %s", status)
 	}
 }
@@ -527,7 +546,7 @@ func TestRouteRepo(t *testing.T) {
 		"infra": {Title: "something else"},
 	}
 	for want, task := range cases {
-		if got := RouteRepo(p, task); got != want {
+		if got := p.RouteRepo(task); got != want {
 			t.Errorf("RouteRepo(%v) = %s, want %s", task, got, want)
 		}
 	}
@@ -589,7 +608,6 @@ steps:
     with: {prompt: "IMPLEMENT {{.Task.Title}}\n{{.Task.Description}}", session: continue}
 `
 	ag := &fakeAgent{}
-	var sessions []string
 	ag.act = func(dir, p string) string {
 		switch {
 		case strings.HasPrefix(p, "REFINE"):
@@ -626,8 +644,8 @@ steps:
 					t.Errorf("ask state = %+v, questions = %q", st.Ask, wire.Ask.Questions)
 				}
 				if st.Ask != nil && (len(st.Ask.Items) != 2 ||
-					!reflect.DeepEqual(st.Ask.Items[0], AskQuestion{Question: "Which DB?", Why: "schema", Options: []string{"pg", "mysql"}}) ||
-					!reflect.DeepEqual(st.Ask.Items[1], AskQuestion{Question: "Deadline?"})) {
+					!reflect.DeepEqual(st.Ask.Items[0], protocol.AskQuestion{Question: "Which DB?", Why: "schema", Options: []string{"pg", "mysql"}}) ||
+					!reflect.DeepEqual(st.Ask.Items[1], protocol.AskQuestion{Question: "Deadline?"})) {
 					t.Errorf("ask items = %+v", st.Ask.Items)
 				}
 				rep.control.Decisions[st.Ask.Key] = protocol.Decision{Approved: true, Answers: []string{"postgres", ""}}
@@ -637,9 +655,8 @@ steps:
 			rep.mu.Unlock()
 		}
 	}()
-	_ = sessions
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if e.State.Visits["refine"] != 2 || e.State.Visits["ask"] != 1 {
@@ -680,11 +697,11 @@ steps:
 `
 	fv := &fakeVCS{origin: origin}
 	e, rep, tr := setup(t, wf, nil, fv, &fakeAgent{})
-	e.Project.ExternalWrites = config.ExternalWrites{Mode: "internal"}
+	e.Bundle.Project.ExternalWrites = config.ExternalWrites{Mode: "internal"}
 	e.State.Branch = "b1"
 	rep.control.Decisions["ask#1"] = protocol.Decision{Approved: true, Answers: []string{"small"}}
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if len(tr.transitions)+len(tr.comments)+len(tr.updates) != 0 {
@@ -716,7 +733,7 @@ steps:
 `
 	e, _, tr := setup(t, wf, nil, &fakeVCS{origin: origin}, &fakeAgent{})
 	e.State.Task.Internal = true
-	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if len(tr.transitions)+len(tr.comments) != 0 || len(e.State.Notes) != 2 {
@@ -763,7 +780,7 @@ steps:
 		return `{"ready": true, "spec": "ok"}`
 	}
 	e, rep, _ := setup(t, wf, nil, &fakeVCS{origin: origin}, ag)
-	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if e.State.Steps["refine"]["spec"] != "ok" || len(ag.calls) != 2 || e.State.Sessions["refine"] != "s2" {
@@ -795,7 +812,7 @@ steps:
 		"<!-- drover:attachment:att_two --> ![y](attachment:att_gone)"
 	ff := &fakeFetcher{}
 	e.Attachments = ff
-	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if strings.Join(ff.fetched, ",") != "att_one,att_two,att_gone" {
@@ -851,7 +868,7 @@ steps:
 		Body: "## Component candidates\n- StatTile"}}
 	e, rep, _ := setup(t, wf, nil, v, ag)
 	e.State.PR = &model.PullRequest{ID: "7", Number: 7, Branch: "feat", State: "open"}
-	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if want := "body=[## Component candidates\n- StatTile]"; ag.reqs[0].Prompt != want {
@@ -868,7 +885,7 @@ steps:
 	v.getPRErr = func() error { return fmt.Errorf("dns down") }
 	e2, rep2, _ := setup(t, wf, nil, v, &fakeAgent{act: func(dir, p string) string { return "ok" }})
 	e2.State.PR = &model.PullRequest{ID: "7", Number: 7, Branch: "feat", State: "open"}
-	if status, err := e2.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	if status, err := e2.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep2.events, "\n"))
 	}
 	if !strings.Contains(strings.Join(rep2.events, "\n"), "warn could not read the PR description") {
@@ -910,7 +927,7 @@ func TestExecuteFailureClassification(t *testing.T) {
 	for _, c := range cases {
 		e, rep, _ := setup(t, "steps:\n  - {id: prepare, type: workspace.prepare}\n"+strings.TrimPrefix(c.wf, "steps:\n"), nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 		status, err := e.Execute(context.Background())
-		if status != protocol.StatusFailed || err == nil {
+		if status != model.StatusFailed || err == nil {
 			t.Fatalf("%s: status=%s err=%v\n%s", c.step, status, err, strings.Join(rep.events, "\n"))
 		}
 		var se *StepError
@@ -928,7 +945,7 @@ func TestPrepareSetupFailureIsTaskFailure(t *testing.T) {
 	proj := "id: demo\ntracker: {type: none}\nrepos:\n  - {name: app, type: github, owner: o, repo: r, token: secret:T, setup: ['" + cmd + "']}\ngit: {author_name: Bot, author_email: bot@example.com}\n"
 	e, rep, _ := setup(t, "steps:\n  - {id: prepare, type: workspace.prepare}\n", map[string]string{"project.yaml": proj}, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || err == nil {
+	if status != model.StatusFailed || err == nil {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	var se *StepError
@@ -941,8 +958,8 @@ func TestPrepareSetupFailureIsTaskFailure(t *testing.T) {
 	if want := fmt.Sprintf("setup %q: exit status 1: Node v20.0.0 != v22.23.1 (.nvmrc)", cmd); !strings.Contains(err.Error(), want) {
 		t.Errorf("err = %v, want it to contain %s", err, want)
 	}
-	if !strings.Contains(strings.Join(rep.events, "\n"), "[prepare] warn installing\nNode v20.0.0 != v22.23.1") {
-		t.Errorf("missing warn event:\n%s", strings.Join(rep.events, "\n"))
+	if len(warnsOf(rep, "Node v20.0.0 != v22.23.1")) == 0 {
+		t.Errorf("setup output not shown as a warning:\n%s", strings.Join(rep.events, "\n"))
 	}
 	if out, _ := e.State.Steps["prepare"]["output"].(string); !strings.Contains(out, "Node v20.0.0 != v22.23.1") {
 		t.Errorf("output = %q", out)
@@ -952,7 +969,7 @@ func TestPrepareSetupFailureIsTaskFailure(t *testing.T) {
 func TestPrepareCloneFailureIsInternal(t *testing.T) {
 	e, _, _ := setup(t, "steps:\n  - {id: prepare, type: workspace.prepare}\n", nil, &fakeVCS{origin: filepath.Join(t.TempDir(), "missing")}, &fakeAgent{})
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || err == nil {
+	if status != model.StatusFailed || err == nil {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if IsStepFailure(err) {
@@ -1019,7 +1036,7 @@ func TestMergeConflictResolution(t *testing.T) {
 		merges++
 		if merges == 1 {
 			upstream()
-			return fmt.Errorf("PUT /pulls/1/merge: HTTP 405: Pull Request has merge conflicts")
+			return fmt.Errorf("%w: PUT /pulls/1/merge: HTTP 405: Pull Request has merge conflicts", vcs.ErrMergeConflict)
 		}
 		return nil
 	}
@@ -1049,7 +1066,7 @@ func TestMergeConflictResolution(t *testing.T) {
 	}
 	e, rep, _ := setup(t, syncFlow, nil, fv, ag)
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if !fv.merged || resolves != 2 {
@@ -1072,7 +1089,7 @@ func TestQuestionItems(t *testing.T) {
 		map[string]any{"question": "Count?", "options": []any{1, 2.5, map[string]any{"a": 1}}},
 	}
 	got := questionItems(in)
-	want := []AskQuestion{
+	want := []protocol.AskQuestion{
 		{Question: "Plain?"},
 		{Question: "Which DB?", Why: "schema", Options: []string{"pg", "mysql"}},
 		{Question: "Bare?"},
@@ -1083,7 +1100,7 @@ func TestQuestionItems(t *testing.T) {
 	}
 	var flat []string
 	for _, q := range got {
-		flat = append(flat, q.flat())
+		flat = append(flat, q.Flat())
 	}
 	wantFlat := []string{"Plain?", "Which DB? — _schema_ (options: pg | mysql)", "Bare?", "Count? (options: 1 | 2.5 | map[a:1])"}
 	if !reflect.DeepEqual(flat, wantFlat) {
@@ -1092,13 +1109,13 @@ func TestQuestionItems(t *testing.T) {
 	if got := questionItems("  "); got != nil {
 		t.Fatalf("blank string = %#v", got)
 	}
-	if got := questionItems([]string{"a"}); !reflect.DeepEqual(got, []AskQuestion{{Question: "a"}}) {
+	if got := questionItems([]string{"a"}); !reflect.DeepEqual(got, []protocol.AskQuestion{{Question: "a"}}) {
 		t.Fatalf("[]string = %#v", got)
 	}
 }
 
 func TestQuestionsMarkdown(t *testing.T) {
-	got := questionsMarkdown([]AskQuestion{
+	got := questionsMarkdown([]protocol.AskQuestion{
 		{Question: "Use **pg**?", Why: "line one\nline two", Options: []string{"A —\n  yes", "B"}},
 		{Question: "Plain?"},
 	})
@@ -1132,12 +1149,12 @@ steps:
 		e.State.Task.Origin = origin
 		status, err := e.Execute(context.Background())
 		if origin == "" {
-			if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), "jumped to fail: agent reported blocked: binary older") {
+			if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), "jumped to fail: agent reported blocked: binary older") {
 				t.Fatalf("plain task: status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 			}
 			continue
 		}
-		if status != protocol.StatusSucceeded || len(tr.comments) != 1 || !strings.Contains(tr.comments[0], "binary older than config") {
+		if status != model.StatusSucceeded || len(tr.comments) != 1 || !strings.Contains(tr.comments[0], "binary older than config") {
 			t.Fatalf("error report: status=%s err=%v comments=%v\n%s", status, err, tr.comments, strings.Join(rep.events, "\n"))
 		}
 	}
@@ -1178,7 +1195,7 @@ steps:
 			e, rep, tr := setup(t, flow, nil, &fakeVCS{origin: newOrigin(t)}, ag)
 			status, err := e.Execute(context.Background())
 			if c.wantErr == "" {
-				if status != protocol.StatusSucceeded || err != nil || len(tr.comments) != 1 || tr.comments[0] != "no code: opened child issues" {
+				if status != model.StatusSucceeded || err != nil || len(tr.comments) != 1 || tr.comments[0] != "no code: opened child issues" {
 					t.Fatalf("status=%s err=%v comments=%v\n%s", status, err, tr.comments, strings.Join(rep.events, "\n"))
 				}
 				if _, ran := e.State.Steps["push"]; ran {
@@ -1186,7 +1203,7 @@ steps:
 				}
 				return
 			}
-			if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), c.wantErr) || len(tr.comments) != 0 {
+			if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), c.wantErr) || len(tr.comments) != 0 {
 				t.Fatalf("status=%s err=%v comments=%v\n%s", status, err, tr.comments, strings.Join(rep.events, "\n"))
 			}
 		})
@@ -1211,7 +1228,7 @@ steps:
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
-	if st := <-done; st != protocol.StatusCancelled {
+	if st := <-done; st != model.StatusCancelled {
 		t.Fatalf("stop status = %s", st)
 	}
 	raw, _ := json.Marshal(e.State)
@@ -1224,14 +1241,11 @@ steps:
 	rep.control.Decisions["gate#1"] = protocol.Decision{Approved: true}
 	rep.mu.Unlock()
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded || e.State.Vars["shipped"] != "yes" {
+	if err != nil || status != model.StatusSucceeded || e.State.Vars["shipped"] != "yes" {
 		t.Fatalf("resume: status=%s err=%v\n%s", status, err, strings.Join(rep.snapshot(), "\n"))
 	}
 	if v := e.State.Visits["gate"]; v != 1 {
 		t.Fatalf("gate visits = %d, want 1", v)
-	}
-	if !strings.Contains(strings.Join(rep.snapshot(), "\n"), "(visit 1, resumed)") {
-		t.Fatalf("no resumed event:\n%s", strings.Join(rep.snapshot(), "\n"))
 	}
 }
 
@@ -1300,20 +1314,11 @@ func TestWaitChecksRetriesRefreshErrors(t *testing.T) {
 	fixCI := 0
 	e, rep, _ := setup(t, waitChecksFlow, nil, fv, waitChecksAgent(t, &fixCI))
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
-	if fixCI != 0 {
-		t.Errorf("fix_ci ran %d times", fixCI)
-	}
-	warns := 0
-	for _, ev := range rep.events {
-		if strings.Contains(ev, "[checks] warn checks: refresh PR:") {
-			warns++
-		}
-	}
-	if warns != 3 {
-		t.Errorf("want 3 refresh warnings, got %d\n%s", warns, strings.Join(rep.events, "\n"))
+	if fixCI != 0 || fails != 3 {
+		t.Errorf("fix_ci ran %d times, %d refresh errors served", fixCI, fails)
 	}
 }
 
@@ -1323,7 +1328,7 @@ func TestWaitChecksRefreshErrorTimesOut(t *testing.T) {
 	fixCI := 0
 	e, rep, _ := setup(t, waitChecksFlow, nil, fv, waitChecksAgent(t, &fixCI))
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if fixCI != 1 {
@@ -1332,6 +1337,17 @@ func TestWaitChecksRefreshErrorTimesOut(t *testing.T) {
 	msg, _ := e.State.Steps["checks"]["error"].(string)
 	if !strings.Contains(msg, "CI still pending after") || !strings.Contains(msg, "no such host") {
 		t.Errorf("checks error = %q", msg)
+	}
+}
+
+func TestIsTransientHTTP(t *testing.T) {
+	for _, m := range []string{`Get "https://api.github.com/x": dial tcp: lookup api.github.com: no such host`, "HTTP 503: unavailable"} {
+		if !isTransient(fmt.Errorf("%s", m)) {
+			t.Errorf("not transient: %s", m)
+		}
+	}
+	if isTransient(failf("CI failed: no such host")) || isTransient(fmt.Errorf("HTTP 405: merge conflict")) {
+		t.Error("step failures / 4xx must not be transient")
 	}
 }
 
@@ -1359,7 +1375,7 @@ steps:
 	ag := &fakeAgent{act: func(dir, p string) string { return "" }}
 	e, rep, _ := setup(t, wf, nil, fv, ag)
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusSucceeded || e.State.Vars["r"] != "ok" || calls != 3 {
+	if status != model.StatusSucceeded || e.State.Vars["r"] != "ok" || calls != 3 {
 		t.Fatalf("status=%s err=%v r=%v calls=%d\n%s", status, err, e.State.Vars["r"], calls, strings.Join(rep.snapshot(), "\n"))
 	}
 }

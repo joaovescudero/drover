@@ -28,17 +28,17 @@ type Change struct {
 	RefID string
 }
 
-func recordChange(ex execer, kind, id string) error {
+func (s *Store) recordChange(ex execer, kind, id string) error {
 	if id == "" {
 		return nil
 	}
-	_, err := ex.Exec(`INSERT INTO changes (ts, kind, ref_id) VALUES (?,?,?)`, time.Now().UnixMilli(), kind, id)
+	_, err := ex.Exec(`INSERT INTO changes (ts, kind, ref_id) VALUES (?,?,?)`, s.Now().UnixMilli(), kind, id)
 	return err
 }
 
-func recordChanges(ex execer, kind string, ids []string) error {
+func (s *Store) recordChanges(ex execer, kind string, ids []string) error {
 	for _, id := range ids {
-		if err := recordChange(ex, kind, id); err != nil {
+		if err := s.recordChange(ex, kind, id); err != nil {
 			return err
 		}
 	}
@@ -60,42 +60,20 @@ func (s *Store) commit(tx *sql.Tx) error {
 }
 
 func updateReturningIDs(tx *sql.Tx, q string, args ...any) ([]string, error) {
-	rows, err := tx.Query(q+` RETURNING id`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return queryAll(tx, scanString, q+` RETURNING id`, args...)
 }
 
 func (s *Store) Changes(after int64, limit int) ([]Change, error) {
 	if limit <= 0 {
 		limit = 1000
 	}
-	rows, err := s.db.Query(`SELECT seq, ts, kind, ref_id FROM changes WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Change
-	for rows.Next() {
+	return queryAll(s.db, func(sc scanner) (Change, error) {
 		var c Change
 		var ts int64
-		if err := rows.Scan(&c.Seq, &ts, &c.Kind, &c.RefID); err != nil {
-			return nil, err
-		}
+		err := sc.Scan(&c.Seq, &ts, &c.Kind, &c.RefID)
 		c.TS = time.UnixMilli(ts).UTC()
-		out = append(out, c)
-	}
-	return out, rows.Err()
+		return c, err
+	}, `SELECT seq, ts, kind, ref_id FROM changes WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
 }
 
 func (s *Store) CountChanges(after int64) (int, error) {
@@ -139,7 +117,7 @@ func lastSeq(db queryer, table string) (int64, error) {
 func (s *Store) PruneChanges(maxAge time.Duration, maxRows int) (int64, error) {
 	var total int64
 	if maxAge > 0 {
-		res, err := s.db.Exec(`DELETE FROM changes WHERE ts < ?`, time.Now().Add(-maxAge).UnixMilli())
+		res, err := s.db.Exec(`DELETE FROM changes WHERE ts < ?`, s.Now().Add(-maxAge).UnixMilli())
 		if err != nil {
 			return 0, err
 		}
@@ -166,27 +144,11 @@ func (s *Store) MarkWorkersOffline(from, to time.Time) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT id FROM workers WHERE last_seen > ? AND last_seen <= ?`, from.UnixMilli(), to.UnixMilli())
-	if err != nil {
+	ids, err := queryAll(tx, scanString, `SELECT id FROM workers WHERE last_seen > ? AND last_seen <= ?`, from.UnixMilli(), to.UnixMilli())
+	if err != nil || len(ids) == 0 {
 		return 0, err
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	if err := recordChanges(tx, ChangeWorker, ids); err != nil {
+	if err := s.recordChanges(tx, ChangeWorker, ids); err != nil {
 		return 0, err
 	}
 	return len(ids), s.commit(tx)
@@ -206,7 +168,7 @@ func (s *Store) execChange(kind, id, q string, args ...any) (int64, error) {
 	if err != nil || n == 0 {
 		return 0, err
 	}
-	if err := recordChange(tx, kind, id); err != nil {
+	if err := s.recordChange(tx, kind, id); err != nil {
 		return 0, err
 	}
 	return n, s.commit(tx)

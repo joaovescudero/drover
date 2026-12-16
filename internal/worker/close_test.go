@@ -100,7 +100,7 @@ func newCloseCase(pol config.ExternalWrites, transitions map[string]string, clos
 	proj := &config.Project{ID: "p", ExternalWrites: pol,
 		Tracker: config.TrackerConfig{Type: "github_issues", Transitions: transitions},
 		Repos:   []config.RepoConfig{{Name: "app", Type: "github"}}}
-	run := &protocol.Run{ID: "r1", Project: "p", TaskKey: "42", Repo: "app", Status: protocol.StatusFailed, CurrentStep: "fix_ci",
+	run := &protocol.Run{ID: "r1", Project: "p", TaskKey: "42", Repo: "app", Status: model.StatusFailed, CurrentStep: "fix_ci",
 		Message: "CI red: token sk-SECRET leaked", PRURL: "https://github.com/o/r/pull/12", CloseComment: "obsolete",
 		State: []byte(`{"task":{"key":"42"},"pr":{"id":"12","number":12}}`)}
 	cc.c = &closer{job: protocol.CloseJob{Run: run, ClosePR: closePR}, project: proj, tracker: cc.tr,

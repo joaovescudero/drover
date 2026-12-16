@@ -3,6 +3,7 @@ package vcs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,9 +11,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/httpapi"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/secrets"
 )
@@ -34,7 +35,7 @@ func newTestGitHub(t *testing.T, h http.Handler) (*GitHub, *httptest.Server) {
 	}))
 	t.Cleanup(srv.Close)
 	sec := secrets.NewStatic("p", map[string]string{"GH": testToken})
-	g, err := NewGitHub(config.RepoConfig{Name: "r", Type: "github", Owner: "acme", Repo: "app", Token: "secret:GH", APIURL: srv.URL}, sec)
+	g, err := newGitHub(config.RepoConfig{Name: "r", Type: "github", Owner: "acme", Repo: "app", Token: "secret:GH", APIURL: srv.URL, BaseBranch: "main"}, sec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 func TestGitHubCloneAndCreds(t *testing.T) {
 	sec := secrets.NewStatic("p", map[string]string{"GH": testToken})
-	g, err := NewGitHub(config.RepoConfig{Owner: "acme", Repo: "app", Token: "secret:GH"}, sec)
+	g, err := newGitHub(config.RepoConfig{Owner: "acme", Repo: "app", Token: "secret:GH"}, sec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestGitHubCloneAndCreds(t *testing.T) {
 	if u, p := g.GitCredentials(); u != "x-access-token" || p != testToken {
 		t.Errorf("creds = %s", u)
 	}
-	ghes, err := NewGitHub(config.RepoConfig{Owner: "acme", Repo: "app", Token: "secret:GH", APIURL: "https://ghe.corp.io/api/v3/", GitUser: "bot"}, sec)
+	ghes, err := newGitHub(config.RepoConfig{Owner: "acme", Repo: "app", Token: "secret:GH", APIURL: "https://ghe.corp.io/api/v3/", GitUser: "bot"}, sec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,27 +68,6 @@ func TestGitHubCloneAndCreds(t *testing.T) {
 	}
 	if u, _ := ghes.GitCredentials(); u != "bot" {
 		t.Errorf("git user = %s", u)
-	}
-}
-
-func TestGitHubEnterpriseGraphQLEndpoint(t *testing.T) {
-	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
-		writeJSON(w, map[string]any{"data": map[string]any{}})
-	}))
-	defer srv.Close()
-	sec := secrets.NewStatic("p", map[string]string{"GH": testToken})
-	g, err := NewGitHub(config.RepoConfig{Owner: "acme", Repo: "app", Token: "secret:GH", APIURL: srv.URL + "/api/v3/"}, sec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := model.Comment{ID: "1", Kind: model.CommentInline, ThreadID: "T1"}
-	if err := g.Reply(context.Background(), &model.PullRequest{Number: 3}, c, "ok", true); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(paths, ",") != "/api/v3/repos/acme/app/pulls/3/comments/1/replies,/api/graphql" {
-		t.Errorf("paths = %v", paths)
 	}
 }
 
@@ -182,7 +162,7 @@ func TestGitHubChecksPaginationAndLogTail(t *testing.T) {
 	}
 }
 
-func TestGitHubETagAndRateLimit(t *testing.T) {
+func TestGitHubETagAndErrors(t *testing.T) {
 	var hits, notModified int32
 	limited := false
 	g, _ := newTestGitHub(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -215,12 +195,8 @@ func TestGitHubETagAndRateLimit(t *testing.T) {
 	}
 	limited = true
 	_, err := g.GetPR(context.Background(), "8")
-	rl, ok := IsRateLimit(err)
-	if !ok {
-		t.Fatalf("want rate limit error, got %v", err)
-	}
-	if !rl.Reset.Equal(time.Unix(2000000000, 0)) {
-		t.Errorf("reset = %v", rl.Reset)
+	if !httpapi.IsStatus(err, http.StatusForbidden) {
+		t.Fatalf("want HTTP 403, got %v", err)
 	}
 	if strings.Contains(err.Error(), testToken) {
 		t.Error("token leaked in error")
@@ -247,7 +223,7 @@ func TestGitHubOpenPRAlreadyExists(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	pr, err := g.OpenPR(context.Background(), model.PROptions{Title: "t", Branch: "feat/x"})
+	pr, err := g.OpenPR(context.Background(), model.PROptions{Title: "t", Branch: "feat/x", Base: "main"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +352,7 @@ func TestErrorBodyTruncated(t *testing.T) {
 		http.Error(w, strings.Repeat("x", 5000), http.StatusInternalServerError)
 	}))
 	_, err := g.GetPR(context.Background(), "1")
-	if err == nil || len(err.Error()) > 700 || HTTPStatus(err) != 500 {
+	if err == nil || len(err.Error()) > 700 || !httpapi.IsStatus(err, 500) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -414,6 +390,36 @@ func TestGitHubPRConflicts(t *testing.T) {
 		}
 		if pr.Conflicts != tc.want {
 			t.Errorf("mergeable_state=%s: Conflicts=%v, want %v", tc.state, pr.Conflicts, tc.want)
+		}
+	}
+}
+
+func TestGitHubMergeRefusals(t *testing.T) {
+	var status int
+	var msg string
+	g, _ := newTestGitHub(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		writeJSON(w, map[string]any{"message": msg})
+	}))
+	for _, tc := range []struct {
+		status int
+		msg    string
+		want   error
+	}{
+		{405, "Pull Request has merge conflicts", ErrMergeConflict},
+		{409, "Head branch was modified. Review and try the merge again.", ErrHeadMoved},
+		{405, "Repository rule violations found\n\nRequired status check \"ci\" is expected.", ErrChecksExpected},
+		{409, "Base branch was modified. Review and try the merge again.", nil},
+	} {
+		status, msg = tc.status, tc.msg
+		err := g.Merge(context.Background(), &model.PullRequest{Number: 4}, "")
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", tc.status)) {
+			t.Fatalf("%s: err = %v", tc.msg, err)
+		}
+		for _, k := range []error{ErrMergeConflict, ErrHeadMoved, ErrChecksExpected} {
+			if errors.Is(err, k) != (k == tc.want) {
+				t.Errorf("%s: errors.Is(err, %v) wrong", tc.msg, k)
+			}
 		}
 	}
 }

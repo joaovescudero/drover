@@ -40,17 +40,17 @@ Worker side:
 
 - `HeartbeatRequest.AutopilotCycles`, `ActiveIngests` and `ActiveCloses` renew
   those claims on every heartbeat. A worker that stops heartbeating loses them.
-- `retryResult` in `internal/worker/result.go` is the one retry loop for
-  results: it retries only temporary failures (transport errors, 5xx, 429)
-  with linear backoff and stops at once on success, 409 and any other 4xx.
-  `resultBackoff` resolves the backoff unit.
-- `Worker.postResult` uses `retryResult` with `resultAttempts`; the caller's
+- `deliver` in `internal/worker/result.go` is the one retry loop for
+  results: it retries only temporary failures (`client.IsTemporary`:
+  transport errors, 5xx, 429) with linear backoff in units of
+  `Config.ResultBackoff`, and stops at once on success, 409 and any other 4xx.
+- `Worker.postResult` uses `deliver` with `resultAttempts`; the caller's
   context stops the waits. Each attempt uses a context not derived from the
   caller's, so a stopping worker still reports.
-- While it retries, the job stays in the `ingesting`/`closing` set so the
-  heartbeat keeps renewing its claim. `processIngest` puts every ingest of a
-  claimed batch in the set up front, so items waiting behind a slow one do not
-  go stale and get claimed by another worker. Ingest and close passes run in the
+- While it retries, the job stays in its `leasedJobs.held` set (`w.ingests`,
+  `w.closes`) so the heartbeat keeps renewing its claim. `processIngest` puts
+  every ingest of a claimed batch in the set up front, so items waiting behind
+  a slow one do not go stale and get claimed by another worker. Ingest and close passes run in the
   background (`triggerIngest`, `triggerClose`) so the heartbeat is never
   delayed.
 - A 409 means "claim lost". It is not an error of the worker. A resend of a
@@ -67,7 +67,7 @@ Worker side:
 - Events are sent before the result.
 - `reporter.Update` holds terminal updates back; `reporter.finalize` sends them
   once, with the failure classification and a redacted message, through
-  `retryResult` with `finalizeAttempts` and a background context, so shutdown
+  `deliver` with `finalizeAttempts` and a background context, so shutdown
   does not stop it.
 - `startRun` never starts a second execution of a run already active on this
   host.

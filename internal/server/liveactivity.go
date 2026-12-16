@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/push"
 	"github.com/joaovescudero/drover/internal/store"
@@ -108,16 +109,14 @@ func (s *Server) scanLiveActivities() {
 
 func (s *Server) liveActivityChanges(ids []string) {
 	p := s.push
-	devices, err := s.store.ListDevices(protocol.DeviceKindLiveActivity)
+	devices, err := s.store.ListDevices(protocol.DeviceKindLiveActivity, p.bundleID)
 	if err != nil {
 		s.log.Error("live activity: list tokens", "err", err)
 		return
 	}
 	followed := map[string]bool{}
 	for _, d := range devices {
-		if d.BundleID == p.bundleID {
-			followed[d.RunID] = true
-		}
+		followed[d.RunID] = true
 	}
 	p.la.keep(followed)
 	for _, id := range ids {
@@ -130,7 +129,7 @@ func (s *Server) liveActivityChanges(ids []string) {
 			continue
 		}
 		if p.la.mark(id, laStateOf(run)) {
-			s.enqueuePush(liveActivityJob(run, nil, time.Now()))
+			s.enqueuePush(liveActivityJob(run, nil, s.opts.now()))
 		}
 	}
 }
@@ -141,12 +140,12 @@ func (s *Server) liveActivityRegistered(run *protocol.Run, d store.Device) {
 		return
 	}
 	p.la.mark(run.ID, laStateOf(run))
-	s.enqueuePush(liveActivityJob(run, &d, time.Now()))
+	s.enqueuePush(liveActivityJob(run, &d, s.opts.now()))
 }
 
 func liveActivityJob(run *protocol.Run, to *store.Device, now time.Time) pushJob {
 	j := pushJob{kind: protocol.DeviceKindLiveActivity, event: push.LAEventUpdate, run: *run, at: now, to: to}
-	if protocol.Terminal(run.Status) {
+	if model.Terminal(run.Status) {
 		j.event, j.dismissal = push.LAEventEnd, now.Add(laDismissAfter)
 	}
 	return j
@@ -184,7 +183,7 @@ func (s *Server) expireLiveActivities(now time.Time) {
 }
 
 func laPriority(j pushJob) int {
-	if j.event == push.LAEventEnd || j.run.WaitingFor == "approval" || j.run.WaitingFor == "input" {
+	if j.event == push.LAEventEnd || protocol.WaitsForPerson(j.run.WaitingFor) {
 		return push.PriorityHigh
 	}
 	return push.PriorityLow
@@ -196,14 +195,14 @@ func (s *Server) notifyLiveActivity(ctx context.Context, j pushJob) {
 	if j.to != nil {
 		devices = []store.Device{*j.to}
 	} else {
-		all, err := s.store.ListDevices(protocol.DeviceKindLiveActivity)
+		all, err := s.store.ListDevices(protocol.DeviceKindLiveActivity, p.bundleID)
 		if err != nil {
 			s.log.Error("push: list live activity tokens", "err", err)
 			s.report(errorReport{Kind: reportProcess, Op: "apns", Message: "list devices: " + err.Error()})
 			return
 		}
 		for _, d := range all {
-			if d.BundleID == p.bundleID && d.RunID == j.run.ID {
+			if d.RunID == j.run.ID {
 				devices = append(devices, d)
 			}
 		}

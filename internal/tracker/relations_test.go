@@ -34,8 +34,8 @@ func TestGitHubChildren(t *testing.T) {
 		  ]}}}}}`))
 	}))
 	defer srv.Close()
-	var tr Tracker = Guard(newTestGH(t, srv.URL, ""), config.TrackerConfig{}, config.ExternalWrites{}, nil)
-	rel, ok := AsRelations(tr)
+	var tr Tracker = Guard(newTestGH(t, srv.URL, ""), config.ExternalWrites{}, nil)
+	rel, ok := tr.(Relations)
 	if !ok {
 		t.Fatal("guarded GitHub tracker must expose Relations")
 	}

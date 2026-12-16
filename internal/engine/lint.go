@@ -2,17 +2,43 @@ package engine
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/model"
 )
 
+type LintError struct{ Problems []string }
+
+func (e *LintError) Error() string {
+	return "template problems: " + strings.Join(e.Problems, "; ")
+}
+
+func LoadProject(dir, id string) (*config.Bundle, error) {
+	b, err := config.LoadBundle(os.DirFS(filepath.Join(dir, id)))
+	if err != nil {
+		return nil, err
+	}
+	return b, CheckBundle(b, id)
+}
+
+func CheckBundle(b *config.Bundle, id string) error {
+	if problems := Lint(b); len(problems) > 0 {
+		return &LintError{Problems: problems}
+	}
+	if b.Project.ID != id {
+		return fmt.Errorf("project id %q must match directory name %q", b.Project.ID, id)
+	}
+	return nil
+}
+
 func Lint(b *config.Bundle) []string {
 	var problems []string
 	p := &b.Project
 	for name, wf := range b.Workflows {
-		e := &Engine{RunID: "lint", Bundle: b, Project: p, Workflow: wf,
+		e := &Engine{RunID: "lint", Bundle: b, Workflow: wf,
 			State: NewState(model.Task{Key: "KEY-1", Title: "Sample", Labels: []string{"x"}}, "")}
 		if len(p.Repos) > 0 {
 			e.State.Repo = p.Repos[0].Name
@@ -25,12 +51,8 @@ func Lint(b *config.Bundle) []string {
 				problems = append(problems, fmt.Sprintf("%s: %s", name, err))
 			}
 		}
-		if sp := p.AI.SystemPrompt; sp != "" {
-			if f, ok := b.Files[sp]; ok {
-				check("ai.system_prompt", f)
-			} else {
-				check("ai.system_prompt", sp)
-			}
+		if sp := systemPrompt(b); sp != "" {
+			check("ai.system_prompt", sp)
 		}
 		for _, s := range wf.Steps {
 			if s.When != "" {
@@ -39,7 +61,7 @@ func Lint(b *config.Bundle) []string {
 			for k, v := range s.With {
 				walkStrings(v, func(t string) { check(s.ID+"."+k, t) })
 			}
-			for _, k := range []string{"prompt_file", "body_file"} {
+			for _, k := range config.BundleFileKeys {
 				if f, ok := s.With[k].(string); ok {
 					check(s.ID+"."+k+"("+f+")", b.Files[f])
 				}

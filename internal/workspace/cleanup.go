@@ -48,7 +48,7 @@ func (l Layout) DiscardAttachments(id string) error {
 		return err
 	}
 	dir := l.Attachments(id)
-	if !within(filepath.Join(l.Root, "attachments"), dir) {
+	if !within(l.attachments(), dir) {
 		return fmt.Errorf("attachments dir %s outside %s", dir, l.Root)
 	}
 	return RemoveTree(dir)

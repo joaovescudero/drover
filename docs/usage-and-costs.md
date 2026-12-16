@@ -93,7 +93,7 @@ ai:
 - Waiting on the configured ceiling does not have the 8h limit of exhausted quota: a
   7-day window can take days. With no known reset, it re-evaluates every 30s.
 - The US$/day budget only applies when the login does not report %: it holds until the
-  oldest spend leaves the rolling 24h window.
+  oldest spend leaves the rolling 24h window. If the 24h spend cannot be read, the budget holds.
 - `status: rejected` on a window is still a real exhaustion; with
   `ai.quota` configured it also holds leases. `allowed_warning` does not
   hold normal runs (only the autopilot).

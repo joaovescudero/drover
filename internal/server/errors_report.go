@@ -1,9 +1,9 @@
 package server
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/engine"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/secrets"
 	"github.com/joaovescudero/drover/internal/store"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 type ErrorReportsConfig struct {
@@ -93,13 +95,13 @@ type errorReport struct {
 }
 
 func (s *Server) report(r errorReport) {
-	if s.onReport != nil {
-		s.onReport(r)
+	if s.opts.onReport != nil {
+		s.opts.onReport(r)
 	}
 	if s.reports == nil {
 		return
 	}
-	if s.syncReports {
+	if s.opts.syncReports {
 		if err := s.doReport(r); err != nil {
 			s.log.Warn("error report failed", "kind", r.Kind, "project", r.Project, "err", err)
 		}
@@ -130,7 +132,7 @@ func (s *Server) doReport(r errorReport) error {
 			if rep != nil {
 				msg = "error already reported: " + rep.Link()
 			}
-			s.runEvent(r.RunID, "info", msg)
+			s.event(r.RunID, protocol.EventInfo, msg)
 		}
 		return nil
 	}
@@ -139,7 +141,10 @@ func (s *Server) doReport(r errorReport) error {
 		return fmt.Errorf("destination project %q unavailable or without ingest", c.Project)
 	}
 	if r.RunID != "" && r.Events == nil {
-		evs, _ := s.store.ProblemEvents(r.RunID, reportEvents+3)
+		evs, err := s.store.ProblemEvents(r.RunID, reportEvents+3)
+		if err != nil {
+			s.log.Warn("error report: run events", "run", r.RunID, "err", err)
+		}
 		for _, e := range evs {
 			if !strings.Contains(r.Message, e.Message) {
 				r.Events = append(r.Events, e)
@@ -152,14 +157,15 @@ func (s *Server) doReport(r errorReport) error {
 	if r.Count <= 0 {
 		r.Count = 1
 	}
+	now := s.opts.now()
 	if r.FirstAt.IsZero() {
-		r.FirstAt = time.Now()
+		r.FirstAt = now
 	}
-	norm := normalizeError(r.Message, r.Project)
-	what := nonEmpty(r.StepType, r.Op)
+	norm := normalizeError(r.Message, r.Step, r.Project)
+	what := cmp.Or(r.StepType, r.Op)
 	occ := store.ErrorOccurrence{
 		Fingerprint: fingerprint(r.Kind, what, norm),
-		Kind:        r.Kind, Project: r.Project, RunID: r.RunID, Count: r.Count, At: time.Now(),
+		Kind:        r.Kind, Project: r.Project, RunID: r.RunID, Count: r.Count, At: now,
 		Target: c.Project, Title: reportTitle(what, norm), Briefing: s.reportBriefing(r), Labels: c.Labels,
 	}
 	outcome, rep, err := s.store.RecordError(occ, c.DedupWindow.D(), c.MaxPerDay)
@@ -169,33 +175,19 @@ func (s *Server) doReport(r errorReport) error {
 	switch outcome {
 	case store.ErrorDeduped:
 		s.log.Info("error already reported", "kind", r.Kind, "project", r.Project, "op", what, "report", rep.Link(), "count", rep.Count)
-		s.runEvent(r.RunID, "info", "error already reported: "+rep.Link())
+		s.event(r.RunID, protocol.EventInfo, "error already reported: "+rep.Link())
 	case store.ErrorReported:
 		s.log.Warn("error reported to drover", "kind", r.Kind, "project", r.Project, "op", what, "ingest", rep.IngestID)
-		s.runEvent(r.RunID, "info", "error reported to drover: ingest "+rep.IngestID)
+		s.event(r.RunID, protocol.EventInfo, "error reported to drover: ingest "+rep.IngestID)
 	case store.ErrorLimited:
 		s.log.Warn("error report skipped: daily limit reached", "kind", r.Kind, "project", r.Project, "op", what, "max_per_day", c.MaxPerDay)
-		s.runEvent(r.RunID, "warn", fmt.Sprintf("error not reported to drover: daily limit (%d) reached", c.MaxPerDay))
+		s.event(r.RunID, protocol.EventWarn, fmt.Sprintf("error not reported to drover: daily limit (%d) reached", c.MaxPerDay))
 	}
 	return nil
 }
 
-func (s *Server) runEvent(runID, kind, msg string) {
-	if runID == "" {
-		return
-	}
-	s.store.AddEvents(runID, []protocol.Event{{Kind: kind, Message: msg}})
-}
-
 func (s *Server) redactTokens(msg string) string {
-	if len(s.admin) >= 6 {
-		msg = strings.ReplaceAll(msg, s.admin, "***")
-	}
-	for tok := range s.workers {
-		if len(tok) >= 6 {
-			msg = strings.ReplaceAll(msg, tok, "***")
-		}
-	}
+	msg = s.creds.Redact(msg)
 	if s.src != nil {
 		msg = s.src.mask(msg)
 	}
@@ -203,22 +195,23 @@ func (s *Server) redactTokens(msg string) string {
 }
 
 func (s *Server) reportRunFailure(runID, worker string, u protocol.RunUpdate) {
-	if s.reports == nil || u.Status != protocol.StatusFailed || u.FailureKind != protocol.FailureInternal {
+	if s.reports == nil || u.Status != model.StatusFailed || u.FailureKind != protocol.FailureInternal {
 		return
 	}
 	run, err := s.store.GetRun(runID)
 	if err != nil {
+		s.log.Error("report run failure: read run", "run", runID, "err", err)
 		return
 	}
-	var task model.Task
-	if raw, err := s.store.TaskJSON(runID); err == nil {
-		json.Unmarshal(raw, &task)
+	if len(u.State) > 0 {
+		run.State = u.State
 	}
-	var st struct {
-		Task model.Task `json:"task"`
+	task, err := s.runTask(run)
+	if err != nil {
+		s.log.Error("report run failure: read task", "run", runID, "err", err)
+		return
 	}
-	json.Unmarshal(u.State, &st)
-	origin := nonEmpty(st.Task.Origin, task.Origin)
+	origin := task.Origin
 	r := errorReport{Kind: reportRun, Project: run.Project, RunID: run.ID, Worker: worker, Step: u.ErrorStep,
 		StepType: u.ErrorStepType, Message: u.Message, TaskKey: run.TaskKey, AntiLoop: origin == model.OriginErrorReport}
 	if r.StepType == "" {
@@ -252,9 +245,6 @@ func (s *Server) hWorkerErrors(w http.ResponseWriter, r *http.Request) {
 		if pe.Op == "" || pe.Message == "" {
 			continue
 		}
-		if pe.Op == "error_reports" {
-			continue
-		}
 		s.log.Warn("worker process error", "worker", id, "project", pe.Project, "op", pe.Op, "count", pe.Count, "err", pe.Message)
 		s.reportProcessError(id, pe)
 	}
@@ -269,12 +259,13 @@ var (
 	normHex   = regexp.MustCompile(`\b[0-9a-fA-F]{7,}\b`)
 	normNum   = regexp.MustCompile(`\d+`)
 	normSpace = regexp.MustCompile(`\s+`)
-	normStep  = regexp.MustCompile(`^step [^\s:]+: `)
 )
 
-func normalizeError(msg, project string) string {
+func normalizeError(msg, step, project string) string {
 	msg = strings.TrimSpace(msg)
-	msg = normStep.ReplaceAllString(msg, "")
+	if step != "" {
+		msg = strings.TrimPrefix(msg, engine.StepErrorPrefix(step))
+	}
 	msg = normURL.ReplaceAllString(msg, "<url>")
 	msg = normTS.ReplaceAllString(msg, "<ts>")
 	msg = normPath.ReplaceAllString(msg, "${1}<path>")
@@ -297,15 +288,8 @@ func fingerprint(kind, what, normalized string) string {
 	return hex.EncodeToString(h[:])
 }
 
-func truncate(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n]) + "…"
-	}
-	return s
-}
-
 func reportTitle(what, normalized string) string {
-	return "Error: " + nonEmpty(what, "unknown") + " — " + truncate(strings.TrimSpace(normalized), 80)
+	return "Error: " + cmp.Or(what, "unknown") + " — " + textutil.Truncate(strings.TrimSpace(normalized), 80)
 }
 
 func fenced(s string) string {
@@ -313,11 +297,10 @@ func fenced(s string) string {
 }
 
 func (s *Server) reportBriefing(r errorReport) string {
-	kinds := map[string]string{reportRun: "run", reportIngest: "ingest", reportProcess: "process"}
 	var b strings.Builder
 	b.WriteString("Unexpected error in drover itself, reported automatically.\n\n")
-	fmt.Fprintf(&b, "- **Type:** %s\n", kinds[r.Kind])
-	fmt.Fprintf(&b, "- **Project:** %s\n", nonEmpty(r.Project, "(server)"))
+	fmt.Fprintf(&b, "- **Type:** %s\n", r.Kind)
+	fmt.Fprintf(&b, "- **Project:** %s\n", cmp.Or(r.Project, "(server)"))
 	if r.RunID != "" {
 		fmt.Fprintf(&b, "- **Run:** %s\n", r.RunID)
 	}
@@ -326,14 +309,14 @@ func (s *Server) reportBriefing(r errorReport) string {
 	}
 	if r.Worker != "" {
 		ver := ""
-		if ws, err := s.store.Workers(protocol.WorkerOnlineWindow); err == nil {
+		if ws, err := s.store.Workers(); err == nil {
 			for _, wk := range ws {
 				if wk.ID == r.Worker {
 					ver = wk.Version
 				}
 			}
 		}
-		fmt.Fprintf(&b, "- **Worker:** %s (version %s)\n", r.Worker, nonEmpty(ver, "unknown"))
+		fmt.Fprintf(&b, "- **Worker:** %s (version %s)\n", r.Worker, cmp.Or(ver, "unknown"))
 	} else {
 		b.WriteString("- **Source:** server (control plane)\n")
 	}
@@ -341,14 +324,14 @@ func (s *Server) reportBriefing(r errorReport) string {
 		fmt.Fprintf(&b, "- **Workflow:** %s\n", r.Workflow)
 	}
 	if r.Step != "" || r.StepType != "" {
-		fmt.Fprintf(&b, "- **Step:** %s (`%s`)\n", nonEmpty(r.Step, "?"), nonEmpty(r.StepType, "?"))
+		fmt.Fprintf(&b, "- **Step:** %s (`%s`)\n", cmp.Or(r.Step, "?"), cmp.Or(r.StepType, "?"))
 	}
 	if r.Op != "" {
 		fmt.Fprintf(&b, "- **Operation:** %s\n", r.Op)
 	}
 	fmt.Fprintf(&b, "- **Occurrences:** %d (first at %s)\n", max(r.Count, 1), r.FirstAt.UTC().Format(time.RFC3339))
 	b.WriteString("\n## Error message\n\n")
-	b.WriteString(fenced(truncate(r.Message, maxReportMessage)))
+	b.WriteString(fenced(textutil.Truncate(r.Message, maxReportMessage)))
 	if len(r.Events) > 0 {
 		b.WriteString("\n## Last error/warn events of the run\n\n")
 		var lines []string
@@ -358,7 +341,7 @@ func (s *Server) reportBriefing(r errorReport) string {
 				step = "[" + e.Step + "] "
 			}
 			lines = append(lines, fmt.Sprintf("%s %s%s: %s", e.TS.UTC().Format(time.RFC3339), step, e.Kind,
-				truncate(s.redactTokens(e.Message), maxReportEvent)))
+				textutil.Truncate(s.redactTokens(e.Message), maxReportEvent)))
 		}
 		b.WriteString(fenced(strings.Join(lines, "\n")))
 	}

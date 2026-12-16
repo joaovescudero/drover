@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 
 	_ "modernc.org/sqlite"
@@ -24,9 +26,11 @@ func openTest(t *testing.T) *Store {
 	return s
 }
 
+var anyStatus = slices.Concat(model.ActiveStatuses, model.TerminalStatuses)
+
 func failedRun(t *testing.T, s *Store, key, prURL string) *protocol.Run {
 	t.Helper()
-	r, err := s.CreateRun("p", key, "t", "", "app", protocol.StatusRunning, nil)
+	r, err := s.CreateRun(NewRun{Project: "p", Task: model.Task{Key: key, Title: "t"}, Repo: "app", Status: model.StatusRunning})
 	if err != nil || r == nil {
 		t.Fatal(r, err)
 	}
@@ -43,7 +47,7 @@ func TestCloseRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := s.GetRun(r.ID)
-	if got.Status != protocol.StatusFailed || got.ClosedAt == nil || got.CloseStatus != protocol.ClosePending || got.CloseComment != "obsolete" {
+	if got.Status != model.StatusFailed || got.ClosedAt == nil || got.CloseStatus != protocol.ClosePending || got.CloseComment != "obsolete" {
 		t.Fatalf("closed run = %+v", got)
 	}
 	if err := s.CloseRun(r.ID, "again", true, true); !errors.Is(err, ErrNotClosable) {
@@ -52,7 +56,7 @@ func TestCloseRun(t *testing.T) {
 	if err := s.CloseRun("nope", "", true, true); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing err = %v", err)
 	}
-	ok, _ := s.CreateRun("p", "T-2", "t", "", "", protocol.StatusQueued, nil)
+	ok, _ := s.CreateRun(NewRun{Project: "p", Task: model.Task{Key: "T-2", Title: "t"}, Status: model.StatusQueued})
 	if err := s.CloseRun(ok.ID, "", true, true); !errors.Is(err, ErrNotClosable) {
 		t.Fatalf("queued close err = %v", err)
 	}
@@ -105,7 +109,14 @@ func TestClaimFinishAndRetryClose(t *testing.T) {
 	if ok, _ := s.HasPendingCloses([]string{"p"}); ok {
 		t.Fatal("no pending close while claimed")
 	}
-	if !s.ClosingBy(r.ID, "w1") || s.ClosingBy(r.ID, "w2") || s.ClosingBy(other.ID, "w1") {
+	closing := func(id, w string) bool {
+		ok, err := s.ClosingBy(id, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !closing(r.ID, "w1") || closing(r.ID, "w2") || closing(other.ID, "w1") {
 		t.Fatal("ClosingBy")
 	}
 	s.db.Exec(`UPDATE runs SET close_lease_until=? WHERE id=?`, time.Now().Add(-time.Second).UnixMilli(), r.ID)
@@ -183,7 +194,7 @@ func TestRetryRunClearsClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := s.GetRun(r.ID)
-	if got.Status != protocol.StatusQueued || got.ClosedAt != nil || got.CloseStatus != "" || got.CloseComment != "" {
+	if got.Status != model.StatusQueued || got.ClosedAt != nil || got.CloseStatus != "" || got.CloseComment != "" {
 		t.Fatalf("retried = %+v", got)
 	}
 	if got := closeDone(t, s, r.ID); got != "" {
@@ -235,8 +246,9 @@ func TestRetryRunBlockedWhileClosing(t *testing.T) {
 		}
 		got, _ := s.GetRun(r.ID)
 		c, _ := s.Control(r.ID)
-		if got.Status != protocol.StatusFailed || got.CloseStatus != protocol.CloseProcessing || got.ClosedAt == nil ||
-			!s.ClosingBy(r.ID, "w1") || got.StartStep != "build" || len(c.Decisions) != 1 || !c.Cancelled {
+		closing, _ := s.ClosingBy(r.ID, "w1")
+		if got.Status != model.StatusFailed || got.CloseStatus != protocol.CloseProcessing || got.ClosedAt == nil ||
+			!closing || got.StartStep != "build" || len(c.Decisions) != 1 || !c.Cancelled {
 			t.Fatalf("blocked retry changed the run: %+v control=%+v", got, c)
 		}
 		if err := s.FinishClose(r.ID, "w1", ok, "boom", nil, nil); err != nil {
@@ -246,7 +258,8 @@ func TestRetryRunBlockedWhileClosing(t *testing.T) {
 			t.Fatalf("retry after finish (ok=%v): %d %v", ok, n, err)
 		}
 		got, _ = s.GetRun(r.ID)
-		if got.Status != protocol.StatusQueued || got.ClosedAt != nil || got.CloseStatus != "" || got.CloseError != "" || s.ClosingBy(r.ID, "w1") {
+		closing, _ = s.ClosingBy(r.ID, "w1")
+		if got.Status != model.StatusQueued || got.ClosedAt != nil || got.CloseStatus != "" || got.CloseError != "" || closing {
 			t.Fatalf("retried (ok=%v) = %+v", ok, got)
 		}
 	}
@@ -272,7 +285,7 @@ func TestRetryRunCloseStates(t *testing.T) {
 		if _, err := s.RetryRun(id, "@start"); err != nil {
 			t.Fatal(id, err)
 		}
-		if got, _ := s.GetRun(id); got.Status != protocol.StatusQueued || got.ClosedAt != nil || got.CloseStatus != "" {
+		if got, _ := s.GetRun(id); got.Status != model.StatusQueued || got.ClosedAt != nil || got.CloseStatus != "" {
 			t.Fatalf("retried = %+v", got)
 		}
 	}

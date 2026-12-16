@@ -4,15 +4,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/attachments"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 
@@ -23,12 +22,18 @@ var ErrNotFound = errors.New("not found")
 
 var ErrConflict = errors.New("conflict")
 
+var ErrActiveRun = errors.New("an active run for this task already exists")
+
 type Store struct {
 	db       *sql.DB
 	OnChange func()
+	Now      func() time.Time
 }
 
-const schema = `
+var activeRunIndex = `CREATE UNIQUE INDEX IF NOT EXISTS runs_active_task ON runs(project, task_key)
+  WHERE ` + in("status", model.ActiveStatuses...) + `;`
+
+var schema = `
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
   project TEXT NOT NULL,
@@ -52,8 +57,7 @@ CREATE TABLE IF NOT EXISTS runs (
   lease_until INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS runs_project_status ON runs(project, status);
-CREATE UNIQUE INDEX IF NOT EXISTS runs_active_task ON runs(project, task_key)
-  WHERE status IN ('pending','queued','running');
+` + activeRunIndex + `
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL,
@@ -155,7 +159,7 @@ func Open(path string) (*Store, error) {
 		{"runs", "failure_kind", "TEXT NOT NULL DEFAULT ''"},
 		{"runs", "error_step", "TEXT NOT NULL DEFAULT ''"},
 		{"runs", "error_step_type", "TEXT NOT NULL DEFAULT ''"},
-		{"ingests", "source", "TEXT NOT NULL DEFAULT 'inbox'"},
+		{"ingests", "source", "TEXT NOT NULL DEFAULT '" + protocol.SourceInbox + "'"},
 		{"workers", "stats", "TEXT NOT NULL DEFAULT ''"},
 		{"workers", "config", "TEXT NOT NULL DEFAULT ''"},
 		{"ingests", "repo", "TEXT NOT NULL DEFAULT ''"},
@@ -181,25 +185,23 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrate %s.%s: %w", c.table, c.col, err)
 		}
 	}
-	if _, err := db.Exec(autopilotSchema); err != nil {
-		return nil, fmt.Errorf("migrate autopilot: %w", err)
+	for _, m := range []struct{ name, ddl string }{
+		{"autopilot", autopilotSchema},
+		{"usage", usageSchema},
+		{"queues", queueSchema},
+		{"pings", pingSchema},
+		{"changes", changesSchema},
+		{"devices", deviceSchema},
+	} {
+		if _, err := db.Exec(m.ddl); err != nil {
+			return nil, fmt.Errorf("migrate %s: %w", m.name, err)
+		}
 	}
-	if _, err := db.Exec(usageSchema); err != nil {
-		return nil, fmt.Errorf("migrate usage: %w", err)
+	st := &Store{db: db, Now: time.Now}
+	if err := st.migrateLimitOverrides(); err != nil {
+		return nil, fmt.Errorf("migrate autopilot limit overrides: %w", err)
 	}
-	if _, err := db.Exec(queueSchema); err != nil {
-		return nil, fmt.Errorf("migrate queues: %w", err)
-	}
-	if _, err := db.Exec(pingSchema); err != nil {
-		return nil, fmt.Errorf("migrate pings: %w", err)
-	}
-	if _, err := db.Exec(changesSchema); err != nil {
-		return nil, fmt.Errorf("migrate changes: %w", err)
-	}
-	if _, err := db.Exec(deviceSchema); err != nil {
-		return nil, fmt.Errorf("migrate devices: %w", err)
-	}
-	return &Store{db: db}, nil
+	return st, nil
 }
 
 func addColumn(db *sql.DB, table, col, def string) error {
@@ -233,20 +235,29 @@ func newID() string {
 	return time.Now().UTC().Format("060102") + "-" + hex.EncodeToString(b)
 }
 
-const runCols = `id, project, task_key, task_title, task_url, repo, status, current_step, waiting_for, message,
- worker_id, branch, pr_url, cost_usd, state, start_step, created_at, updated_at, lease_until, failure_kind, source,
- closed_at, close_status, close_comment, close_error, requires_os`
+func internalKey(id string) string {
+	if i := strings.LastIndex(id, "-"); i >= 0 && len(id)-i > 7 {
+		id = id[i+1 : i+7]
+	}
+	return model.InternalKeyPrefix + strings.ToUpper(id)
+}
 
-func scanRun(sc interface{ Scan(...any) error }) (*protocol.Run, error) {
+const (
+	runColsBefore = `id, project, task_key, task_title, task_url, repo, status, current_step, waiting_for, message,
+ worker_id, branch, pr_url, cost_usd, `
+	runColsAfter = `, start_step, created_at, updated_at, lease_until, failure_kind, source,
+ closed_at, close_status, close_comment, close_error, requires_os`
+	runCols     = runColsBefore + `state` + runColsAfter
+	runListCols = runColsBefore + `''` + runColsAfter
+)
+
+func scanRun(sc scanner) (*protocol.Run, error) {
 	var r protocol.Run
 	var state string
 	var c, u, l, closed int64
 	err := sc.Scan(&r.ID, &r.Project, &r.TaskKey, &r.TaskTitle, &r.TaskURL, &r.Repo, &r.Status, &r.CurrentStep,
 		&r.WaitingFor, &r.Message, &r.WorkerID, &r.Branch, &r.PRURL, &r.CostUSD, &state, &r.StartStep, &c, &u, &l, &r.FailureKind, &r.Source,
 		&closed, &r.CloseStatus, &r.CloseComment, &r.CloseError, &r.RequiresOS)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -264,13 +275,40 @@ func scanRun(sc interface{ Scan(...any) error }) (*protocol.Run, error) {
 	return &r, nil
 }
 
-func (s *Store) CreateRun(project, taskKey, title, url, repo, status string, taskJSON []byte) (*protocol.Run, error) {
+type NewRun struct {
+	Project string
+	Task    model.Task
+	Repo    string
+	Status  string
+	Source  string
+}
+
+func (s *Store) CreateRun(n NewRun) (*protocol.Run, error) {
+	run, err := s.createRun(n, false)
+	return run, err
+}
+
+func (s *Store) CreateRunIfUnseen(n NewRun) (*protocol.Run, error) {
+	run, err := s.createRun(n, true)
+	if errors.Is(err, ErrActiveRun) {
+		return nil, nil
+	}
+	return run, err
+}
+
+func (s *Store) createRun(n NewRun, unseenOnly bool) (*protocol.Run, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	id, err := insertRun(tx, project, taskKey, title, url, repo, status, taskJSON)
+	id, err := s.insertRun(tx, n, unseenOnly)
+	if errors.Is(err, ErrActiveRun) {
+		if err := s.commit(tx); err != nil {
+			return nil, err
+		}
+		return nil, ErrActiveRun
+	}
 	if err != nil || id == "" {
 		return nil, err
 	}
@@ -280,173 +318,110 @@ func (s *Store) CreateRun(project, taskKey, title, url, repo, status string, tas
 	return s.GetRun(id)
 }
 
-func insertRun(db execer, project, taskKey, title, url, repo, status string, taskJSON []byte) (string, error) {
-	now := time.Now().UnixMilli()
+func (s *Store) insertRun(db execer, n NewRun, unseenOnly bool) (string, error) {
+	first, err := s.markSeen(db, n.Project, n.Task.Key)
+	if err != nil || (unseenOnly && !first) {
+		return "", err
+	}
+	now := s.Now().UnixMilli()
 	id := newID()
-	requiresOS, failureKind, message := "", "", ""
-	var t struct {
-		Labels []string `json:"labels"`
-	}
-	if len(taskJSON) > 0 {
-		json.Unmarshal(taskJSON, &t)
-	}
-	if goos, err := model.RequiredOS(t.Labels); err != nil {
-		status, failureKind, message = protocol.StatusFailed, protocol.FailureTask, err.Error()
+	status, requiresOS, failureKind, message := n.Status, "", "", ""
+	if goos, err := model.RequiredOS(n.Task.Labels); err != nil {
+		status, failureKind, message = model.StatusFailed, protocol.FailureTask, err.Error()
 	} else {
 		requiresOS = goos
 	}
-	_, err := db.Exec(`INSERT INTO runs (id, project, task_key, task_title, task_url, repo, status, task_json, created_at, updated_at,
-		requires_os, failure_kind, message)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, project, taskKey, title, url, repo, status, string(taskJSON), now, now,
-		requiresOS, failureKind, message)
+	_, err = db.Exec(`INSERT INTO runs (id, project, task_key, task_title, task_url, repo, status, task_json, created_at, updated_at,
+		requires_os, failure_kind, message, source)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, n.Project, n.Task.Key, n.Task.Title, n.Task.URL, n.Repo, status, jsonCol(n.Task), now, now,
+		requiresOS, failureKind, message, n.Source)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return "", nil
-		}
-		return "", err
+		return "", activeRunErr(err)
 	}
-	if err := recordChange(db, ChangeRun, id); err != nil {
+	if err := s.recordChange(db, ChangeRun, id); err != nil {
 		return "", err
 	}
 	if message != "" {
-		if _, err := db.Exec(`INSERT INTO events (run_id, ts, step, kind, message) VALUES (?,?,?,?,?)`, id, now, "", "error", message); err != nil {
+		if err := s.insertEvent(db, id, protocol.Event{Kind: protocol.EventError, Message: message}); err != nil {
 			return "", err
 		}
 	}
 	return id, nil
 }
 
-func (s *Store) CreateRunIfUnseen(project, taskKey, title, url, repo, status string, taskJSON []byte) (run *protocol.Run, first bool, err error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, false, err
+func activeRunErr(err error) error {
+	if isUnique(err) {
+		return ErrActiveRun
 	}
-	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT OR IGNORE INTO seen_tasks (project, task_key, first_seen) VALUES (?,?,?)`,
-		project, taskKey, time.Now().UnixMilli())
-	if err != nil {
-		return nil, false, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, false, nil
-	}
-	id, err := insertRun(tx, project, taskKey, title, url, repo, status, taskJSON)
-	if err != nil {
-		return nil, false, err
-	}
-	if err := s.commit(tx); err != nil {
-		return nil, false, err
-	}
-	if id == "" {
-		return nil, true, nil
-	}
-	run, err = s.GetRun(id)
-	return run, true, err
+	return err
 }
 
-func (s *Store) MarkSeen(project, taskKey string) (bool, error) {
-	res, err := s.db.Exec(`INSERT OR IGNORE INTO seen_tasks (project, task_key, first_seen) VALUES (?,?,?)`,
-		project, taskKey, time.Now().UnixMilli())
+func (s *Store) markSeen(db execer, project, taskKey string) (bool, error) {
+	res, err := db.Exec(`INSERT OR IGNORE INTO seen_tasks (project, task_key, first_seen) VALUES (?,?,?)`,
+		project, taskKey, s.Now().UnixMilli())
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n == 1, nil
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
-func (s *Store) TaskJSON(runID string) ([]byte, error) {
-	var t string
-	err := s.db.QueryRow(`SELECT task_json FROM runs WHERE id=?`, runID).Scan(&t)
-	return []byte(t), err
+func (s *Store) RunTask(runID string) (model.Task, error) {
+	return queryOne(s.db, func(sc scanner) (model.Task, error) {
+		var t model.Task
+		return t, sc.Scan(jsonCol(&t))
+	}, `SELECT task_json FROM runs WHERE id=?`, runID)
 }
 
 func (s *Store) GetRun(id string) (*protocol.Run, error) {
-	return scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE id=?`, id))
+	return getRun(s.db, id)
 }
 
-func (s *Store) ListRuns(project, status string, limit int) ([]*protocol.Run, error) {
-	return s.ListRunsBy(project, status, "", limit)
+func getRun(db queryer, id string) (*protocol.Run, error) {
+	return queryOne(db, scanRun, `SELECT `+runCols+` FROM runs WHERE id=?`, id)
 }
 
-func (s *Store) ListRunsBy(project, status, source string, limit int) ([]*protocol.Run, error) {
-	q := `SELECT ` + runCols + ` FROM runs WHERE 1=1`
+func (s *Store) RunSummary(id string) (*protocol.Run, error) {
+	return queryOne(s.db, scanRun, `SELECT `+runListCols+` FROM runs WHERE id=?`, id)
+}
+
+func (s *Store) ListRuns(project, status, source string, limit int) ([]*protocol.Run, error) {
+	q := `SELECT ` + runListCols + ` FROM runs WHERE 1=1`
 	var args []any
 	if project != "" {
 		q += ` AND project=?`
 		args = append(args, project)
 	}
-	switch source {
-	case "":
-	case "manual":
-		q += ` AND source=''`
-	default:
-		q += ` AND source=?`
-		args = append(args, source)
-	}
+	q += sourceFilter(source, &args)
 	if status != "" {
 		q += ` AND status IN (` + placeholders(strings.Split(status, ","), &args) + `)`
 	}
 	if limit <= 0 {
 		limit = 200
 	}
-	q += ` ORDER BY updated_at DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*protocol.Run
-	for rows.Next() {
-		r, err := scanRun(rows)
-		if err != nil {
-			return nil, err
-		}
-		r.State = nil
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return queryAll(s.db, scanRun, q+` ORDER BY updated_at DESC LIMIT ?`, append(args, limit)...)
 }
 
 func (s *Store) ListOpenFailedRuns(project, source string) ([]*protocol.Run, error) {
-	q := `SELECT ` + runCols + ` FROM runs WHERE status=? AND closed_at=0`
-	args := []any{protocol.StatusFailed}
+	q := `SELECT ` + runListCols + ` FROM runs WHERE status=? AND closed_at=0`
+	args := []any{model.StatusFailed}
 	if project != "" {
 		q += ` AND project=?`
 		args = append(args, project)
 	}
-	switch source {
-	case "":
-	case "manual":
-		q += ` AND source=''`
-	default:
-		q += ` AND source=?`
-		args = append(args, source)
-	}
-	rows, err := s.db.Query(q+` ORDER BY updated_at`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*protocol.Run
-	for rows.Next() {
-		r, err := scanRun(rows)
-		if err != nil {
-			return nil, err
-		}
-		r.State = nil
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	q += sourceFilter(source, &args)
+	return queryAll(s.db, scanRun, q+` ORDER BY updated_at`, args...)
 }
 
-func placeholders(vals []string, args *[]any) string {
-	ph := make([]string, len(vals))
-	for i, v := range vals {
-		ph[i] = "?"
-		*args = append(*args, v)
+func sourceFilter(source string, args *[]any) string {
+	switch source {
+	case "":
+		return ""
+	case protocol.SourceManual:
+		return ` AND source=''`
 	}
-	return strings.Join(ph, ",")
+	*args = append(*args, source)
+	return ` AND source=?`
 }
 
 type Yield struct {
@@ -464,11 +439,7 @@ func (y Yield) yields(r *protocol.Run) bool {
 	return r.RequiresOS == "" || peers[r.RequiresOS]
 }
 
-func (s *Store) Lease(workerID, workerOS string, projects []string, leaseFor, stickyFor time.Duration, maxPerProject map[string]int) (*protocol.Run, error) {
-	return s.LeaseYielding(workerID, workerOS, projects, leaseFor, stickyFor, maxPerProject, Yield{})
-}
-
-func (s *Store) LeaseYielding(workerID, workerOS string, projects []string, leaseFor, stickyFor time.Duration, maxPerProject map[string]int, y Yield) (*protocol.Run, error) {
+func (s *Store) Lease(workerID, workerOS string, projects []string, leaseFor, stickyFor time.Duration, maxPerProject map[string]int, y Yield) (*protocol.Run, error) {
 	if len(projects) == 0 {
 		return nil, nil
 	}
@@ -477,9 +448,9 @@ func (s *Store) LeaseYielding(workerID, workerOS string, projects []string, leas
 		return nil, err
 	}
 	defer tx.Rollback()
-	now := time.Now()
+	now := s.Now()
 	var args []any
-	q := `SELECT ` + runCols + ` FROM runs WHERE status='queued' AND project IN (` + placeholders(projects, &args) + `)
+	q := `SELECT ` + runCols + ` FROM runs WHERE status=` + lit(model.StatusQueued) + ` AND project IN (` + placeholders(projects, &args) + `)
 	  AND (worker_id='' OR worker_id=? OR worker_id NOT IN (SELECT id FROM workers WHERE last_seen > ?)`
 	args = append(args, workerID, now.Add(-stickyFor).UnixMilli())
 	for _, p := range projects {
@@ -489,28 +460,18 @@ func (s *Store) LeaseYielding(workerID, workerOS string, projects []string, leas
 		}
 	}
 	q += `)`
-	if goos := strings.ToLower(strings.TrimSpace(workerOS)); goos != "" {
+	if workerOS != "" {
 		q += ` AND (requires_os='' OR requires_os=?)`
-		args = append(args, goos)
+		args = append(args, workerOS)
 	} else {
 		q += ` AND requires_os=''`
 	}
 	q += ` ORDER BY (worker_id=?) DESC, created_at ASC LIMIT 20`
 	args = append(args, workerID)
-	rows, err := tx.Query(q, args...)
+	cands, err := queryAll(tx, scanRun, q, args...)
 	if err != nil {
 		return nil, err
 	}
-	var cands []*protocol.Run
-	for rows.Next() {
-		r, err := scanRun(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		cands = append(cands, r)
-	}
-	rows.Close()
 	for _, r := range cands {
 		if r.WorkerID == workerID && r.StartStep == "" && y.Executing[r.ID] {
 			continue
@@ -520,7 +481,8 @@ func (s *Store) LeaseYielding(workerID, workerOS string, projects []string, leas
 		}
 		if max := maxPerProject[r.Project]; max > 0 {
 			var n int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM runs WHERE project=? AND status='running' AND waiting_for IN ('','slot')`, r.Project).Scan(&n); err != nil {
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM runs WHERE project=? AND status=`+lit(model.StatusRunning)+`
+				AND `+in("waiting_for", protocol.HoldingAgent...), r.Project).Scan(&n); err != nil {
 				return nil, err
 			}
 			if n >= max {
@@ -528,11 +490,11 @@ func (s *Store) LeaseYielding(workerID, workerOS string, projects []string, leas
 			}
 		}
 		lease := now.Add(leaseFor).UnixMilli()
-		if _, err := tx.Exec(`UPDATE runs SET status='running', waiting_for='', worker_id=?, lease_until=?, updated_at=? WHERE id=? AND status='queued'`,
-			workerID, lease, now.UnixMilli(), r.ID); err != nil {
+		if _, err := tx.Exec(`UPDATE runs SET status=`+lit(model.StatusRunning)+`, waiting_for='', worker_id=?, lease_until=?, updated_at=?
+			WHERE id=? AND status=`+lit(model.StatusQueued), workerID, lease, now.UnixMilli(), r.ID); err != nil {
 			return nil, err
 		}
-		if err := recordChange(tx, ChangeRun, r.ID); err != nil {
+		if err := s.recordChange(tx, ChangeRun, r.ID); err != nil {
 			return nil, err
 		}
 		if err := s.commit(tx); err != nil {
@@ -547,21 +509,22 @@ func (s *Store) RenewLeases(workerID string, runIDs []string, leaseFor time.Dura
 	if len(runIDs) == 0 {
 		return nil
 	}
-	args := []any{time.Now().Add(leaseFor).UnixMilli(), workerID}
-	_, err := s.db.Exec(`UPDATE runs SET lease_until=? WHERE worker_id=? AND status='running' AND id IN (`+placeholders(runIDs, &args)+`)`, args...)
+	args := []any{s.Now().Add(leaseFor).UnixMilli(), workerID}
+	_, err := s.db.Exec(`UPDATE runs SET lease_until=? WHERE worker_id=? AND status=`+lit(model.StatusRunning)+`
+		AND id IN (`+placeholders(runIDs, &args)+`)`, args...)
 	return err
 }
 
 var ErrNotLeased = errors.New("run not running on this worker")
 
 func (s *Store) RequeueForOS(id, workerID, goos string, requeue bool) error {
-	now := time.Now().UnixMilli()
-	q := `UPDATE runs SET requires_os=? WHERE id=? AND worker_id=? AND status='running'`
+	leased := ` WHERE id=? AND worker_id=? AND status=` + lit(model.StatusRunning)
+	q := `UPDATE runs SET requires_os=?` + leased
 	args := []any{goos, id, workerID}
 	if requeue {
-		q = `UPDATE runs SET requires_os=?, status='queued', worker_id='', waiting_for='', lease_until=0, message=?, updated_at=?
-			WHERE id=? AND worker_id=? AND status='running'`
-		args = []any{goos, "requires " + model.OSName(goos) + " worker", now, id, workerID}
+		q = `UPDATE runs SET requires_os=?, status=` + lit(model.StatusQueued) + `, worker_id='', waiting_for='', lease_until=0,
+			message=?, updated_at=?` + leased
+		args = []any{goos, "requires " + model.OSName(goos) + " worker", s.Now().UnixMilli(), id, workerID}
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -573,22 +536,15 @@ func (s *Store) RequeueForOS(id, workerID, goos string, requeue bool) error {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		var x string
-		if err := tx.QueryRow(`SELECT id FROM runs WHERE id=?`, id).Scan(&x); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		return ErrNotLeased
+		return missingOr(tx, "runs", id, ErrNotLeased)
 	}
 	if requeue {
 		msg := fmt.Sprintf("requires %s worker; returned to the queue by %s", model.OSName(goos), workerID)
-		if _, err := tx.Exec(`INSERT INTO events (run_id, ts, step, kind, message) VALUES (?,?,?,?,?)`, id, now, "", "info", msg); err != nil {
+		if err := s.insertEvent(tx, id, protocol.Event{Kind: protocol.EventInfo, Message: msg}); err != nil {
 			return err
 		}
 	}
-	if err := recordChange(tx, ChangeRun, id); err != nil {
+	if err := s.recordChange(tx, ChangeRun, id); err != nil {
 		return err
 	}
 	return s.commit(tx)
@@ -598,19 +554,19 @@ func (s *Store) ReclaimActive(workerID string, runIDs []string, leaseFor time.Du
 	if len(runIDs) == 0 {
 		return nil
 	}
-	args := []any{time.Now().Add(leaseFor).UnixMilli(), time.Now().UnixMilli(), workerID}
+	args := []any{s.Now().Add(leaseFor).UnixMilli(), s.Now().UnixMilli(), workerID}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	ids, err := updateReturningIDs(tx, `UPDATE runs SET status='running', lease_until=?, updated_at=?,
+	ids, err := updateReturningIDs(tx, `UPDATE runs SET status=`+lit(model.StatusRunning)+`, lease_until=?, updated_at=?,
 		message=CASE WHEN waiting_for='' THEN '' ELSE message END
-		WHERE worker_id=? AND status='queued' AND start_step='' AND id IN (`+placeholders(runIDs, &args)+`)`, args...)
+		WHERE worker_id=? AND status=`+lit(model.StatusQueued)+` AND start_step='' AND id IN (`+placeholders(runIDs, &args)+`)`, args...)
 	if err != nil || len(ids) == 0 {
 		return err
 	}
-	if err := recordChanges(tx, ChangeRun, ids); err != nil {
+	if err := s.recordChanges(tx, ChangeRun, ids); err != nil {
 		return err
 	}
 	return s.commit(tx)
@@ -621,20 +577,8 @@ func (s *Store) LostActive(workerID string, runIDs []string) ([]string, error) {
 		return nil, nil
 	}
 	var args []any
-	q := `SELECT id FROM runs WHERE id IN (` + placeholders(runIDs, &args) + `) AND NOT (worker_id=? AND status='running')`
-	args = append(args, workerID)
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var id string
-		rows.Scan(&id)
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	q := `SELECT id FROM runs WHERE id IN (` + placeholders(runIDs, &args) + `) AND NOT (worker_id=? AND status=` + lit(model.StatusRunning) + `)`
+	return queryAll(s.db, scanString, q, append(args, workerID)...)
 }
 
 func (s *Store) RequeueExpired() (int64, error) {
@@ -643,32 +587,33 @@ func (s *Store) RequeueExpired() (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	ids, err := updateReturningIDs(tx, `UPDATE runs SET status='queued',
+	now := s.Now().UnixMilli()
+	ids, err := updateReturningIDs(tx, `UPDATE runs SET status=`+lit(model.StatusQueued)+`,
 		message=CASE WHEN waiting_for='' THEN 'worker lease expired; requeued' ELSE message END, updated_at=?
-		WHERE status='running' AND lease_until < ?`, time.Now().UnixMilli(), time.Now().UnixMilli())
+		WHERE status=`+lit(model.StatusRunning)+` AND lease_until < ?`, now, now)
 	if err != nil || len(ids) == 0 {
 		return 0, err
 	}
-	if err := recordChanges(tx, ChangeRun, ids); err != nil {
+	if err := s.recordChanges(tx, ChangeRun, ids); err != nil {
 		return 0, err
 	}
 	return int64(len(ids)), s.commit(tx)
 }
 
 func (s *Store) UpdateRun(id, workerID string, u protocol.RunUpdate) error {
-	if !protocol.WorkerReportable(u.Status) {
+	if !model.WorkerReportable(u.Status) {
 		return fmt.Errorf("invalid run status %q", u.Status)
 	}
 	q := `UPDATE runs SET status=?, current_step=?, waiting_for=?, message=?, repo=CASE WHEN ?='' THEN repo ELSE ? END,
 		branch=?, pr_url=?, cost_usd=?, state=?, updated_at=?, start_step='', failure_kind=?, error_step=?, error_step_type=?
-		WHERE id=? AND worker_id=? AND status='running'`
+		WHERE id=? AND worker_id=? AND status=` + lit(model.StatusRunning)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(q, u.Status, u.CurrentStep, u.WaitingFor, u.Message, u.Repo, u.Repo, u.Branch, u.PRURL, u.CostUSD,
-		string(u.State), time.Now().UnixMilli(), u.FailureKind, u.ErrorStep, u.ErrorStepType, id, workerID)
+		string(u.State), s.Now().UnixMilli(), u.FailureKind, u.ErrorStep, u.ErrorStepType, id, workerID)
 	if err != nil {
 		return err
 	}
@@ -680,54 +625,32 @@ func (s *Store) UpdateRun(id, workerID string, u protocol.RunUpdate) error {
 		if err := tx.QueryRow(`SELECT project FROM runs WHERE id=?`, id).Scan(&project); err != nil {
 			return err
 		}
-		if err := insertCalls(tx, id, "", project, workerID, u.Calls); err != nil {
+		if err := s.insertCalls(tx, id, "", project, workerID, u.Calls); err != nil {
 			return err
 		}
 	}
-	if err := recordChange(tx, ChangeRun, id); err != nil {
+	if err := s.recordChange(tx, ChangeRun, id); err != nil {
 		return err
 	}
 	return s.commit(tx)
 }
 
-const setStatusSQL = `UPDATE runs SET status=?, start_step=CASE WHEN ?='' THEN start_step ELSE ? END, message=?, waiting_for='',
-		failure_kind='', error_step='', error_step_type='', ` + clearCloseSQL + `, updated_at=? WHERE id=?`
+const operatorStatusSQL = `status=?, message=?, waiting_for='', failure_kind='', error_step='', error_step_type='', ` +
+	clearCloseSQL + `, updated_at=?`
 
-var AnyStatus = []string{protocol.StatusPending, protocol.StatusQueued, protocol.StatusRunning,
-	protocol.StatusSucceeded, protocol.StatusFailed, protocol.StatusCancelled}
-
-func (s *Store) SetStatus(id string, from []string, status, startStep, message string) error {
+func (s *Store) SetStatus(id string, from []string, status, message string) error {
 	if len(from) == 0 {
 		return ErrConflict
 	}
-	args := []any{status, startStep, startStep, message, time.Now().UnixMilli(), id}
-	tx, err := s.db.Begin()
+	args := []any{status, message, s.Now().UnixMilli(), id}
+	n, err := s.execChange(ChangeRun, id, `UPDATE runs SET `+operatorStatusSQL+` WHERE id=? AND status IN (`+placeholders(from, &args)+`)`, args...)
 	if err != nil {
-		return err
+		return activeRunErr(err)
 	}
-	defer tx.Rollback()
-	res, err := tx.Exec(setStatusSQL+` AND status IN (`+placeholders(from, &args)+`)`, args...)
-	if err != nil {
-		return err
+	if n == 0 {
+		return missingOr(s.db, "runs", id, ErrConflict)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		if err := recordChange(tx, ChangeRun, id); err != nil {
-			return err
-		}
-		return s.commit(tx)
-	}
-	var one int
-	if err := tx.QueryRow(`SELECT 1 FROM runs WHERE id=?`, id).Scan(&one); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		return err
-	}
-	return ErrConflict
+	return nil
 }
 
 func (s *Store) RetryRun(id, startStep string) (int, error) {
@@ -744,27 +667,25 @@ func (s *Store) RetryRun(id, startStep string) (int, error) {
 		return 0, err
 	}
 	cleared, _ := res.RowsAffected()
-	now := time.Now().UnixMilli()
-	res, err = tx.Exec(setStatusSQL+` AND status IN (?, ?, ?) AND NOT (close_status='processing' AND close_lease_until >= ?)`,
-		protocol.StatusQueued, startStep, startStep, "retry", now, id,
-		protocol.StatusSucceeded, protocol.StatusFailed, protocol.StatusCancelled, now)
+	now := s.Now().UnixMilli()
+	res, err = tx.Exec(`UPDATE runs SET start_step=?, `+operatorStatusSQL+`
+		WHERE id=? AND `+in("status", model.TerminalStatuses...)+`
+		AND NOT (close_status=`+lit(protocol.CloseProcessing)+` AND close_lease_until >= ?)`,
+		startStep, model.StatusQueued, "retry", now, id, now)
 	if err != nil {
-		return 0, err
+		return 0, activeRunErr(err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		var status string
-		if err := tx.QueryRow(`SELECT status FROM runs WHERE id=?`, id).Scan(&status); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return 0, ErrNotFound
-			}
+		run, err := getRun(tx, id)
+		if err != nil {
 			return 0, err
 		}
-		if !protocol.Terminal(status) {
+		if !model.Terminal(run.Status) {
 			return 0, ErrConflict
 		}
 		return 0, ErrCloseInProgress
 	}
-	if err := recordChange(tx, ChangeRun, id); err != nil {
+	if err := s.recordChange(tx, ChangeRun, id); err != nil {
 		return 0, err
 	}
 	if err := s.commit(tx); err != nil {
@@ -776,34 +697,15 @@ func (s *Store) RetryRun(id, startStep string) (int, error) {
 var ErrRepoLocked = errors.New("run status does not allow changing repo")
 
 func (s *Store) SetRepo(id, repo string) error {
-	tx, err := s.db.Begin()
+	n, err := s.execChange(ChangeRun, id, `UPDATE runs SET repo=?, updated_at=? WHERE id=? AND `+in("status", model.StatusPending, model.StatusQueued),
+		repo, s.Now().UnixMilli(), id)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE runs SET repo=?, updated_at=? WHERE id=? AND status IN (?, ?)`,
-		repo, time.Now().UnixMilli(), id, protocol.StatusPending, protocol.StatusQueued)
-	if err != nil {
-		return err
+	if n == 0 {
+		return missingOr(s.db, "runs", id, ErrRepoLocked)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		if err := recordChange(tx, ChangeRun, id); err != nil {
-			return err
-		}
-		return s.commit(tx)
-	}
-	var x string
-	if err := tx.QueryRow(`SELECT id FROM runs WHERE id=?`, id).Scan(&x); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		return err
-	}
-	return ErrRepoLocked
+	return nil
 }
 
 func (s *Store) AddEvents(runID string, evs []protocol.Event) error {
@@ -812,50 +714,44 @@ func (s *Store) AddEvents(runID string, evs []protocol.Event) error {
 		return err
 	}
 	defer tx.Rollback()
-	st, err := tx.Prepare(`INSERT INTO events (run_id, ts, step, kind, message) VALUES (?,?,?,?,?)`)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
 	for _, e := range evs {
-		ts := e.TS
-		if ts.IsZero() {
-			ts = time.Now()
-		}
-		if _, err := st.Exec(runID, ts.UnixMilli(), e.Step, e.Kind, e.Message); err != nil {
+		if err := s.insertEvent(tx, runID, e); err != nil {
 			return err
 		}
 	}
 	return s.commit(tx)
 }
 
+func (s *Store) insertEvent(db execer, runID string, e protocol.Event) error {
+	ts := e.TS
+	if ts.IsZero() {
+		ts = s.Now()
+	}
+	_, err := db.Exec(`INSERT INTO events (run_id, ts, step, kind, message) VALUES (?,?,?,?,?)`, runID, ts.UnixMilli(), e.Step, e.Kind, e.Message)
+	return err
+}
+
+const eventCols = `id, run_id, ts, step, kind, message`
+
+func scanEvent(sc scanner) (protocol.Event, error) {
+	var e protocol.Event
+	var ts int64
+	err := sc.Scan(&e.ID, &e.RunID, &ts, &e.Step, &e.Kind, &e.Message)
+	e.TS = time.UnixMilli(ts).UTC()
+	return e, err
+}
+
 func (s *Store) Events(runID string, afterID int64, limit int) ([]protocol.Event, error) {
 	if limit <= 0 {
 		limit = 1000
 	}
-	rows, err := s.db.Query(`SELECT id, run_id, ts, step, kind, message FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT ?`, runID, afterID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []protocol.Event
-	for rows.Next() {
-		var e protocol.Event
-		var ts int64
-		if err := rows.Scan(&e.ID, &e.RunID, &ts, &e.Step, &e.Kind, &e.Message); err != nil {
-			return nil, err
-		}
-		e.TS = time.UnixMilli(ts).UTC()
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return queryAll(s.db, scanEvent, `SELECT `+eventCols+` FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT ?`, runID, afterID, limit)
 }
 
 func (s *Store) Decide(d protocol.Decision) (bool, error) {
-	ans, _ := json.Marshal(d.Answers)
 	n, err := s.execChange(ChangeRun, d.RunID, `INSERT INTO decisions (run_id, key, approved, comment, answers, changes, at) VALUES (?,?,?,?,?,?,?)
 		ON CONFLICT(run_id, key) DO NOTHING`,
-		d.RunID, d.Key, d.Approved, d.Comment, string(ans), d.Changes, time.Now().UnixMilli())
+		d.RunID, d.Key, d.Approved, d.Comment, jsonCol(d.Answers), d.Changes, s.Now().UnixMilli())
 	return n == 1, err
 }
 
@@ -871,26 +767,24 @@ func (s *Store) ClearCancel(runID string) error {
 
 func (s *Store) Control(runID string) (protocol.Control, error) {
 	c := protocol.Control{Decisions: map[string]protocol.Decision{}}
-	var x string
-	err := s.db.QueryRow(`SELECT run_id FROM cancels WHERE run_id=?`, runID).Scan(&x)
-	c.Cancelled = err == nil
-	rows, err := s.db.Query(`SELECT key, approved, comment, answers, changes, at FROM decisions WHERE run_id=?`, runID)
-	if err != nil {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM cancels WHERE run_id=?`, runID).Scan(&n); err != nil {
 		return c, err
 	}
-	defer rows.Close()
-	for rows.Next() {
+	c.Cancelled = n > 0
+	ds, err := queryAll(s.db, func(sc scanner) (protocol.Decision, error) {
 		var d protocol.Decision
 		var at int64
-		var ans string
-		if err := rows.Scan(&d.Key, &d.Approved, &d.Comment, &ans, &d.Changes, &at); err != nil {
-			return c, err
+		if err := sc.Scan(&d.Key, &d.Approved, &d.Comment, jsonCol(&d.Answers), &d.Changes, &at); err != nil {
+			return d, err
 		}
-		json.Unmarshal([]byte(ans), &d.Answers)
 		d.RunID, d.At = runID, time.UnixMilli(at).UTC()
+		return d, nil
+	}, `SELECT key, approved, comment, answers, changes, at FROM decisions WHERE run_id=?`, runID)
+	for _, d := range ds {
 		c.Decisions[d.Key] = d
 	}
-	return c, rows.Err()
+	return c, err
 }
 
 func (s *Store) CancelledActive(runIDs []string) ([]string, error) {
@@ -898,39 +792,31 @@ func (s *Store) CancelledActive(runIDs []string) ([]string, error) {
 		return nil, nil
 	}
 	var args []any
-	rows, err := s.db.Query(`SELECT run_id FROM cancels WHERE run_id IN (`+placeholders(runIDs, &args)+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var id string
-		rows.Scan(&id)
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return queryAll(s.db, scanString, `SELECT run_id FROM cancels WHERE run_id IN (`+placeholders(runIDs, &args)+`)`, args...)
 }
 
 func (s *Store) Heartbeat(id string, hb protocol.HeartbeatRequest) error {
-	p, _ := json.Marshal(hb.Projects)
-	a, _ := json.Marshal(hb.ActiveRuns)
-	st := ""
-	if hb.Stats != nil {
-		b, _ := json.Marshal(hb.Stats)
-		st = string(b)
+	p, err := jsonText(hb.Projects)
+	if err != nil {
+		return err
+	}
+	a, err := jsonText(hb.ActiveRuns)
+	if err != nil {
+		return err
 	}
 	cf := ""
 	if hb.Config != nil {
-		b, _ := json.Marshal(workerConfigs{Config: hb.Config, Base: hb.Base})
-		cf = string(b)
+		if cf, err = jsonText(workerConfigs{Config: hb.Config, Base: hb.Base}); err != nil {
+			return err
+		}
 	}
 	up := ""
 	if hb.Update != nil {
-		b, _ := json.Marshal(hb.Update)
-		up = string(b)
+		if up, err = jsonText(hb.Update); err != nil {
+			return err
+		}
 	}
-	now := time.Now()
+	now := s.Now()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -944,20 +830,20 @@ func (s *Store) Heartbeat(id string, hb protocol.HeartbeatRequest) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	cur := workerRow{hb.Hostname, string(p), string(a), hb.Capacity, hb.Version, cf, hb.OS, hb.Arch, hb.BinarySHA256, up}
+	cur := workerRow{hb.Hostname, p, a, hb.Capacity, hb.Version, cf, hb.OS, hb.Arch, hb.BinarySHA256, up}
 	changed := errors.Is(err, sql.ErrNoRows) || prev != cur || now.Sub(time.UnixMilli(ls)) >= protocol.WorkerOnlineWindow
 	if _, err := tx.Exec(`INSERT INTO workers (id, hostname, projects, active_runs, capacity, version, last_seen, stats, config, os, arch, binary_sha, update_status)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET hostname=excluded.hostname, projects=excluded.projects, active_runs=excluded.active_runs,
 		capacity=excluded.capacity, version=excluded.version, last_seen=excluded.last_seen, stats=excluded.stats, config=excluded.config,
 		os=excluded.os, arch=excluded.arch, binary_sha=excluded.binary_sha, update_status=excluded.update_status`,
-		id, hb.Hostname, string(p), string(a), hb.Capacity, hb.Version, now.UnixMilli(), st, cf, hb.OS, hb.Arch, hb.BinarySHA256, up); err != nil {
+		id, hb.Hostname, p, a, hb.Capacity, hb.Version, now.UnixMilli(), jsonCol(hb.Stats), cf, hb.OS, hb.Arch, hb.BinarySHA256, up); err != nil {
 		return err
 	}
 	if !changed {
 		return tx.Commit()
 	}
-	if err := recordChange(tx, ChangeWorker, id); err != nil {
+	if err := s.recordChange(tx, ChangeWorker, id); err != nil {
 		return err
 	}
 	return s.commit(tx)
@@ -976,6 +862,14 @@ func (s *Store) ForceUpdate(id string) (bool, error) {
 }
 
 func (s *Store) TakeForceUpdate(id string) (bool, error) {
+	var force bool
+	err := s.db.QueryRow(`SELECT update_force FROM workers WHERE id=?`, id).Scan(&force)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !force) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	n, err := s.execChange(ChangeWorker, id, `UPDATE workers SET update_force=0 WHERE id=? AND update_force=1`, id)
 	return n > 0, err
 }
@@ -985,239 +879,122 @@ type workerConfigs struct {
 	Base   *protocol.WorkerConfig `json:"base"`
 }
 
-func (s *Store) Workers(onlineWithin time.Duration) ([]protocol.Worker, error) {
-	settings, err := s.allWorkerSettings()
+func (s *Store) Workers() ([]protocol.Worker, error) {
+	now := s.Now()
+	settings, err := allSettings[protocol.WorkerSettings](s.db, workerSettings)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT id, hostname, projects, active_runs, capacity, version, last_seen, stats, config,
-		os, arch, binary_sha, update_status, update_force FROM workers ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []protocol.Worker
-	for rows.Next() {
+	return queryAll(s.db, func(sc scanner) (protocol.Worker, error) {
 		var w protocol.Worker
-		var p, a, st, cf, up string
+		var c workerConfigs
 		var ls int64
-		if err := rows.Scan(&w.ID, &w.Hostname, &p, &a, &w.Capacity, &w.Version, &ls, &st, &cf,
-			&w.OS, &w.Arch, &w.BinarySHA256, &up, &w.UpdateForce); err != nil {
-			return nil, err
+		if err := sc.Scan(&w.ID, &w.Hostname, jsonCol(&w.Projects), jsonCol(&w.ActiveRuns), &w.Capacity, &w.Version, &ls,
+			jsonCol(&w.Stats), jsonCol(&c), &w.OS, &w.Arch, &w.BinarySHA256, jsonCol(&w.Update), &w.UpdateForce); err != nil {
+			return w, err
 		}
-		if up != "" {
-			w.Update = &protocol.UpdateStatus{}
-			if json.Unmarshal([]byte(up), w.Update) != nil {
-				w.Update = nil
-			}
-		}
-		json.Unmarshal([]byte(p), &w.Projects)
-		json.Unmarshal([]byte(a), &w.ActiveRuns)
-		if st != "" {
-			w.Stats = &protocol.HostStats{}
-			if json.Unmarshal([]byte(st), w.Stats) != nil {
-				w.Stats = nil
-			}
-		}
-		if cf != "" {
-			var c workerConfigs
-			if json.Unmarshal([]byte(cf), &c) == nil {
-				w.Config, w.Base = c.Config, c.Base
-			}
-		}
+		w.Config, w.Base = c.Config, c.Base
 		w.Settings = settings[w.ID]
 		w.Applied = w.Config != nil && w.Config.SettingsVersion == w.Settings.Version
 		w.LastSeen = time.UnixMilli(ls).UTC()
-		w.Online = time.Since(w.LastSeen) < onlineWithin
-		out = append(out, w)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) allWorkerSettings() (map[string]protocol.WorkerSettings, error) {
-	rows, err := s.db.Query(`SELECT id, data FROM worker_settings`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]protocol.WorkerSettings{}
-	for rows.Next() {
-		var id, data string
-		if err := rows.Scan(&id, &data); err != nil {
-			return nil, err
-		}
-		var ws protocol.WorkerSettings
-		if err := json.Unmarshal([]byte(data), &ws); err != nil {
-			return nil, fmt.Errorf("worker %s settings: %w", id, err)
-		}
-		out[id] = ws
-	}
-	return out, rows.Err()
+		w.Online = now.Sub(w.LastSeen) < protocol.WorkerOnlineWindow
+		return w, nil
+	}, `SELECT id, hostname, projects, active_runs, capacity, version, last_seen, stats, config,
+		os, arch, binary_sha, update_status, update_force FROM workers ORDER BY id`)
 }
 
 func (s *Store) WorkerSettings(id string) (protocol.WorkerSettings, error) {
-	var ws protocol.WorkerSettings
-	var data string
-	err := s.db.QueryRow(`SELECT data FROM worker_settings WHERE id=?`, id).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ws, nil
-	}
-	if err != nil {
-		return ws, err
-	}
-	return ws, json.Unmarshal([]byte(data), &ws)
+	return getSettings[protocol.WorkerSettings](s.db, workerSettings, id)
 }
 
 func (s *Store) SetWorkerSettings(id string, ws protocol.WorkerSettings) (protocol.WorkerSettings, error) {
 	ws.Version, ws.UpdatedAt = "", time.Time{}
-	if ws.Capacity == nil && ws.AgentSlots == nil && ws.KeepAwake == nil && ws.AutoUpdate == nil && ws.Projects == nil && len(ws.Skills) == 0 && len(ws.MCPServers) == 0 {
-		_, err := s.execChange(ChangeWorker, id, `DELETE FROM worker_settings WHERE id=?`, id)
-		return protocol.WorkerSettings{}, err
+	if ws.Empty() {
+		return protocol.WorkerSettings{}, s.writeSettings(workerSettings, ChangeWorker, id, nil)
 	}
-	now := time.Now().UTC()
-	ws.Version = strconv.FormatInt(now.UnixNano(), 36)
-	ws.UpdatedAt = now
-	b, _ := json.Marshal(ws)
-	_, err := s.execChange(ChangeWorker, id, `INSERT INTO worker_settings (id, data, updated_at) VALUES (?,?,?)
-		ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at`, id, string(b), now.UnixMilli())
-	return ws, err
+	ws.Version, ws.UpdatedAt = s.newSettingsVersion()
+	return ws, s.writeSettings(workerSettings, ChangeWorker, id, ws)
 }
 
 func (s *Store) AllProjectSettings() (map[string]protocol.ProjectSettings, error) {
-	rows, err := s.db.Query(`SELECT id, data FROM project_settings`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]protocol.ProjectSettings{}
-	for rows.Next() {
-		var id, data string
-		if err := rows.Scan(&id, &data); err != nil {
-			return nil, err
-		}
-		var ps protocol.ProjectSettings
-		if err := json.Unmarshal([]byte(data), &ps); err != nil {
-			return nil, fmt.Errorf("project %s settings: %w", id, err)
-		}
-		out[id] = ps
-	}
-	return out, rows.Err()
+	return allSettings[protocol.ProjectSettings](s.db, projectSettings)
 }
 
 func (s *Store) ProjectSettings(id string) (protocol.ProjectSettings, error) {
-	var ps protocol.ProjectSettings
-	var data string
-	err := s.db.QueryRow(`SELECT data FROM project_settings WHERE id=?`, id).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ps, nil
-	}
-	if err != nil {
-		return ps, err
-	}
-	return ps, json.Unmarshal([]byte(data), &ps)
+	return getSettings[protocol.ProjectSettings](s.db, projectSettings, id)
 }
 
 func (s *Store) SetProjectSettings(id string, ps protocol.ProjectSettings) (protocol.ProjectSettings, error) {
 	ps.Normalize()
 	ps.Version, ps.UpdatedAt = "", time.Time{}
 	if ps.Empty() {
-		_, err := s.db.Exec(`DELETE FROM project_settings WHERE id=?`, id)
-		return protocol.ProjectSettings{}, err
+		return protocol.ProjectSettings{}, s.writeSettings(projectSettings, "", id, nil)
 	}
-	now := time.Now().UTC()
-	ps.Version = strconv.FormatInt(now.UnixNano(), 36)
-	ps.UpdatedAt = now
-	b, _ := json.Marshal(ps)
-	_, err := s.db.Exec(`INSERT INTO project_settings (id, data, updated_at) VALUES (?,?,?)
-		ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at`, id, string(b), now.UnixMilli())
-	return ps, err
+	ps.Version, ps.UpdatedAt = s.newSettingsVersion()
+	return ps, s.writeSettings(projectSettings, "", id, ps)
 }
 
 func (s *Store) StatusCounts(project string) (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT CASE WHEN status='failed' AND closed_at>0 THEN 'closed' ELSE status END AS st, COUNT(*)
+	type count struct {
+		status string
+		n      int
+	}
+	counts, err := queryAll(s.db, func(sc scanner) (count, error) {
+		var c count
+		return c, sc.Scan(&c.status, &c.n)
+	}, `SELECT CASE WHEN status=`+lit(model.StatusFailed)+` AND closed_at>0 THEN 'closed' ELSE status END AS st, COUNT(*)
 		FROM runs WHERE project=? GROUP BY st`, project)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := map[string]int{}
-	for rows.Next() {
-		var st string
-		var n int
-		rows.Scan(&st, &n)
-		out[st] = n
+	for _, c := range counts {
+		out[c.status] = c.n
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 const ingestCols = `id, project, title, briefing, labels, status, worker_id, task_key, task_url, run_id, error, created_at, updated_at, source, repo, title_auto`
 
-func scanIngest(sc interface{ Scan(...any) error }) (*protocol.Ingest, error) {
+func scanIngest(sc scanner) (*protocol.Ingest, error) {
 	var in protocol.Ingest
-	var labels string
 	var c, u int64
-	err := sc.Scan(&in.ID, &in.Project, &in.Title, &in.Briefing, &labels, &in.Status, &in.WorkerID, &in.TaskKey,
+	err := sc.Scan(&in.ID, &in.Project, &in.Title, &in.Briefing, jsonCol(&in.Labels), &in.Status, &in.WorkerID, &in.TaskKey,
 		&in.TaskURL, &in.RunID, &in.Error, &c, &u, &in.Source, &in.Repo, &in.TitleAuto)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
 	if err != nil {
 		return nil, err
 	}
-	json.Unmarshal([]byte(labels), &in.Labels)
 	in.CreatedAt, in.UpdatedAt = time.UnixMilli(c).UTC(), time.UnixMilli(u).UTC()
 	return &in, nil
 }
 
-func (s *Store) CreateIngest(project, title, briefing string, labels []string, source string) (*protocol.Ingest, error) {
-	return s.CreateIngestFrom(project, title, briefing, labels, source, "")
+type NewIngest struct {
+	Project, Title, Briefing string
+	Labels                   []string
+	Source                   string
+	Repo                     string
+	TitleAuto                bool
 }
 
-func (s *Store) CreateInboxIngest(project, title, briefing string, labels []string, titleAuto bool) (*protocol.Ingest, error) {
-	id, err := insertIngest(s.db, project, title, briefing, labels, protocol.SourceInbox, "")
-	if err != nil {
-		return nil, err
-	}
-	if titleAuto {
-		if _, err := s.db.Exec(`UPDATE ingests SET title_auto=1 WHERE id=?`, id); err != nil {
-			return nil, err
-		}
-	}
-	return s.GetIngest(id)
-}
-
-func (s *Store) CreateIngestFrom(project, title, briefing string, labels []string, source, repo string) (*protocol.Ingest, error) {
-	id, err := insertIngest(s.db, project, title, briefing, labels, source, repo)
+func (s *Store) CreateIngest(n NewIngest) (*protocol.Ingest, error) {
+	id, err := s.insertIngest(s.db, n)
 	if err != nil {
 		return nil, err
 	}
 	return s.GetIngest(id)
 }
 
-type execer interface {
-	Exec(query string, args ...any) (sql.Result, error)
-}
-
-type queryer interface {
-	execer
-	QueryRow(query string, args ...any) *sql.Row
-	Query(query string, args ...any) (*sql.Rows, error)
-}
-
-func insertIngest(db execer, project, title, briefing string, labels []string, source, repo string) (string, error) {
-	if source == "" {
-		source = protocol.SourceInbox
+func (s *Store) insertIngest(db execer, n NewIngest) (string, error) {
+	if n.Source == "" {
+		n.Source = protocol.SourceInbox
 	}
 	id := newID()
-	l, _ := json.Marshal(labels)
-	now := time.Now().UnixMilli()
-	_, err := db.Exec(`INSERT INTO ingests (id, project, title, briefing, labels, status, source, repo, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		id, project, title, briefing, string(l), "pending", source, repo, now, now)
+	now := s.Now().UnixMilli()
+	_, err := db.Exec(`INSERT INTO ingests (id, project, title, briefing, labels, status, source, repo, title_auto, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		id, n.Project, n.Title, n.Briefing, jsonCol(n.Labels), protocol.IngestPending, n.Source, n.Repo, n.TitleAuto, now, now)
 	return id, err
 }
 
 func (s *Store) GetIngest(id string) (*protocol.Ingest, error) {
-	return scanIngest(s.db.QueryRow(`SELECT `+ingestCols+` FROM ingests WHERE id=?`, id))
+	return queryOne(s.db, scanIngest, `SELECT `+ingestCols+` FROM ingests WHERE id=?`, id)
 }
 
 func (s *Store) ListIngests(project string, limit int) ([]*protocol.Ingest, error) {
@@ -1230,89 +1007,62 @@ func (s *Store) ListIngests(project string, limit int) ([]*protocol.Ingest, erro
 	if limit <= 0 {
 		limit = 100
 	}
-	q += ` ORDER BY created_at DESC, rowid DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*protocol.Ingest
-	for rows.Next() {
-		in, err := scanIngest(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, in)
-	}
-	return out, rows.Err()
+	return queryAll(s.db, scanIngest, q+` ORDER BY created_at DESC, rowid DESC LIMIT ?`, append(args, limit)...)
 }
 
 func (s *Store) ClaimIngests(workerID string, projects []string) ([]*protocol.Ingest, error) {
 	if len(projects) == 0 {
 		return nil, nil
 	}
-	now := time.Now()
+	now := s.Now()
 	args := []any{workerID, now.UnixMilli()}
 	ph := placeholders(projects, &args)
-	args = append(args, now.Add(-5*time.Minute).UnixMilli())
-	if _, err := s.db.Exec(`UPDATE ingests SET status='processing', worker_id=?, updated_at=?
-		WHERE project IN (`+ph+`) AND (status='pending' OR (status='processing' AND updated_at < ?))`, args...); err != nil {
+	args = append(args, now.Add(-ingestLease).UnixMilli())
+	if _, err := s.db.Exec(`UPDATE ingests SET status=`+lit(protocol.IngestProcessing)+`, worker_id=?, updated_at=?
+		WHERE project IN (`+ph+`) AND (status=`+lit(protocol.IngestPending)+`
+		OR (status=`+lit(protocol.IngestProcessing)+` AND updated_at < ?))`, args...); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT `+ingestCols+` FROM ingests WHERE status='processing' AND worker_id=? ORDER BY created_at`, workerID)
-	if err != nil {
-		return nil, err
+	list, err := queryAll(s.db, scanIngest, `SELECT `+ingestCols+` FROM ingests
+		WHERE status=`+lit(protocol.IngestProcessing)+` AND worker_id=? ORDER BY created_at`, workerID)
+	for _, in := range list {
+		in.InternalKey = internalKey(in.ID)
 	}
-	defer rows.Close()
-	var out []*protocol.Ingest
-	for rows.Next() {
-		in, err := scanIngest(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, in)
-	}
-	return out, rows.Err()
+	return list, err
 }
 
 func (s *Store) RenewIngests(workerID string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	args := []any{time.Now().UnixMilli(), workerID}
-	_, err := s.db.Exec(`UPDATE ingests SET updated_at=? WHERE worker_id=? AND status='processing' AND id IN (`+placeholders(ids, &args)+`)`, args...)
+	args := []any{s.Now().UnixMilli(), workerID}
+	_, err := s.db.Exec(`UPDATE ingests SET updated_at=? WHERE worker_id=? AND status=`+lit(protocol.IngestProcessing)+`
+		AND id IN (`+placeholders(ids, &args)+`)`, args...)
 	return err
 }
 
 func (s *Store) RenewIngestClaim(id, workerID string) error {
-	res, err := s.db.Exec(`UPDATE ingests SET updated_at=? WHERE id=? AND worker_id=? AND status='processing'`,
-		time.Now().UnixMilli(), id, workerID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("ingest %s not claimed by %s: %w", id, workerID, ErrNotFound)
-	}
-	return nil
+	res, err := s.db.Exec(`UPDATE ingests SET updated_at=? WHERE id=? AND worker_id=? AND status=`+lit(protocol.IngestProcessing),
+		s.Now().UnixMilli(), id, workerID)
+	return ingestClaimed(res, err, id, workerID)
 }
 
-func (s *Store) FinishIngest(id, workerID, taskKey, taskURL, runID, errMsg string) error {
-	return s.finishIngest(id, workerID, taskKey, taskURL, runID, errMsg, "")
+func (s *Store) FinishIngest(id, workerID, taskKey, taskURL, title string) error {
+	return s.endIngest(id, workerID, protocol.IngestDone, taskKey, taskURL, "", title)
 }
 
-func (s *Store) FinishIngestTitled(id, workerID, taskKey, taskURL, title string) error {
-	return s.finishIngest(id, workerID, taskKey, taskURL, "", "", title)
+func (s *Store) FailIngest(id, workerID, errMsg string) error {
+	return s.endIngest(id, workerID, protocol.IngestFailed, "", "", errMsg, "")
 }
 
-func (s *Store) finishIngest(id, workerID, taskKey, taskURL, runID, errMsg, title string) error {
-	status := "done"
-	if errMsg != "" {
-		status = "failed"
-	}
-	res, err := s.db.Exec(`UPDATE ingests SET status=?, task_key=?, task_url=?, run_id=?, error=?, title=CASE WHEN ?='' THEN title ELSE ? END, updated_at=?
-		WHERE id=? AND worker_id=? AND status='processing'`,
-		status, taskKey, taskURL, runID, errMsg, title, title, time.Now().UnixMilli(), id, workerID)
+func (s *Store) endIngest(id, workerID, status, taskKey, taskURL, errMsg, title string) error {
+	res, err := s.db.Exec(`UPDATE ingests SET status=?, task_key=?, task_url=?, run_id='', error=?, title=CASE WHEN ?='' THEN title ELSE ? END, updated_at=?
+		WHERE id=? AND worker_id=? AND status=`+lit(protocol.IngestProcessing),
+		status, taskKey, taskURL, errMsg, title, title, s.Now().UnixMilli(), id, workerID)
+	return ingestClaimed(res, err, id, workerID)
+}
+
+func ingestClaimed(res sql.Result, err error, id, workerID string) error {
 	if err != nil {
 		return err
 	}
@@ -1323,15 +1073,16 @@ func (s *Store) finishIngest(id, workerID, taskKey, taskURL, runID, errMsg, titl
 }
 
 func (s *Store) SetIngestRun(id, runID string) error {
-	_, err := s.db.Exec(`UPDATE ingests SET run_id=?, updated_at=? WHERE id=?`, runID, time.Now().UnixMilli(), id)
+	_, err := s.db.Exec(`UPDATE ingests SET run_id=?, updated_at=? WHERE id=?`, runID, s.Now().UnixMilli(), id)
 	return err
 }
 
 var ErrNotRetryable = errors.New("ingest not retryable")
 
-func (s *Store) MarkIngestRunFailed(id, taskJSON, errMsg string) error {
-	res, err := s.db.Exec(`UPDATE ingests SET status='run_failed', task_json=?, error=?, updated_at=? WHERE id=? AND status='done' AND run_id=''`,
-		taskJSON, errMsg, time.Now().UnixMilli(), id)
+func (s *Store) MarkIngestRunFailed(id string, t model.Task, errMsg string) error {
+	res, err := s.db.Exec(`UPDATE ingests SET status=`+lit(protocol.IngestRunFailed)+`, task_json=?, error=?, updated_at=?
+		WHERE id=? AND status=`+lit(protocol.IngestDone)+` AND run_id=''`,
+		jsonCol(t), errMsg, s.Now().UnixMilli(), id)
 	if err != nil {
 		return err
 	}
@@ -1341,57 +1092,56 @@ func (s *Store) MarkIngestRunFailed(id, taskJSON, errMsg string) error {
 	return nil
 }
 
-func (s *Store) BeginIngestRunRetry(id string) (*protocol.Ingest, []byte, error) {
-	res, err := s.db.Exec(`UPDATE ingests SET status='done', error='', updated_at=? WHERE id=? AND status='run_failed'`, time.Now().UnixMilli(), id)
+func (s *Store) BeginIngestRunRetry(id string) (*protocol.Ingest, model.Task, error) {
+	var t model.Task
+	tx, err := s.db.Begin()
 	if err != nil {
-		return nil, nil, err
+		return nil, t, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE ingests SET status=`+lit(protocol.IngestDone)+`, error='', updated_at=?
+		WHERE id=? AND status=`+lit(protocol.IngestRunFailed), s.Now().UnixMilli(), id)
+	if err != nil {
+		return nil, t, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, nil, ErrNotRetryable
+		return nil, t, ErrNotRetryable
+	}
+	if err := tx.QueryRow(`SELECT task_json FROM ingests WHERE id=?`, id).Scan(jsonCol(&t)); err != nil {
+		return nil, t, fmt.Errorf("ingest %s: stored task: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, t, err
 	}
 	in, err := s.GetIngest(id)
-	if err != nil {
-		return nil, nil, err
-	}
-	var tj string
-	if err := s.db.QueryRow(`SELECT task_json FROM ingests WHERE id=?`, id).Scan(&tj); err != nil {
-		return nil, nil, err
-	}
-	return in, []byte(tj), nil
+	return in, t, err
 }
 
 func (s *Store) ActiveRunForTask(project, taskKey string) (*protocol.Run, error) {
-	return scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE project=? AND task_key=? AND status IN ('pending','queued','running') ORDER BY created_at DESC LIMIT 1`, project, taskKey))
+	return activeRunForTask(s.db, project, taskKey)
+}
+
+func activeRunForTask(db queryer, project, taskKey string) (*protocol.Run, error) {
+	return queryOne(db, scanRun, `SELECT `+runCols+` FROM runs WHERE project=? AND task_key=? AND `+in("status", model.ActiveStatuses...)+`
+		ORDER BY created_at DESC LIMIT 1`, project, taskKey)
 }
 
 func (s *Store) RetryIngest(id string) error {
-	res, err := s.db.Exec(`UPDATE ingests SET status='pending', worker_id='', error='', updated_at=? WHERE id=? AND status='failed'`, time.Now().UnixMilli(), id)
+	res, err := s.db.Exec(`UPDATE ingests SET status=`+lit(protocol.IngestPending)+`, worker_id='', error='', updated_at=?
+		WHERE id=? AND status=`+lit(protocol.IngestFailed), s.Now().UnixMilli(), id)
 	if err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
+	if n, _ := res.RowsAffected(); n == 0 {
+		return missingOr(s.db, "ingests", id, ErrNotRetryable)
 	}
-	if n > 0 {
-		return nil
-	}
-	if _, err := s.GetIngest(id); err != nil {
-		return err
-	}
-	return ErrNotRetryable
-}
-
-func newAttachmentID() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	return "att_" + base64.RawURLEncoding.EncodeToString(b)
+	return nil
 }
 
 func (s *Store) CreateAttachment(project, name, mime string, data []byte) (*protocol.Attachment, error) {
-	id := newAttachmentID()
+	id := attachments.NewID()
 	sum := sha256.Sum256(data)
-	now := time.Now()
+	now := s.Now()
 	if _, err := s.db.Exec(`INSERT INTO attachments (id, project, name, mime, size, sha256, data, created_at) VALUES (?,?,?,?,?,?,?,?)`,
 		id, project, name, mime, len(data), hex.EncodeToString(sum[:]), data, now.UnixMilli()); err != nil {
 		return nil, err

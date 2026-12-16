@@ -22,10 +22,12 @@ allows only one running cycle per project.
   fail it concurrently, runs the callback through `CycleTx` and marks it done.
   It commits once: either all ingests, findings and the finish are stored, or
   none. Stale or concurrent results get 409.
-- The quota guard fails closed. `checkQuota` treats a reading as valid until
-  its `ResetsAt` (or `usageStaleAfter` without one) and as 0% afterwards. With
-  no percentage reading and no `budget_usd_per_day`, the reason is
-  `quota_unknown` and no cycle runs. `withCaps` adds the subscription's
+- The quota guard fails closed. `checkQuota` reads the 5-hour and 7-day
+  windows of the subscription's `quota.State` (`quota.Evaluate`), where a
+  reading is valid until its `ResetsAt` (or while `Usage.Fresh`, 5 h, without
+  one) and 0% afterwards. With no percentage reading and no
+  `budget_usd_per_day`, the reason is `quota_unknown` and no cycle runs. It
+  also applies `State.Blocked` and `Budget.Active` from the subscription's
   `ai.quota`; both limits block.
 - `startApp` refuses to start when the `ready` URL already answers (another
   process owns the port), requires the app to stay alive a moment after it is

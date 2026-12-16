@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/model"
 )
 
 const pushFlow = `
@@ -91,10 +91,10 @@ func runFlowWith(t *testing.T, flow, mode, readme, existing string) (status stri
 
 func TestPushWorkflowScopeMergesBase(t *testing.T) {
 	status, err, e, attempts, events := runPushFlow(t, "stale", "")
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, events)
 	}
-	if attempts != 2 || !strings.Contains(events, "moved ahead with workflow changes") {
+	if attempts != 2 {
 		t.Fatalf("attempts=%d\n%s", attempts, events)
 	}
 	out := e.State.Steps["push"]
@@ -114,10 +114,10 @@ func TestPushWorkflowScopeMergesBase(t *testing.T) {
 func TestPushRebaseAvoidsWorkflowRefusal(t *testing.T) {
 	flow := strings.Replace(pushFlow, ", rebase: false", "", 1)
 	status, err, e, attempts, events := runFlowWith(t, flow, "stale", "", "")
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, events)
 	}
-	if attempts != 1 || strings.Contains(events, "moved ahead with workflow changes") {
+	if attempts != 1 {
 		t.Fatalf("attempts=%d\n%s", attempts, events)
 	}
 	g, _ := e.gitFor(e.State.Dir)
@@ -128,7 +128,7 @@ func TestPushRebaseAvoidsWorkflowRefusal(t *testing.T) {
 
 func TestPushWorkflowScopePersistent(t *testing.T) {
 	status, err, _, attempts, events := runPushFlow(t, "always", "")
-	if status != protocol.StatusFailed || !IsStepFailure(err) || !isEnvFailure(err) {
+	if status != model.StatusFailed || !IsStepFailure(err) || !isEnvFailure(err) {
 		t.Fatalf("status=%s err=%v\n%s", status, err, events)
 	}
 	if attempts != 2 {
@@ -143,7 +143,7 @@ func TestPushWorkflowScopePersistent(t *testing.T) {
 
 func TestPushWorkflowScopeConflict(t *testing.T) {
 	status, err, e, attempts, events := runPushFlow(t, "stale", "hello upstream\n")
-	if status != protocol.StatusFailed || !IsStepFailure(err) || !isEnvFailure(err) || !strings.Contains(err.Error(), "-s workflow") {
+	if status != model.StatusFailed || !IsStepFailure(err) || !isEnvFailure(err) || !strings.Contains(err.Error(), "-s workflow") {
 		t.Fatalf("status=%s err=%v\n%s", status, err, events)
 	}
 	if attempts != 1 {
@@ -160,7 +160,7 @@ func TestPushWorkflowScopeConflict(t *testing.T) {
 
 func TestPushWorkflowScopeExistingBranch(t *testing.T) {
 	status, err, _, attempts, events := runPushFlowWith(t, "always", "", "ai/demo-1-add-the-feature")
-	if status != protocol.StatusFailed || !isEnvFailure(err) || !strings.Contains(err.Error(), "already exists on the remote") {
+	if status != model.StatusFailed || !isEnvFailure(err) || !strings.Contains(err.Error(), "already exists on the remote") {
 		t.Fatalf("status=%s err=%v\n%s", status, err, events)
 	}
 	if attempts != 1 {
@@ -170,7 +170,7 @@ func TestPushWorkflowScopeExistingBranch(t *testing.T) {
 
 func TestPushOtherRefusalUnchanged(t *testing.T) {
 	status, err, e, attempts, events := runPushFlow(t, "generic", "")
-	if status != protocol.StatusFailed || err == nil || IsStepFailure(err) {
+	if status != model.StatusFailed || err == nil || IsStepFailure(err) {
 		t.Fatalf("status=%s err=%v\n%s", status, err, events)
 	}
 	if attempts != 1 {

@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 type osEnv struct {
@@ -51,7 +53,7 @@ func newOSEnv(t *testing.T) *osEnv {
 			t.Fatalf("%s not loaded: %v", p, s.projects[p].err)
 		}
 	}
-	s.leaseWait = 10 * time.Millisecond
+	s.opts.leaseWait = 10 * time.Millisecond
 	e.s = s
 	e.ts = httptest.NewServer(s.routes())
 	t.Cleanup(e.ts.Close)
@@ -94,8 +96,7 @@ func (e *osEnv) lease(t *testing.T, who, goos string, projects ...string) *proto
 
 func (e *osEnv) create(t *testing.T, project, key string, labels ...string) *protocol.Run {
 	t.Helper()
-	tj, _ := json.Marshal(map[string]any{"key": key, "labels": labels})
-	r, err := e.s.store.CreateRun(project, key, "t", "", "", protocol.StatusQueued, tj)
+	r, err := e.s.store.CreateRun(store.NewRun{Project: project, Task: model.Task{Key: key, Labels: labels}, Status: model.StatusQueued})
 	if err != nil || r == nil {
 		t.Fatal(r, err)
 	}
@@ -125,7 +126,7 @@ func TestLeaseByOS(t *testing.T) {
 	if r := e.lease(t, "lin", "linux", "beta"); r != nil {
 		t.Fatalf("lin (linux) leased %+v", r)
 	}
-	if r := e.lease(t, "mac2", "darwin", "beta"); r == nil || r.ID != beta.ID {
+	if r := e.lease(t, "mac2", " Darwin", "beta"); r == nil || r.ID != beta.ID {
 		t.Fatalf("mac2: %+v", r)
 	}
 }
@@ -152,14 +153,14 @@ func TestRequeueOSEndpoint(t *testing.T) {
 			t.Fatalf("%s %v: %d, want %d", c.who, c.body, code, c.code)
 		}
 	}
-	if got, _ := e.s.store.GetRun(r.ID); got.Status != protocol.StatusRunning || got.RequiresOS != "linux" {
+	if got, _ := e.s.store.GetRun(r.ID); got.Status != model.StatusRunning || got.RequiresOS != "linux" {
 		t.Fatalf("after record = %+v", got)
 	}
 	if code := e.do(t, "lin", "POST", path, protocol.RequeueOSRequest{RequiresOS: "darwin"}, nil); code != 204 {
 		t.Fatalf("requeue: %d", code)
 	}
 	got, _ := e.s.store.GetRun(r.ID)
-	if got.Status != protocol.StatusQueued || got.WorkerID != "" || got.RequiresOS != "darwin" {
+	if got.Status != model.StatusQueued || got.WorkerID != "" || got.RequiresOS != "darwin" {
 		t.Fatalf("after requeue = %+v", got)
 	}
 	if code := e.do(t, "lin", "POST", path, protocol.RequeueOSRequest{RequiresOS: "darwin"}, nil); code != 409 {

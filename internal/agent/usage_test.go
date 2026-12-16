@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/quota"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
@@ -27,7 +28,7 @@ func rateInfo(t *testing.T, line string) json.RawMessage {
 }
 
 func TestParseRateLimitReal(t *testing.T) {
-	u := ParseRateLimit(rateInfo(t, realRateLimitEvent))
+	u := parseRateLimit(rateInfo(t, realRateLimitEvent))
 	if u == nil || !u.HasPct || u.Pct < 33.9 || u.Pct > 34.1 || u.Window != "five_hour" || u.Status != "allowed" ||
 		!u.ResetsAt.Equal(time.Unix(1796403000, 0)) {
 		t.Fatalf("usage = %+v", u)
@@ -35,7 +36,7 @@ func TestParseRateLimitReal(t *testing.T) {
 }
 
 func TestParseRateLimitHighestWindowAndStatus(t *testing.T) {
-	u := ParseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":100,"rateLimitType":"five_hour",
+	u := parseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":100,"rateLimitType":"five_hour",
 		"unifiedWindows":{"five_hour":{"utilization":0.10,"resetsAt":100},"seven_day":{"utilization":0.91,"resetsAt":900,"status":"allowed_warning"}}}`))
 	if u == nil || u.Window != "seven_day" || u.Pct < 90.9 || u.Status != "allowed_warning" || u.ResetsAt.Unix() != 900 {
 		t.Fatalf("usage = %+v", u)
@@ -43,14 +44,14 @@ func TestParseRateLimitHighestWindowAndStatus(t *testing.T) {
 }
 
 func TestParseRateLimitWithoutUtilization(t *testing.T) {
-	u := ParseRateLimit(json.RawMessage(`{"status":"rejected","resetsAt":1796403000,"rateLimitType":"five_hour"}`))
+	u := parseRateLimit(json.RawMessage(`{"status":"rejected","resetsAt":1796403000,"rateLimitType":"five_hour"}`))
 	if u == nil || u.HasPct || u.Status != "rejected" || u.ResetsAt.IsZero() {
 		t.Fatalf("usage = %+v", u)
 	}
-	if ParseRateLimit(json.RawMessage(`{}`)) != nil || ParseRateLimit(nil) != nil {
+	if parseRateLimit(json.RawMessage(`{}`)) != nil || parseRateLimit(nil) != nil {
 		t.Fatal("empty payload must yield nil")
 	}
-	if u := ParseRateLimit(json.RawMessage(`{"status":"allowed","utilization":0.55}`)); u == nil || math.Abs(u.Pct-55) > 1e-9 {
+	if u := parseRateLimit(json.RawMessage(`{"status":"allowed","utilization":0.55}`)); u == nil || math.Abs(u.Pct-55) > 1e-9 {
 		t.Fatalf("usage = %+v", u)
 	}
 }
@@ -80,7 +81,7 @@ func TestClaudeCodeEmitsUsage(t *testing.T) {
 }
 
 func TestParseRateLimitKeepsFiveHourWindow(t *testing.T) {
-	u := ParseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":900,"rateLimitType":"seven_day",
+	u := parseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":900,"rateLimitType":"seven_day",
 		"unifiedWindows":{"five_hour":{"utilization":0.10,"resetsAt":100,"status":"allowed"},"seven_day":{"utilization":0.91,"resetsAt":900,"status":"allowed_warning"}}}`))
 	if u == nil || u.Window != "seven_day" || u.ResetsAt.Unix() != 900 {
 		t.Fatalf("usage = %+v", u)
@@ -88,44 +89,44 @@ func TestParseRateLimitKeepsFiveHourWindow(t *testing.T) {
 	if u.FiveHourResetsAt.Unix() != 100 || u.FiveHourStatus != "allowed" {
 		t.Fatalf("five hour = %v %q", u.FiveHourResetsAt, u.FiveHourStatus)
 	}
-	u = ParseRateLimit(json.RawMessage(`{"status":"rejected","resetsAt":200,"rateLimitType":"five_hour"}`))
+	u = parseRateLimit(json.RawMessage(`{"status":"rejected","resetsAt":200,"rateLimitType":"five_hour"}`))
 	if u == nil || u.FiveHourResetsAt.Unix() != 200 || u.FiveHourStatus != "rejected" {
 		t.Fatalf("usage = %+v", u)
 	}
-	if u := ParseRateLimit(rateInfo(t, realRateLimitEvent)); u == nil || u.FiveHourResetsAt.Unix() != 1796403000 {
+	if u := parseRateLimit(rateInfo(t, realRateLimitEvent)); u == nil || u.FiveHourResetsAt.Unix() != 1796403000 {
 		t.Fatalf("real = %+v", u)
 	}
 }
 
 func TestParseRateLimitPerWindow(t *testing.T) {
-	u := ParseRateLimit(rateInfo(t, realRateLimitEvent))
+	u := parseRateLimit(rateInfo(t, realRateLimitEvent))
 	if !u.FiveHourHasPct || u.FiveHourPct < 33.9 || u.FiveHourPct > 34.1 || !u.SevenDayHasPct || u.SevenDayPct < 21.9 || u.SevenDayPct > 22.1 ||
 		u.SevenDayResetsAt.Unix() != 1796652000 || u.SevenDayStatus != "allowed" {
 		t.Fatalf("usage = %+v", u)
 	}
-	u = ParseRateLimit(json.RawMessage(`{"status":"allowed","rateLimitType":"five_hour","unifiedWindows":{
+	u = parseRateLimit(json.RawMessage(`{"status":"allowed","rateLimitType":"five_hour","unifiedWindows":{
 		"five_hour":{"utilization":0.10,"resetsAt":100},
 		"seven_day":{"utilization":0.40,"resetsAt":900,"status":"allowed"},
 		"seven_day_opus":{"utilization":0.75,"resetsAt":950,"status":"allowed_warning"}}}`))
 	if u.SevenDayPct != 75 || u.SevenDayResetsAt.Unix() != 950 || u.SevenDayStatus != "allowed_warning" || u.Pct != 75 || u.FiveHourPct != 10 {
 		t.Fatalf("usage = %+v", u)
 	}
-	u = ParseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":900,"rateLimitType":"seven_day","utilization":0.72}`))
+	u = parseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":900,"rateLimitType":"seven_day","utilization":0.72}`))
 	if !u.SevenDayHasPct || u.SevenDayPct != 72 || u.SevenDayResetsAt.Unix() != 900 || u.FiveHourHasPct {
 		t.Fatalf("usage = %+v", u)
 	}
-	u = ParseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":100,"rateLimitType":"five_hour","utilization":0.5}`))
+	u = parseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":100,"rateLimitType":"five_hour","utilization":0.5}`))
 	if !u.FiveHourHasPct || u.FiveHourPct != 50 || u.SevenDayHasPct {
 		t.Fatalf("usage = %+v", u)
 	}
-	u = ParseRateLimit(json.RawMessage(`{"status":"rejected","resetsAt":100,"rateLimitType":"seven_day"}`))
+	u = parseRateLimit(json.RawMessage(`{"status":"rejected","resetsAt":100,"rateLimitType":"seven_day"}`))
 	if u.SevenDayHasPct || u.FiveHourHasPct || u.SevenDayStatus != "rejected" {
 		t.Fatalf("usage = %+v", u)
 	}
 }
 
 func TestParseRateLimitTopLevelSevenDayKeepsMax(t *testing.T) {
-	u := ParseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":950,"rateLimitType":"seven_day_opus","utilization":0.80,
+	u := parseRateLimit(json.RawMessage(`{"status":"allowed","resetsAt":950,"rateLimitType":"seven_day_opus","utilization":0.80,
 		"unifiedWindows":{"seven_day":{"utilization":0.50,"resetsAt":900,"status":"allowed"}}}`))
 	if u.SevenDayPct != 80 || u.SevenDayResetsAt.Unix() != 950 {
 		t.Fatalf("usage = %+v", u)
@@ -144,7 +145,7 @@ func TestParseRateLimitUtilizationIsFraction(t *testing.T) {
 	}{{0, 0}, {0.01, 1}, {0.999, 99.9}, {1, 100}, {1.05, 105}, {1.5, 150}} {
 		v := strconv.FormatFloat(c.v, 'g', -1, 64)
 		for _, window := range []string{"five_hour", "seven_day"} {
-			u := ParseRateLimit(json.RawMessage(`{"status":"allowed","rateLimitType":"` + window + `","utilization":` + v + `}`))
+			u := parseRateLimit(json.RawMessage(`{"status":"allowed","rateLimitType":"` + window + `","utilization":` + v + `}`))
 			if u == nil || !u.HasPct || !near(u.Pct, c.want) {
 				t.Fatalf("top-level %s %s: %+v", window, v, u)
 			}
@@ -155,34 +156,34 @@ func TestParseRateLimitUtilizationIsFraction(t *testing.T) {
 				t.Fatalf("top-level seven_day %s: %+v", v, u)
 			}
 		}
-		u := ParseRateLimit(json.RawMessage(`{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":` + v + `,"resetsAt":100},"seven_day":{"utilization":` + v + `,"resetsAt":900}}}`))
+		u := parseRateLimit(json.RawMessage(`{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":` + v + `,"resetsAt":100},"seven_day":{"utilization":` + v + `,"resetsAt":900}}}`))
 		if u == nil || !u.FiveHourHasPct || !near(u.FiveHourPct, c.want) || !u.SevenDayHasPct || !near(u.SevenDayPct, c.want) || !near(u.Pct, c.want) {
 			t.Fatalf("windows %s: %+v", v, u)
 		}
 	}
-	u := ParseRateLimit(json.RawMessage(`{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":1.2,"resetsAt":100},"seven_day":{"utilization":0.9,"resetsAt":900}}}`))
+	u := parseRateLimit(json.RawMessage(`{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":1.2,"resetsAt":100},"seven_day":{"utilization":0.9,"resetsAt":900}}}`))
 	if u == nil || !near(u.FiveHourPct, 120) || !near(u.Pct, 120) || u.Window != "five_hour" || u.ResetsAt.Unix() != 100 {
 		t.Fatalf("over cap = %+v", u)
 	}
 }
 
 func TestParseRateLimitSchemaFixtures(t *testing.T) {
-	u := ParseRateLimit(rateInfo(t, schemaRateLimitEventOverCap))
+	u := parseRateLimit(rateInfo(t, schemaRateLimitEventOverCap))
 	if u == nil || !near(u.FiveHourPct, 105) || !near(u.Pct, 105) || u.Window != "five_hour" || u.Status != "rejected" ||
 		u.FiveHourStatus != "rejected" || !near(u.SevenDayPct, 40) {
 		t.Fatalf("over cap = %+v", u)
 	}
-	u = ParseRateLimit(rateInfo(t, schemaRateLimitEventTopLevel))
+	u = parseRateLimit(rateInfo(t, schemaRateLimitEventTopLevel))
 	if u == nil || !near(u.Pct, 91) || !near(u.FiveHourPct, 91) || u.Status != "allowed_warning" || u.SevenDayHasPct {
 		t.Fatalf("top-level = %+v", u)
 	}
 }
 
 func TestOverCapUtilizationBlocksQuota(t *testing.T) {
-	u := ParseRateLimit(json.RawMessage(`{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":1.05,"resetsAt":` +
+	u := parseRateLimit(json.RawMessage(`{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":1.05,"resetsAt":` +
 		strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10) + `,"status":"allowed"}}}`))
 	st := quota.Evaluate(quota.Input{Caps: quota.Caps{Max5hPct: 90}, Usage: u, Now: time.Now()})
-	if !st.Blocked || st.Window != quota.FiveHour || !st.FiveHour.Blocked || !near(st.FiveHour.Pct, 105) {
+	if !st.Blocked || st.Window != model.WindowFiveHour || !st.FiveHour.Blocked || !near(st.FiveHour.Pct, 105) {
 		t.Fatalf("state = %+v", st)
 	}
 }

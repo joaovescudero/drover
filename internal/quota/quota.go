@@ -8,14 +8,27 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 )
 
-const StaleAfter = 5 * time.Hour
-
 const BudgetWindow = 24 * time.Hour
 
 type Caps struct {
-	Max5hPct        float64 `json:"max_5h_pct,omitzero"`
-	Max7dPct        float64 `json:"max_7d_pct,omitzero"`
-	BudgetUSDPerDay float64 `json:"budget_usd_per_day,omitzero"`
+	Max5hPct        float64 `yaml:"max_5h_pct" json:"max_5h_pct"`
+	Max7dPct        float64 `yaml:"max_7d_pct" json:"max_7d_pct"`
+	BudgetUSDPerDay float64 `yaml:"budget_usd_per_day" json:"budget_usd_per_day"`
+}
+
+func (c Caps) Validate() error {
+	for _, f := range []struct {
+		name string
+		v    float64
+	}{{"max_5h_pct", c.Max5hPct}, {"max_7d_pct", c.Max7dPct}} {
+		if f.v < 0 || f.v > 100 {
+			return fmt.Errorf("%s: must be in (0,100] (0 or absent = no cap), got %g", f.name, f.v)
+		}
+	}
+	if c.BudgetUSDPerDay < 0 {
+		return fmt.Errorf("budget_usd_per_day: must be >= 0, got %g", c.BudgetUSDPerDay)
+	}
+	return nil
 }
 
 func (c Caps) Zero() bool { return c == Caps{} }
@@ -50,11 +63,20 @@ type Budget struct {
 	Until    time.Time `json:"until,omitzero"`
 }
 
+const inBudget = "budget"
+
 const (
-	FiveHour = "five_hour"
-	SevenDay = "seven_day"
-	InBudget = "budget"
+	SourceSubscription = "subscription"
+	SourceBudget       = "budget"
+	SourceUnknown      = "unknown"
 )
+
+func Expired(u *model.Usage, resetsAt, now time.Time) bool {
+	if resetsAt.IsZero() {
+		return !u.Fresh(now)
+	}
+	return !now.Before(resetsAt)
+}
 
 type State struct {
 	Subscription string       `json:"subscription"`
@@ -70,6 +92,7 @@ type State struct {
 	Detail       string       `json:"detail,omitempty"`
 	Usage        *model.Usage `json:"usage,omitempty"`
 	Spent        []Spend      `json:"spent,omitempty"`
+	SpentUnknown bool         `json:"spent_unknown,omitempty"`
 }
 
 type Spend struct {
@@ -82,6 +105,7 @@ type Input struct {
 	Caps         Caps
 	Usage        *model.Usage
 	Spent        []Spend
+	SpentUnknown bool
 	Now          time.Time
 }
 
@@ -102,7 +126,7 @@ func window(u *model.Usage, seven bool, now time.Time) Window {
 		}
 	} else {
 		w.Pct, has, at, w.Status = u.FiveHourPct, u.FiveHourHasPct, u.FiveHourResetsAt, u.FiveHourStatus
-		if !has && u.Window == FiveHour && u.HasPct {
+		if !has && u.Window == model.WindowFiveHour && u.HasPct {
 			w.Pct, has = u.Pct, true
 			if at.IsZero() {
 				at = u.ResetsAt
@@ -112,8 +136,7 @@ func window(u *model.Usage, seven bool, now time.Time) Window {
 			}
 		}
 	}
-	expired := (!at.IsZero() && !now.Before(at)) || (at.IsZero() && now.Sub(u.At) > StaleAfter)
-	if expired {
+	if Expired(u, at, now) {
 		return Window{Known: has}
 	}
 	w.Known, w.ResetsAt = has, at
@@ -125,21 +148,21 @@ func window(u *model.Usage, seven bool, now time.Time) Window {
 
 func Evaluate(in Input) State {
 	now := in.Now
-	st := State{Subscription: in.Subscription, Source: "unknown", Caps: in.Caps, Usage: in.Usage}
+	st := State{Subscription: in.Subscription, Source: SourceUnknown, Caps: in.Caps, Usage: in.Usage}
 	st.FiveHour = window(in.Usage, false, now)
 	st.SevenDay = window(in.Usage, true, now)
 	st.FiveHour.Max, st.SevenDay.Max = in.Caps.Max5hPct, in.Caps.Max7dPct
 	hasPct := in.Usage != nil && (in.Usage.HasPct || in.Usage.FiveHourHasPct || in.Usage.SevenDayHasPct)
 	if hasPct {
-		st.Source = "subscription"
+		st.Source = SourceSubscription
 	}
 	if in.Caps.BudgetUSDPerDay > 0 {
 		b := &Budget{Max: in.Caps.BudgetUSDPerDay, Active: !hasPct}
 		b.Spent24h, b.Until = spent(in.Spent, in.Caps.BudgetUSDPerDay, now)
 		if !hasPct {
-			st.Source = "budget"
+			st.Source = SourceBudget
 		}
-		if b.Active && b.Spent24h >= b.Max {
+		if b.Active && (in.SpentUnknown || b.Spent24h >= b.Max) {
 			b.Blocked = true
 		} else {
 			b.Until = time.Time{}
@@ -154,7 +177,7 @@ func Evaluate(in Input) State {
 			return
 		}
 		switch {
-		case w.Status == "rejected":
+		case w.Status == model.UsageRejected:
 			w.Blocked, st.Rejected = true, true
 			st.Detail = fmt.Sprintf("subscription quota exhausted (%s window)", label)
 		case w.Max > 0 && w.Known && w.Pct >= w.Max:
@@ -165,26 +188,26 @@ func Evaluate(in Input) State {
 		}
 		st.Blocked, st.Window, st.Until = true, name, w.ResetsAt
 	}
-	block(&st.SevenDay, SevenDay, "7-day")
-	block(&st.FiveHour, FiveHour, "5-hour")
+	block(&st.SevenDay, model.WindowSevenDay, "7-day")
+	block(&st.FiveHour, model.WindowFiveHour, "5-hour")
 	if !st.Blocked && st.Budget != nil && st.Budget.Blocked {
-		st.Blocked, st.Window, st.Until = true, InBudget, st.Budget.Until
+		st.Blocked, st.Window, st.Until = true, inBudget, st.Budget.Until
 		st.Detail = fmt.Sprintf("configured daily budget ($%.2f) reached: $%.2f in the last 24h", st.Budget.Max, st.Budget.Spent24h)
+		if in.SpentUnknown {
+			st.Detail = fmt.Sprintf("configured daily budget ($%.2f): spending of the last 24h unknown (could not read costs)", st.Budget.Max)
+		}
 	}
 	return st
 }
 
-func (s State) Message(loc *time.Location) string {
+func (s State) Message() string {
 	if !s.Blocked {
 		return ""
 	}
 	if s.Until.IsZero() {
 		return s.Detail + ", rechecking periodically"
 	}
-	if loc == nil {
-		loc = time.Local
-	}
-	return s.Detail + ", resumes at " + s.Until.In(loc).Format("2006-01-02 15:04 MST")
+	return s.Detail + ", resumes at " + s.Until.Local().Format("2006-01-02 15:04 MST")
 }
 
 func spent(costs []Spend, max float64, now time.Time) (float64, time.Time) {

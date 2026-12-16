@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
@@ -15,7 +16,7 @@ func dev(tok, kind, run string) Device {
 
 func deviceByToken(t *testing.T, s *Store, tok string) (Device, bool) {
 	t.Helper()
-	ds, err := s.ListDevices("")
+	ds, err := s.queryDevices("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +34,7 @@ func TestDeviceSchemaReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpsertDevice(dev("ab", protocol.DeviceKindDevice, ""), time.UnixMilli(1000)); err != nil {
+	if _, err := s.ReplaceDevice(dev("ab", protocol.DeviceKindDevice, ""), "", time.UnixMilli(1000)); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -50,27 +51,27 @@ func TestDeviceSchemaReopen(t *testing.T) {
 func TestUpsertDevice(t *testing.T) {
 	s := openTest(t)
 	t1, t2 := time.UnixMilli(1_000_000), time.UnixMilli(2_000_000)
-	if err := s.UpsertDevice(dev("ABCDEF", protocol.DeviceKindDevice, ""), t1); err != nil {
+	if _, err := s.ReplaceDevice(dev("abcdef", protocol.DeviceKindDevice, ""), "", t1); err != nil {
 		t.Fatal(err)
 	}
 	d, ok := deviceByToken(t, s, "abcdef")
 	if !ok {
-		t.Fatal("token not stored lowercase")
+		t.Fatal("token not stored")
 	}
 	if !d.CreatedAt.Equal(t1) || !d.LastSeenAt.Equal(t1) || !d.LastRegisteredAt.Equal(t1) {
 		t.Fatalf("timestamps = %+v", d)
 	}
 
-	run, err := s.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
 	up := dev("abcdef", protocol.DeviceKindLiveActivity, run.ID)
 	up.Platform, up.Environment, up.BundleID = protocol.DevicePlatformMacOS, protocol.DeviceEnvProduction, "com.example.mac"
-	if err := s.UpsertDevice(up, t2); err != nil {
+	if _, err := s.ReplaceDevice(up, "", t2); err != nil {
 		t.Fatal(err)
 	}
-	all, _ := s.ListDevices("")
+	all, _ := s.queryDevices("")
 	if len(all) != 1 {
 		t.Fatalf("rows = %d, want 1", len(all))
 	}
@@ -89,8 +90,8 @@ func TestUpsertDevice(t *testing.T) {
 
 func TestDeleteDevice(t *testing.T) {
 	s := openTest(t)
-	s.UpsertDevice(dev("aa", protocol.DeviceKindDevice, ""), time.Now())
-	if ok, err := s.DeleteDevice("AA"); err != nil || !ok {
+	s.ReplaceDevice(dev("aa", protocol.DeviceKindDevice, ""), "", time.Now())
+	if ok, err := s.DeleteDevice("aa"); err != nil || !ok {
 		t.Fatalf("delete = %v, %v", ok, err)
 	}
 	if ok, err := s.DeleteDevice("aa"); err != nil || ok {
@@ -109,10 +110,10 @@ func TestDeleteDeviceIfStale(t *testing.T) {
 		{reg, false},
 		{reg.Add(time.Millisecond), true},
 	} {
-		if err := s.UpsertDevice(dev("ff", protocol.DeviceKindDevice, ""), reg); err != nil {
+		if _, err := s.ReplaceDevice(dev("ff", protocol.DeviceKindDevice, ""), "", reg); err != nil {
 			t.Fatal(err)
 		}
-		ok, err := s.DeleteDeviceIfStale("FF", c.ts)
+		ok, err := s.DeleteDeviceIfStale("ff", c.ts)
 		if err != nil || ok != c.want {
 			t.Errorf("ts=%d: deleted=%v err=%v, want %v", c.ts.UnixMilli(), ok, err, c.want)
 		}
@@ -125,9 +126,9 @@ func TestDeleteDeviceIfStale(t *testing.T) {
 func TestSweepStaleDevices(t *testing.T) {
 	s := openTest(t)
 	now := time.Now()
-	s.UpsertDevice(dev("01", protocol.DeviceKindDevice, ""), now.Add(-61*24*time.Hour))
-	s.UpsertDevice(dev("02", protocol.DeviceKindPushToStart, ""), now.Add(-61*24*time.Hour))
-	s.UpsertDevice(dev("03", protocol.DeviceKindDevice, ""), now.Add(-59*24*time.Hour))
+	s.ReplaceDevice(dev("01", protocol.DeviceKindDevice, ""), "", now.Add(-61*24*time.Hour))
+	s.ReplaceDevice(dev("02", protocol.DeviceKindPushToStart, ""), "", now.Add(-61*24*time.Hour))
+	s.ReplaceDevice(dev("03", protocol.DeviceKindDevice, ""), "", now.Add(-59*24*time.Hour))
 	n, err := s.SweepStaleDevices(now.Add(-60 * 24 * time.Hour))
 	if err != nil || n != 2 {
 		t.Fatalf("sweep = %d, %v; want 2", n, err)
@@ -141,7 +142,7 @@ func TestDeleteFinishedLiveActivities(t *testing.T) {
 	s := openTest(t)
 	now := time.Now()
 	mk := func(key, status string, updated time.Time) string {
-		r, err := s.CreateRun("acme", key, "t", "", "", protocol.StatusQueued, nil)
+		r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: key, Title: "t"}, Status: model.StatusQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -150,18 +151,18 @@ func TestDeleteFinishedLiveActivities(t *testing.T) {
 		}
 		return r.ID
 	}
-	active := mk("A-1", protocol.StatusRunning, now.Add(-time.Hour))
-	recent := mk("A-2", protocol.StatusSucceeded, now.Add(-time.Minute))
-	old := mk("A-3", protocol.StatusFailed, now.Add(-time.Hour))
-	oldCancelled := mk("A-4", protocol.StatusCancelled, now.Add(-time.Hour))
+	active := mk("A-1", model.StatusRunning, now.Add(-time.Hour))
+	recent := mk("A-2", model.StatusSucceeded, now.Add(-time.Minute))
+	old := mk("A-3", model.StatusFailed, now.Add(-time.Hour))
+	oldCancelled := mk("A-4", model.StatusCancelled, now.Add(-time.Hour))
 	la := protocol.DeviceKindLiveActivity
-	s.UpsertDevice(dev("a1", la, active), now)
-	s.UpsertDevice(dev("a2", la, recent), now)
-	s.UpsertDevice(dev("a3", la, old), now)
-	s.UpsertDevice(dev("a4", la, oldCancelled), now)
-	s.UpsertDevice(dev("a5", la, "no-such-run"), now)
-	s.UpsertDevice(dev("d1", protocol.DeviceKindDevice, ""), now)
-	s.UpsertDevice(dev("p1", protocol.DeviceKindPushToStart, ""), now)
+	s.ReplaceDevice(dev("a1", la, active), "", now)
+	s.ReplaceDevice(dev("a2", la, recent), "", now)
+	s.ReplaceDevice(dev("a3", la, old), "", now)
+	s.ReplaceDevice(dev("a4", la, oldCancelled), "", now)
+	s.ReplaceDevice(dev("a5", la, "no-such-run"), "", now)
+	s.ReplaceDevice(dev("d1", protocol.DeviceKindDevice, ""), "", now)
+	s.ReplaceDevice(dev("p1", protocol.DeviceKindPushToStart, ""), "", now)
 
 	n, err := s.DeleteFinishedLiveActivities(now.Add(-10 * time.Minute))
 	if err != nil || n != 3 {
@@ -177,11 +178,14 @@ func TestDeleteFinishedLiveActivities(t *testing.T) {
 func TestListDevicesByKind(t *testing.T) {
 	s := openTest(t)
 	now := time.Now()
-	s.UpsertDevice(dev("01", protocol.DeviceKindDevice, ""), now)
-	s.UpsertDevice(dev("02", protocol.DeviceKindPushToStart, ""), now)
-	s.UpsertDevice(dev("03", protocol.DeviceKindDevice, ""), now)
-	for kind, want := range map[string]int{"": 3, "device": 2, "pushtostart": 1, "liveactivity": 0} {
-		ds, err := s.ListDevices(kind)
+	s.ReplaceDevice(dev("01", protocol.DeviceKindDevice, ""), "", now)
+	s.ReplaceDevice(dev("02", protocol.DeviceKindPushToStart, ""), "", now)
+	s.ReplaceDevice(dev("03", protocol.DeviceKindDevice, ""), "", now)
+	other := dev("04", protocol.DeviceKindDevice, "")
+	other.BundleID = "com.other.app"
+	s.ReplaceDevice(other, "", now)
+	for kind, want := range map[string]int{"device": 2, "pushtostart": 1, "liveactivity": 0} {
+		ds, err := s.ListDevices(kind, "com.example.app")
 		if err != nil || len(ds) != want {
 			t.Errorf("ListDevices(%q) = %d, %v; want %d", kind, len(ds), err, want)
 		}
@@ -192,11 +196,11 @@ func TestReplaceDevice(t *testing.T) {
 	s := openTest(t)
 	la := protocol.DeviceKindLiveActivity
 	for _, d := range []Device{dev("a1", la, "r1"), dev("b1", la, "r2"), dev("c1", protocol.DeviceKindDevice, "")} {
-		if err := s.UpsertDevice(d, time.UnixMilli(1000)); err != nil {
+		if _, err := s.ReplaceDevice(d, "", time.UnixMilli(1000)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	ok, err := s.ReplaceDevice(dev("A2", la, "r1"), "A1", time.UnixMilli(5000))
+	ok, err := s.ReplaceDevice(dev("a2", la, "r1"), "a1", time.UnixMilli(5000))
 	if err != nil || !ok {
 		t.Fatalf("replace: %v %v", ok, err)
 	}
@@ -229,9 +233,9 @@ func TestReplaceDevice(t *testing.T) {
 func TestListLiveActivitiesCreatedBefore(t *testing.T) {
 	s := openTest(t)
 	la := protocol.DeviceKindLiveActivity
-	s.UpsertDevice(dev("a1", la, "r1"), time.UnixMilli(1000))
-	s.UpsertDevice(dev("b1", la, "r2"), time.UnixMilli(3000))
-	s.UpsertDevice(dev("c1", protocol.DeviceKindPushToStart, ""), time.UnixMilli(1000))
+	s.ReplaceDevice(dev("a1", la, "r1"), "", time.UnixMilli(1000))
+	s.ReplaceDevice(dev("b1", la, "r2"), "", time.UnixMilli(3000))
+	s.ReplaceDevice(dev("c1", protocol.DeviceKindPushToStart, ""), "", time.UnixMilli(1000))
 	ds, err := s.ListLiveActivitiesCreatedBefore(time.UnixMilli(2000))
 	if err != nil || len(ds) != 1 || ds[0].Token != "a1" || ds[0].RunID != "r1" {
 		t.Fatalf("%+v %v", ds, err)

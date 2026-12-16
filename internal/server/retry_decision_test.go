@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/client"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/store"
 	"github.com/joaovescudero/drover/internal/worker"
@@ -119,7 +120,7 @@ func (h *retryHarness) events() string {
 
 func waitingAt(kind, key string) func(d retryDetail) bool {
 	return func(d retryDetail) bool {
-		return d.Run.Status == protocol.StatusRunning && d.Run.WaitingFor == kind && d.ApprovalKey == key && d.DecisionPending == nil
+		return d.Run.Status == model.StatusRunning && d.Run.WaitingFor == kind && d.ApprovalKey == key && d.DecisionPending == nil
 	}
 }
 
@@ -135,12 +136,12 @@ steps:
 	h.decide(protocol.Decision{Approved: true, Comment: "pre ok"})
 	h.waitFor("first approval", waitingAt("approval", "gate#1"))
 	h.decide(protocol.Decision{Approved: false, Comment: "nope"})
-	d := h.waitFor("rejection", func(d retryDetail) bool { return d.Run.Status == protocol.StatusFailed })
+	d := h.waitFor("rejection", func(d retryDetail) bool { return d.Run.Status == model.StatusFailed })
 	if !strings.Contains(d.Run.Message, "nope") {
 		t.Fatalf("failure message = %q", d.Run.Message)
 	}
 
-	blocker, err := h.s.store.CreateRun("acme", "ACME-1", "t", "", "", protocol.StatusPending, nil)
+	blocker, err := h.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "ACME-1", Title: "t"}, Status: model.StatusPending})
 	if err != nil || blocker == nil {
 		t.Fatalf("create blocker: %v", err)
 	}
@@ -150,7 +151,7 @@ steps:
 	if c, _ := h.s.store.Control(h.runID); len(c.Decisions) != 2 {
 		t.Fatalf("failed retry deleted decisions: %+v", c)
 	}
-	if err := h.s.store.SetStatus(blocker.ID, store.AnyStatus, protocol.StatusCancelled, "", "test"); err != nil {
+	if err := h.s.store.SetStatus(blocker.ID, anyStatus, model.StatusCancelled, "test"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -170,13 +171,13 @@ steps:
 		t.Fatalf("retried run did not keep waiting: status=%s waiting=%s msg=%q", d.Run.Status, d.Run.WaitingFor, d.Run.Message)
 	}
 	h.decide(protocol.Decision{Key: "gate#1", Approved: true, Comment: "ok now"})
-	h.waitFor("success", func(d retryDetail) bool { return d.Run.Status == protocol.StatusSucceeded })
+	h.waitFor("success", func(d retryDetail) bool { return d.Run.Status == model.StatusSucceeded })
 
 	ev := h.events()
 	if strings.Contains(ev, "stale") {
 		t.Errorf("stale decision logged:\n%s", ev)
 	}
-	for _, want := range []string{"gate#1 rejected: nope", "retry from @start", "previous decisions cleared (2)", "gate#1 approved: ok now", "approved: ok now"} {
+	for _, want := range []string{"gate#1 rejected: nope", "retry from start", "previous decisions cleared (2)", "gate#1 approved: ok now", "approved: ok now"} {
 		if !strings.Contains(ev, want) {
 			t.Errorf("events missing %q:\n%s", want, ev)
 		}
@@ -193,7 +194,7 @@ steps:
 `)
 	h.waitFor("first approval", waitingAt("approval", "gate#1"))
 	h.decide(protocol.Decision{Approved: true, Comment: "first"})
-	d := h.waitFor("later failure", func(d retryDetail) bool { return d.Run.Status == protocol.StatusFailed })
+	d := h.waitFor("later failure", func(d retryDetail) bool { return d.Run.Status == model.StatusFailed })
 	if d.Run.CurrentStep != "boom" {
 		t.Fatalf("failed at %q: %q", d.Run.CurrentStep, d.Run.Message)
 	}
@@ -206,7 +207,7 @@ steps:
 			d.Run.Status, d.Run.CurrentStep, d.Run.WaitingFor)
 	}
 	h.decide(protocol.Decision{Approved: true, Comment: "second"})
-	h.waitFor("success", func(d retryDetail) bool { return d.Run.Status == protocol.StatusSucceeded })
+	h.waitFor("success", func(d retryDetail) bool { return d.Run.Status == model.StatusSucceeded })
 	if ev := h.events(); !strings.Contains(ev, "previous decisions cleared (1)") {
 		t.Errorf("events missing cleared notice:\n%s", ev)
 	}
@@ -220,7 +221,7 @@ steps:
 `)
 	h.waitFor("questions", waitingAt("input", "ask#1"))
 	h.decide(protocol.Decision{Approved: false, Comment: "out of scope"})
-	h.waitFor("rejection", func(d retryDetail) bool { return d.Run.Status == protocol.StatusFailed })
+	h.waitFor("rejection", func(d retryDetail) bool { return d.Run.Status == model.StatusFailed })
 
 	h.retry("")
 	h.waitFor("questions after retry", waitingAt("input", "ask#1"))
@@ -229,7 +230,7 @@ steps:
 		t.Fatalf("retried ask did not wait: status=%s waiting=%s msg=%q", d.Run.Status, d.Run.WaitingFor, d.Run.Message)
 	}
 	h.decide(protocol.Decision{Approved: true, Answers: []string{"home"}})
-	h.waitFor("success", func(d retryDetail) bool { return d.Run.Status == protocol.StatusSucceeded })
+	h.waitFor("success", func(d retryDetail) bool { return d.Run.Status == model.StatusSucceeded })
 	if ev := h.events(); !strings.Contains(ev, "pages: home") {
 		t.Errorf("events missing answer:\n%s", ev)
 	}

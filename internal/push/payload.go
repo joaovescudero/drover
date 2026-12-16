@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"unicode/utf8"
+
+	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 const MaxPayload = 4096
 
 const (
-	EventApproval  = "approval"
-	EventInput     = "input"
 	EventFailed    = "failed"
 	EventSucceeded = "succeeded"
 )
@@ -31,16 +31,12 @@ type Message struct {
 
 func Category(event string) string {
 	switch event {
-	case EventApproval:
+	case protocol.WaitingApproval:
 		return CategoryApproval
-	case EventInput:
+	case protocol.WaitingInput:
 		return CategoryInput
 	}
 	return CategoryRunStatus
-}
-
-func WaitsForPerson(event string) bool {
-	return event == EventApproval || event == EventInput
 }
 
 type alert struct {
@@ -66,7 +62,7 @@ func Payload(m Message) ([]byte, error) {
 		APS:   aps{Alert: alert{Title: m.Title, Body: m.Body}, Sound: "default", Category: Category(m.Event)},
 		RunID: m.RunID, Event: m.Event,
 	}
-	if WaitsForPerson(m.Event) {
+	if protocol.WaitsForPerson(m.Event) {
 		p.ApprovalKey = m.ApprovalKey
 	}
 	b, err := encode(p)

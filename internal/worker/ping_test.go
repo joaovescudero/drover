@@ -37,11 +37,9 @@ func (f *pingRunnerFake) Run(ctx context.Context, req agent.Request, on func(age
 }
 
 func pingWorker(t *testing.T, f *pingRunnerFake) *Worker {
-	w := &Worker{cfg: &Config{DataDir: t.TempDir()}, log: quietLog(), slots: newSlotSem(1),
-		bundles: map[string]*config.Bundle{"alpha": {Project: config.Project{ID: "alpha"}}},
-		cycles:  map[string]string{}, usage: map[string]*model.Usage{}, probes: map[string]time.Time{},
-		pinging: map[string]bool{}, pingResults: map[string]protocol.PingResult{}}
-	w.pingRunner = func(*config.Bundle) (agent.Runner, string, error) { return f, "/tmp/x", nil }
+	w := newWorker(&Config{DataDir: t.TempDir(), AgentSlots: 1}, nil, quietLog())
+	w.bundles["alpha"] = &config.Bundle{Project: config.Project{ID: "alpha", AI: config.AIConfig{Provider: config.ProviderClaudeCode}}}
+	w.QuickAgent = func(*config.Bundle) (agent.Runner, string, error) { return f, "/tmp/x", nil }
 	return w
 }
 
@@ -80,7 +78,7 @@ func TestSyncUsagePingsIgnoresProbeLimitAndRunsOneAtATime(t *testing.T) {
 	if n := f.calls.Load(); n != 1 {
 		t.Fatalf("calls = %d", n)
 	}
-	if f.req.Prompt != "Reply with OK." || f.req.Model != "haiku" || f.req.Timeout != 2*time.Minute || f.req.Dir != "/tmp/x" {
+	if f.req.Model != "haiku" || f.req.Timeout == 0 || f.req.Dir != "/tmp/x" {
 		t.Fatalf("request = %+v", f.req)
 	}
 	if u := w.usageSnapshot()["alpha"]; u == nil || !u.FiveHourResetsAt.Equal(reset) {

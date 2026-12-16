@@ -2,6 +2,8 @@ package attachments
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,9 +27,18 @@ func Ext(mime string) string {
 	return "bin"
 }
 
+const idPrefix = "att_"
+
+func NewID() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return idPrefix + base64.RawURLEncoding.EncodeToString(b)
+}
+
 var (
-	refRe   = regexp.MustCompile(`attachment:(att_[A-Za-z0-9_-]+)`)
-	parenRe = regexp.MustCompile(`\(attachment:(att_[A-Za-z0-9_-]+)\)`)
+	idPattern = `(` + idPrefix + `[A-Za-z0-9_-]+)`
+	refRe     = regexp.MustCompile(`attachment:` + idPattern)
+	parenRe   = regexp.MustCompile(`\(attachment:` + idPattern + `\)`)
 )
 
 func IDs(text string) []string {
@@ -42,7 +53,7 @@ func IDs(text string) []string {
 	return out
 }
 
-func Marker(id string) string { return "<!-- drover:attachment:" + id + " -->" }
+func marker(id string) string { return "<!-- drover:attachment:" + id + " -->" }
 
 func Ref(name, id string) string { return "![" + name + "](attachment:" + id + ")" }
 
@@ -53,7 +64,7 @@ func RewriteLinks(text string, paths map[string]string) string {
 		if !ok {
 			return m
 		}
-		return "(" + p + ")" + Marker(id)
+		return "(" + p + ")" + marker(id)
 	})
 }
 

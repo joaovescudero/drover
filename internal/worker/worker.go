@@ -1,39 +1,38 @@
 package worker
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"mime"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/agent"
 	"github.com/joaovescudero/drover/internal/attachments"
+	"github.com/joaovescudero/drover/internal/buildinfo"
 	"github.com/joaovescudero/drover/internal/client"
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/engine"
 	"github.com/joaovescudero/drover/internal/hoststats"
+	"github.com/joaovescudero/drover/internal/httpapi"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/quota"
 	"github.com/joaovescudero/drover/internal/secrets"
+	"github.com/joaovescudero/drover/internal/textutil"
 	"github.com/joaovescudero/drover/internal/tracker"
 	"github.com/joaovescudero/drover/internal/vcs"
 	"github.com/joaovescudero/drover/internal/workspace"
 
 	"gopkg.in/yaml.v3"
 )
-
-var Version = "dev"
 
 type Config struct {
 	Server            string        `yaml:"server"`
@@ -50,6 +49,8 @@ type Config struct {
 	ResultBackoff     time.Duration `yaml:"-"`
 }
 
+const DefaultDataDir = "~/.drover"
+
 func LoadConfig(path string) (*Config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -61,21 +62,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	home, _ := os.UserHomeDir()
-	if c.DataDir == "" {
-		c.DataDir = filepath.Join(home, ".drover")
-	}
-	if strings.HasPrefix(c.DataDir, "~/") {
-		c.DataDir = filepath.Join(home, c.DataDir[2:])
-	}
+	c.DataDir = textutil.ExpandHome(cmp.Or(c.DataDir, DefaultDataDir))
 	if !filepath.IsAbs(c.DataDir) {
 		c.DataDir = filepath.Join(filepath.Dir(path), c.DataDir)
-	}
-	if c.Capacity == 0 {
-		c.Capacity = 10
-	}
-	if c.AgentSlots == 0 {
-		c.AgentSlots = 2
 	}
 	return &c, nil
 }
@@ -83,46 +72,88 @@ func LoadConfig(path string) (*Config, error) {
 type Worker struct {
 	NewVCS     func(config.RepoConfig, *secrets.Resolver) (vcs.Provider, error)
 	NewTracker func(config.TrackerConfig, *secrets.Resolver) (tracker.Tracker, error)
-	TitleAgent func(*config.Bundle) (agent.Runner, string, error)
+	QuickAgent func(*config.Bundle) (agent.Runner, string, error)
 	Executable string
 	Exec       func(argv0 string, argv, env []string) error
 	Exit       func(code int)
 
-	cfg *Config
-	api *client.Client
-	log *slog.Logger
+	cfg  *Config
+	api  *client.Client
+	log  *slog.Logger
+	base protocol.WorkerConfig
+	id   string
 
-	mu          sync.Mutex
-	bundles     map[string]*config.Bundle
-	active      map[string]context.CancelFunc
-	reps        map[string]*reporter
-	awake       keepAwake
-	intake      map[string]context.CancelFunc
-	assigned    []string
-	slots       *slotSem
-	errs        *errTracker
-	settings    protocol.WorkerSettings
-	stats       *hoststats.Sampler
-	cycles      map[string]string
-	usage       map[string]*model.Usage
-	quota       map[string]*quota.State
-	quotaSubs   map[string]string
-	probes      map[string]time.Time
-	pinging     map[string]bool
-	pingResults map[string]protocol.PingResult
-	runExec     func(context.Context, *protocol.Run, json.RawMessage, *reporter) (string, error)
-	pingRunner  func(*config.Bundle) (agent.Runner, string, error)
-	ingesting   map[string]bool
-	ingestBusy  atomic.Bool
-	closing     map[string]bool
-	closeBusy   atomic.Bool
-	queues      map[string][]protocol.QueueTarget
-	upd         *updater
-	stopLoops   context.CancelFunc
-	leaseCancel context.CancelFunc
+	secMu   sync.Mutex
+	secrets map[string]*secrets.Resolver
+
+	mu                      sync.Mutex
+	bundles                 map[string]*config.Bundle
+	active                  map[string]*activeRun
+	awake                   keepAwake
+	intake                  map[string]context.CancelFunc
+	assigned                []string
+	slots                   *slotSem
+	errs                    *errTracker
+	eff                     protocol.WorkerConfig
+	extras                  agent.Extras
+	stats                   *hoststats.Sampler
+	usage                   map[string]*model.Usage
+	quota                   map[string]*quota.State
+	quotaSubs               map[string]string
+	probes                  map[string]time.Time
+	pinging                 map[string]bool
+	pingResults             map[string]protocol.PingResult
+	runExec                 func(context.Context, *protocol.Run, *model.Task, *reporter) (string, error)
+	ingests, closes, cycles leasedJobs
+	queues                  map[string][]protocol.QueueTarget
+	upd                     *updater
+	stopLoops               context.CancelFunc
+	leaseCancel             context.CancelFunc
+}
+
+type activeRun struct {
+	cancel context.CancelFunc
+	rep    *reporter
 }
 
 func New(cfg *Config, log *slog.Logger) (*Worker, error) {
+	api, err := cfg.client()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(secrets.Dir(cfg.DataDir), 0o700); err != nil {
+		return nil, err
+	}
+	return newWorker(cfg, api, log), nil
+}
+
+func (c *Config) client() (*client.Client, error) {
+	tok, err := secrets.ResolveRef(c.Token)
+	if err != nil || tok == "" {
+		return nil, fmt.Errorf("worker token: %v", err)
+	}
+	return client.New(c.Server, tok), nil
+}
+
+func ProjectBundle(ctx context.Context, cfg *Config, project string) (*config.Bundle, error) {
+	api, err := cfg.client()
+	if err != nil {
+		return nil, err
+	}
+	files, err := bundleFiles(ctx, api, project)
+	if err != nil {
+		return nil, err
+	}
+	return config.BundleFromFiles(files)
+}
+
+func bundleFiles(ctx context.Context, api *client.Client, project string) (map[string]string, error) {
+	var raw protocol.BundleResponse
+	_, err := api.Do(ctx, "GET", client.Pathf("/api/worker/bundle/%s", project), nil, &raw)
+	return raw.Files, err
+}
+
+func newWorker(cfg *Config, api *client.Client, log *slog.Logger) *Worker {
 	if cfg.Capacity <= 0 {
 		cfg.Capacity = 10
 	}
@@ -130,45 +161,57 @@ func New(cfg *Config, log *slog.Logger) (*Worker, error) {
 		cfg.AgentSlots = 2
 	}
 	if cfg.HeartbeatInterval <= 0 {
-		cfg.HeartbeatInterval = 10 * time.Second
+		cfg.HeartbeatInterval = protocol.HeartbeatInterval
 	}
 	if cfg.ResultBackoff <= 0 {
 		cfg.ResultBackoff = defaultResultBackoff
 	}
-	tok, err := secrets.NewStatic("worker", nil).Resolve(cfg.Token)
-	if err != nil || tok == "" {
-		return nil, fmt.Errorf("worker token: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "secrets"), 0o700); err != nil {
-		return nil, err
-	}
-	w := &Worker{cfg: cfg, api: client.New(cfg.Server, tok), log: log,
-		bundles: map[string]*config.Bundle{}, active: map[string]context.CancelFunc{}, reps: map[string]*reporter{}, intake: map[string]context.CancelFunc{},
-		slots: newSlotSem(cfg.AgentSlots), stats: &hoststats.Sampler{DiskPath: cfg.DataDir}, cycles: map[string]string{}, usage: map[string]*model.Usage{},
-		probes: map[string]time.Time{}, pinging: map[string]bool{}, pingResults: map[string]protocol.PingResult{}, ingesting: map[string]bool{}, closing: map[string]bool{}}
+	w := &Worker{cfg: cfg, api: api, log: log, base: baseConfig(cfg),
+		secrets: map[string]*secrets.Resolver{}, bundles: map[string]*config.Bundle{}, active: map[string]*activeRun{}, intake: map[string]context.CancelFunc{},
+		slots: newSlotSem(cfg.AgentSlots), stats: &hoststats.Sampler{DiskPath: cfg.DataDir}, usage: map[string]*model.Usage{},
+		probes: map[string]time.Time{}, pinging: map[string]bool{}, pingResults: map[string]protocol.PingResult{},
+		ingests: leasedJobs{name: "ingest", path: "/api/worker/ingest"},
+		closes:  leasedJobs{name: "close", path: "/api/worker/closes"},
+		cycles:  leasedJobs{name: "autopilot", path: "/api/worker/autopilot"}}
+	w.eff = w.base
 	w.errs = newErrTracker(log, w.redactFor)
-	return w, nil
+	return w
 }
 
 func (w *Worker) redactFor(project, msg string) string {
 	if project != "" {
-		if sec, err := secrets.Load(filepath.Join(w.cfg.DataDir, "secrets"), project); err == nil {
+		if sec, err := w.redactor(project); err != nil {
+			msg = fmt.Sprintf("[message withheld: the secrets of project %s, needed to redact it, could not be loaded: %v]", project, err)
+		} else {
 			msg = sec.Redact(msg)
 		}
 	}
 	return w.redactToken(msg)
 }
 
-func (w *Worker) redactToken(msg string) string {
-	if tok := w.api.Token; len(tok) >= 6 {
-		msg = strings.ReplaceAll(msg, tok, "***")
+func (w *Worker) redactor(project string) (*secrets.Resolver, error) {
+	w.secMu.Lock()
+	sec := w.secrets[project]
+	w.secMu.Unlock()
+	if sec != nil {
+		return sec, nil
 	}
-	return secrets.RedactAuthorization(msg)
+	return w.loadSecrets(project)
 }
 
-func transportError(err error) bool {
-	var ue *url.Error
-	return errors.As(err, &ue)
+func (w *Worker) loadSecrets(project string) (*secrets.Resolver, error) {
+	sec, err := secrets.Load(w.cfg.DataDir, project)
+	if err != nil {
+		return nil, err
+	}
+	w.secMu.Lock()
+	w.secrets[project] = sec
+	w.secMu.Unlock()
+	return sec, nil
+}
+
+func (w *Worker) redactToken(msg string) string {
+	return secrets.RedactAuthorization(secrets.Mask(msg, w.api.Token))
 }
 
 func (w *Worker) Run(parent context.Context) error {
@@ -179,7 +222,7 @@ func (w *Worker) Run(parent context.Context) error {
 	w.mu.Unlock()
 	w.upd = newUpdater(w)
 	w.log.Info("worker starting", "server", w.cfg.Server, "data", w.cfg.DataDir, "capacity", w.cfg.Capacity,
-		"version", Version, "sha256", short(w.upd.sha()))
+		"version", buildinfo.Version(), "sha256", textutil.ShortSHA(w.upd.sha()))
 	go w.stats.Run(ctx, 15*time.Second)
 	go w.purgeTrash()
 	beating := make(chan struct{})
@@ -223,7 +266,7 @@ func (w *Worker) Run(parent context.Context) error {
 		n := len(w.active)
 		projects := append([]string(nil), w.assigned...)
 		w.mu.Unlock()
-		free := w.capacity() - n
+		free := w.config().Capacity - n
 		if free <= 0 || len(projects) == 0 {
 			sleep(ctx, 2*time.Second)
 			continue
@@ -233,7 +276,7 @@ func (w *Worker) Run(parent context.Context) error {
 		w.mu.Lock()
 		w.leaseCancel = lcancel
 		w.mu.Unlock()
-		got, err := w.api.Do(lctx, "POST", "/api/worker/lease", protocol.LeaseRequest{Projects: projects, OS: runtime.GOOS}, &lr)
+		got, err := w.api.Do(lctx, "POST", "/api/worker/lease", protocol.LeaseRequest{Projects: projects, OS: workerOS}, &lr)
 		lcancel()
 		if err != nil {
 			if lctx.Err() != nil && ctx.Err() == nil {
@@ -241,8 +284,8 @@ func (w *Worker) Run(parent context.Context) error {
 			}
 			if ctx.Err() == nil {
 				w.log.Warn("lease failed", "err", err)
-				if !transportError(err) {
-					w.errs.failErr("lease", "", "lease failed: ", err, false)
+				if !httpapi.IsNetwork(err) {
+					w.errs.failErr("lease", "", "lease failed: ", err)
 				}
 				sleep(ctx, 5*time.Second)
 			}
@@ -263,33 +306,23 @@ func sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-func (w *Worker) activeIDs() []string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	ids := make([]string, 0, len(w.active))
-	for id := range w.active {
-		ids = append(ids, id)
-	}
-	return ids
-}
-
 func (w *Worker) heartbeatLoop(ctx context.Context) {
 	host, _ := os.Hostname()
 	started := time.Now()
 	for {
 		var resp protocol.HeartbeatResponse
+		wl, cfg := w.workload(), w.config()
 		stats := w.stats.Latest()
 		if stats != nil {
-			stats.AgentsBusy = w.slots.busy()
+			stats.AgentsBusy = wl.slots
 			stats.Uptime = int64(time.Since(started).Seconds())
 		}
 		pings := w.takePingResults()
 		_, err := w.api.Do(ctx, "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{
-			Hostname: host, Projects: w.projectFilter(), ActiveRuns: w.activeIDs(), Capacity: w.capacity(), Version: Version,
-			Usage: w.usageSnapshot(), AutopilotCycles: w.cycleIDs(), ActiveIngests: w.ingestIDs(),
-			ActiveCloses: w.closeIDs(),
-			Stats:        stats, Config: w.effectiveConfig(), Base: w.baseConfig(),
-			OS: runtime.GOOS, Arch: runtime.GOARCH, BinarySHA256: w.upd.sha(), Update: w.upd.status(),
+			Hostname: host, Projects: cfg.Projects, ActiveRuns: wl.runs, Capacity: cfg.Capacity, Version: buildinfo.Version(),
+			Usage: w.usageSnapshot(), AutopilotCycles: wl.cycles, ActiveIngests: wl.ingests, ActiveCloses: wl.closes,
+			Stats: stats, Config: &cfg, Base: &w.base,
+			OS: workerOS, Arch: runtime.GOARCH, BinarySHA256: w.upd.sha(), Update: w.upd.status(),
 			Pings: pings,
 		}, &resp)
 		if err != nil {
@@ -298,9 +331,12 @@ func (w *Worker) heartbeatLoop(ctx context.Context) {
 				return
 			}
 			w.log.Warn("heartbeat failed", "err", err)
-			w.errs.failErr("heartbeat", "", "heartbeat failed: ", err, false)
+			w.errs.failErr("heartbeat", "", "heartbeat failed: ", err)
 		} else {
 			w.errs.ok("heartbeat", "")
+			w.mu.Lock()
+			w.id = resp.Worker
+			w.mu.Unlock()
 			w.errs.flush(ctx, w.api)
 			w.applySettings(resp.Settings)
 			w.upd.offer(ctx, resp.Update)
@@ -321,15 +357,15 @@ func (w *Worker) heartbeatLoop(ctx context.Context) {
 			w.syncUsagePings(ctx, resp.UsagePing)
 			for _, id := range resp.Cancel {
 				w.mu.Lock()
-				if cancel, ok := w.active[id]; ok {
+				if r, ok := w.active[id]; ok {
 					w.log.Info("cancelling run", "run", id)
-					cancel()
+					r.cancel()
 				}
 				w.mu.Unlock()
 			}
 		}
-		if keepAwakeOS && w.wantsKeepAwake() {
-			w.awake.set(w.busyRuns() > 0, w.log)
+		if keepAwakeOS && w.config().KeepAwake {
+			w.awake.set(w.workload().busyRuns > 0, w.log)
 		}
 		sleep(ctx, w.cfg.HeartbeatInterval)
 		if ctx.Err() != nil {
@@ -345,33 +381,34 @@ func (w *Worker) syncBundles(ctx context.Context, versions map[string]string, up
 		cur := w.bundles[p]
 		w.mu.Unlock()
 		if cur == nil || cur.Version != ver {
-			var raw struct {
-				Files map[string]string `json:"files"`
-			}
-			if _, err := w.api.Do(ctx, "GET", "/api/worker/bundle/"+p, nil, &raw); err != nil {
+			files, err := bundleFiles(ctx, w.api, p)
+			if err != nil {
 				w.log.Error("fetch bundle", "project", p, "err", err)
 				if ctx.Err() == nil {
-					w.errs.fail("bundle", p, "fetch bundle: "+err.Error(), true)
+					w.errs.fail("bundle", p, "fetch bundle: "+err.Error())
 				}
 				continue
 			}
-			b, err := config.BundleFromFiles(raw.Files)
+			b, err := config.BundleFromFiles(files)
 			if err != nil {
 				w.log.Error("invalid bundle", "project", p, "err", err)
-				w.errs.fail("bundle", p, w.invalidBundleMsg(err, update), true)
+				w.errs.fail("bundle", p, w.invalidBundleMsg(err, update))
 				continue
 			}
 			w.errs.ok("bundle", p)
 			layout := workspace.NewLayout(w.cfg.DataDir, p)
 			if err := layout.Ensure(&b.Project); err != nil {
 				w.log.Error("prepare project dirs", "project", p, "err", err)
-				w.errs.fail("prepare_dirs", p, "prepare project dirs: "+err.Error(), true)
+				w.errs.fail("prepare_dirs", p, "prepare project dirs: "+err.Error())
 				continue
 			}
 			w.errs.ok("prepare_dirs", p)
 			w.mu.Lock()
 			w.bundles[p] = b
 			w.mu.Unlock()
+			w.secMu.Lock()
+			delete(w.secrets, p)
+			w.secMu.Unlock()
 			w.log.Info("project config loaded", "project", p, "version", b.Version)
 		}
 		assigned = append(assigned, p)
@@ -383,23 +420,10 @@ func (w *Worker) syncBundles(ctx context.Context, versions map[string]string, up
 
 func (w *Worker) invalidBundleMsg(err error, update *protocol.WorkerUpdate) string {
 	self := w.upd.sha()
-	if isUnknownFieldErr(err) && self != "" && update != nil && update.SHA256 != "" && update.SHA256 != self {
-		return fmt.Sprintf("invalid bundle: outdated worker (version %s); update the binary: %s", Version, err)
+	if config.IsUnknownFieldErr(err) && self != "" && update != nil && update.SHA256 != "" && update.SHA256 != self {
+		return fmt.Sprintf("invalid bundle: outdated worker (version %s); update the binary: %s", buildinfo.Version(), err)
 	}
 	return "invalid bundle: " + err.Error()
-}
-
-func isUnknownFieldErr(err error) bool {
-	var te *yaml.TypeError
-	if !errors.As(err, &te) {
-		return false
-	}
-	for _, e := range te.Errors {
-		if strings.Contains(e, "not found in type") {
-			return true
-		}
-	}
-	return false
 }
 
 func (w *Worker) newTracker(cfg config.TrackerConfig, sec *secrets.Resolver) (tracker.Tracker, error) {
@@ -409,6 +433,13 @@ func (w *Worker) newTracker(cfg config.TrackerConfig, sec *secrets.Resolver) (tr
 	return tracker.New(cfg, sec)
 }
 
+func (w *Worker) newVCS(cfg config.RepoConfig, sec *secrets.Resolver) (vcs.Provider, error) {
+	if w.NewVCS != nil {
+		return w.NewVCS(cfg, sec)
+	}
+	return vcs.New(cfg, sec)
+}
+
 func (w *Worker) bundle(p string) *config.Bundle {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -416,7 +447,7 @@ func (w *Worker) bundle(p string) *config.Bundle {
 }
 
 func (w *Worker) projectSecrets(b *config.Bundle) (*secrets.Resolver, error) {
-	return secrets.Load(filepath.Join(w.cfg.DataDir, "secrets"), b.Project.ID)
+	return w.loadSecrets(b.Project.ID)
 }
 
 func (w *Worker) projectDeps(b *config.Bundle) (*secrets.Resolver, workspace.Layout, *workspace.Env, error) {
@@ -467,7 +498,7 @@ func (w *Worker) intakeLoop(ctx context.Context, project string) {
 		if err := w.pollTracker(ctx, b); err != nil {
 			w.log.Warn("intake poll failed", "project", project, "err", err)
 			if ctx.Err() == nil {
-				w.errs.failErr("intake", project, "intake poll failed: ", err, false)
+				w.errs.failErr("intake", project, "intake poll failed: ", err)
 			}
 		} else {
 			w.errs.ok("intake", project)
@@ -493,12 +524,12 @@ func (w *Worker) pollTracker(ctx context.Context, b *config.Bundle) error {
 	if len(tasks) == 0 {
 		return qerr
 	}
-	var res map[string]int
+	var res protocol.IntakeResponse
 	if _, err := w.api.Do(ctx, "POST", "/api/worker/intake", protocol.IntakeRequest{Project: b.Project.ID, Tasks: tasks}, &res); err != nil {
 		return err
 	}
-	if res["created"] > 0 {
-		w.log.Info("intake created runs", "project", b.Project.ID, "n", res["created"])
+	if res.Created > 0 {
+		w.log.Info("intake created runs", "project", b.Project.ID, "n", res.Created)
 	}
 	return qerr
 }
@@ -510,9 +541,9 @@ func (w *Worker) syncQueues(ctx context.Context, project string, tr tracker.Trac
 	if len(targets) == 0 {
 		return nil
 	}
-	rel, ok := tracker.AsRelations(tr)
+	rel, ok := tr.(tracker.Relations)
 	if !ok {
-		return fmt.Errorf("queues: tracker %q cannot read sub-tasks", b2tracker(tr))
+		return fmt.Errorf("queues: tracker %T cannot read sub-tasks", tr)
 	}
 	var errs []error
 	for _, t := range targets {
@@ -525,60 +556,24 @@ func (w *Worker) syncQueues(ctx context.Context, project string, tr tracker.Trac
 		if snap.Children == nil {
 			snap.Children = []model.Child{}
 		}
-		if _, err := w.api.Do(ctx, "POST", "/api/worker/queues/"+url.PathEscape(t.ID)+"/snapshot", snap, nil); err != nil {
+		if _, err := w.api.Do(ctx, "POST", client.Pathf("/api/worker/queues/%s/snapshot", t.ID), snap, nil); err != nil {
 			errs = append(errs, fmt.Errorf("queue %s: %w", t.ID, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func b2tracker(tr tracker.Tracker) string { return fmt.Sprintf("%T", tr) }
-
 func (w *Worker) triggerIngest(ctx context.Context) {
-	if w.draining() {
-		return
-	}
-	if !w.ingestBusy.CompareAndSwap(false, true) {
-		return
-	}
-	go func() {
-		defer w.ingestBusy.Store(false)
-		w.processIngest(ctx)
-	}()
-}
-
-func (w *Worker) ingestIDs() []string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	ids := make([]string, 0, len(w.ingesting))
-	for id := range w.ingesting {
-		ids = append(ids, id)
-	}
-	return ids
-}
-
-func (w *Worker) setIngesting(id string, on bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if on {
-		w.ingesting[id] = true
-	} else {
-		delete(w.ingesting, id)
-	}
+	w.startPass(ctx, &w.ingests, "", w.processIngest)
 }
 
 func (w *Worker) processIngest(ctx context.Context) {
 	var items []protocol.Ingest
-	if _, err := w.api.Do(ctx, "GET", "/api/worker/ingest", nil, &items); err != nil {
-		w.log.Warn("ingest claim failed", "err", err)
-		if ctx.Err() == nil {
-			w.errs.failErr("ingest_claim", "", "ingest claim failed: ", err, false)
-		}
+	if !w.claim(ctx, &w.ingests, "", &items) {
 		return
 	}
-	w.errs.ok("ingest_claim", "")
 	for _, in := range items {
-		w.setIngesting(in.ID, true)
+		w.ingests.held.add(in.ID)
 	}
 	for _, in := range items {
 		w.processIngestItem(ctx, in)
@@ -586,40 +581,29 @@ func (w *Worker) processIngest(ctx context.Context) {
 }
 
 func (w *Worker) processIngestItem(ctx context.Context, in protocol.Ingest) {
-	w.setIngesting(in.ID, true)
-	defer w.setIngesting(in.ID, false)
+	var b *config.Bundle
 	res := protocol.IngestResult{}
-	b := w.bundle(in.Project)
-	if b == nil {
-		res.Error = "project config not loaded on worker"
-	} else {
-		in.Title, res.Calls = w.ingestTitle(ctx, b, in)
-		if w.createsExternalTask(b) && !w.stillClaimed(ctx, in) {
-			w.log.Warn("ingest claim lost before create", "ingest", in.ID, "project", in.Project)
-			return
-		}
-		if t, err := w.createTask(ctx, b, in); err != nil {
-			res.Error = w.redactFor(in.Project, err.Error())
+	err := w.work(ctx, &w.ingests, in.ID, in.Project, func() (any, []any) {
+		b = w.bundle(in.Project)
+		if b == nil {
+			res.Error = "project config not loaded on worker"
 		} else {
-			res.Task = &t
-		}
-	}
-	if err := w.postResult(ctx, "/api/worker/ingest/"+in.ID+"/result", res); err != nil {
-		if isConflict(err) {
-			w.log.Warn("ingest claim lost", "ingest", in.ID, "project", in.Project, "task", taskKey(res), "err", err)
-			if res.Task != nil && !res.Task.Internal {
-				w.compensateOrphan(b, in, *res.Task)
+			in.Title, res.Calls = w.ingestTitle(ctx, b, in)
+			if createsExternalTask(b) && !w.stillClaimed(ctx, in) {
+				w.log.Warn("ingest claim lost before create", "ingest", in.ID, "project", in.Project)
+				return nil, nil
 			}
-			return
+			if t, err := w.createTask(ctx, b, in); err != nil {
+				res.Error = w.redactFor(in.Project, err.Error())
+			} else {
+				res.Task = &t
+			}
 		}
-		w.log.Warn("ingest result failed", "ingest", in.ID, "err", err)
-		if ctx.Err() == nil {
-			w.errs.failErr("ingest_result", "", "ingest result failed: ", err, false)
-		}
-		return
+		return res, []any{"task", taskKey(res), "result_err", res.Error}
+	})
+	if client.IsConflict(err) && res.Task != nil && !res.Task.Internal {
+		w.compensateOrphan(b, in, *res.Task)
 	}
-	w.errs.ok("ingest_result", "")
-	w.log.Info("ingest processed", "project", in.Project, "ingest", in.ID, "task", taskKey(res), "err", res.Error)
 }
 
 func taskKey(r protocol.IngestResult) string {
@@ -629,16 +613,15 @@ func taskKey(r protocol.IngestResult) string {
 	return r.Task.Key
 }
 
-func (w *Worker) createsExternalTask(b *config.Bundle) bool {
-	t := b.Project.Tracker.Type
-	return b.Project.ExternalWrites.Allow(config.WriteTaskCreate) && t != "" && t != "none"
+func createsExternalTask(b *config.Bundle) bool {
+	return b.Project.HasTracker() && b.Project.ExternalWrites.Allow(config.WriteTaskCreate)
 }
 
 func (w *Worker) stillClaimed(ctx context.Context, in protocol.Ingest) bool {
 	rctx, cancel := context.WithTimeout(ctx, resultTimeout)
 	defer cancel()
-	_, err := w.api.Do(rctx, "POST", "/api/worker/ingest/"+url.PathEscape(in.ID)+"/renew", nil, nil)
-	return err == nil || !isConflict(err)
+	_, err := w.api.Do(rctx, "POST", client.Pathf("/api/worker/ingest/%s/renew", in.ID), nil, nil)
+	return !client.IsConflict(err)
 }
 
 const orphanComment = "This task was created by drover ingest %s, but the ingest was completed elsewhere. It is a duplicate and has been closed automatically."
@@ -649,62 +632,52 @@ func (w *Worker) compensateOrphan(b *config.Bundle, in protocol.Ingest, t model.
 		Message: fmt.Sprintf("ingest %s: claim lost after creating tracker task %s, which is an untracked duplicate", in.ID, t.Key)})
 	ctx, cancel := context.WithTimeout(context.Background(), resultTimeout)
 	defer cancel()
+	warn := func(msg string, err error) {
+		w.log.Warn("ingest orphan: "+msg, "ingest", in.ID, "task", t.Key, "err", w.redactFor(in.Project, err.Error()))
+	}
 	tr, err := w.ingestTracker(b, "ingest orphan kept internal")
 	if err != nil {
-		w.log.Warn("ingest orphan: tracker unavailable", "ingest", in.ID, "task", t.Key, "err", w.redactFor(in.Project, err.Error()))
+		warn("tracker unavailable", err)
 		return
 	}
 	if err := tr.Comment(ctx, t.Key, fmt.Sprintf(orphanComment, in.ID)); err != nil {
-		w.log.Warn("ingest orphan: comment failed", "ingest", in.ID, "task", t.Key, "err", w.redactFor(in.Project, err.Error()))
+		warn("comment failed", err)
 	}
-	to := strings.TrimSpace(b.Project.Tracker.Transitions["closed"])
+	to := strings.TrimSpace(b.Project.Tracker.Transitions[config.TransitionClosed])
 	if to == "" {
 		w.log.Info("ingest orphan: no `closed` transition configured; task status left as is", "ingest", in.ID, "task", t.Key)
 		return
 	}
 	if err := tr.Transition(ctx, t.Key, to); err != nil {
-		w.log.Warn("ingest orphan: transition failed", "ingest", in.ID, "task", t.Key, "err", w.redactFor(in.Project, err.Error()))
+		warn("transition failed", err)
 	}
 }
 
 func (w *Worker) ingestTracker(b *config.Bundle, recMsg string) (tracker.Tracker, error) {
-	pol := b.Project.ExternalWrites
 	sec, err := w.projectSecrets(b)
 	if err != nil {
 		return nil, err
 	}
-	tcfg := b.Project.Tracker
-	if !pol.Allow(config.WriteTaskLabels) {
-		tcfg.Create.Labels = nil
-	}
-	base, err := w.newTracker(tcfg, sec)
+	base, err := w.newTracker(b.Project.Tracker, sec)
 	if err != nil {
 		return nil, err
 	}
-	return tracker.Guard(base, tcfg, pol, func(kind, what, content string) {
+	return tracker.Guard(base, b.Project.ExternalWrites, func(kind, what, content string) {
 		w.log.Info(recMsg, "project", b.Project.ID, "kind", kind, "what", what)
 	}), nil
 }
 
 func (w *Worker) createTask(ctx context.Context, b *config.Bundle, in protocol.Ingest) (model.Task, error) {
-	if !b.Project.ExternalWrites.Allow(config.WriteTaskCreate) {
-		key := in.ID
-		if i := strings.LastIndex(key, "-"); i >= 0 && len(key)-i > 7 {
-			key = key[i+1 : i+7]
-		}
-		return model.Task{Key: "IN-" + strings.ToUpper(key), Title: in.Title, Description: in.Briefing,
-			Labels: in.Labels, Status: "internal", Internal: true}, nil
-	}
 	tr, err := w.ingestTracker(b, "ingest kept internal")
 	if err != nil {
 		return model.Task{}, err
 	}
 	desc := in.Briefing + "\n\n---\n_Briefing added via drover ingest (" + in.ID + "). It will be refined before implementation._"
-	draft := model.TaskDraft{Title: in.Title, Description: desc, Labels: in.Labels,
+	draft := model.TaskDraft{Title: in.Title, Description: desc, Labels: textutil.MergeUnique(b.Project.Tracker.Create.Labels, in.Labels),
 		Warn: func(msg string) { w.log.Warn("ingest", "project", b.Project.ID, "ingest", in.ID, "msg", msg) }}
 	if ids := attachments.IDs(in.Briefing); len(ids) > 0 {
 		layout := workspace.NewLayout(w.cfg.DataDir, b.Project.ID)
-		dir := filepath.Join(layout.Tmp(), "ingest-"+in.ID)
+		dir := layout.IngestTmp(in.ID)
 		defer os.RemoveAll(dir)
 		files, errs := attachments.Materialize(ctx, w.fetcher(), dir, ids)
 		for id, err := range errs {
@@ -715,7 +688,12 @@ func (w *Worker) createTask(ctx context.Context, b *config.Bundle, in protocol.I
 		}
 		draft.WorkDir = dir
 	}
-	return tr.Create(ctx, draft)
+	t, err := tr.Create(ctx, draft)
+	if errors.Is(err, tracker.ErrKeptInternal) {
+		return model.Task{Key: in.InternalKey, Title: in.Title, Description: in.Briefing,
+			Labels: draft.Labels, Status: "internal", Internal: true}, nil
+	}
+	return t, err
 }
 
 func (w *Worker) fetcher() attachments.Fetcher { return apiFetcher{w.api} }
@@ -723,7 +701,7 @@ func (w *Worker) fetcher() attachments.Fetcher { return apiFetcher{w.api} }
 type apiFetcher struct{ api *client.Client }
 
 func (f apiFetcher) Fetch(ctx context.Context, id string) (string, string, []byte, error) {
-	data, h, err := f.api.GetRaw(ctx, "/api/worker/attachments/"+url.PathEscape(id), attachments.MaxSize)
+	data, h, err := f.api.GetRaw(ctx, client.Pathf("/api/worker/attachments/%s", id), attachments.MaxSize)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -744,7 +722,8 @@ func (w *Worker) startRun(ctx context.Context, lr protocol.LeaseResponse) {
 		w.log.Warn("run leased again while still executing; keeping current execution", "run", run.ID)
 		return
 	}
-	w.active[run.ID] = cancel
+	ar := &activeRun{cancel: cancel}
+	w.active[run.ID] = ar
 	w.mu.Unlock()
 	go func() {
 		defer func() {
@@ -753,21 +732,11 @@ func (w *Worker) startRun(ctx context.Context, lr protocol.LeaseResponse) {
 			delete(w.active, run.ID)
 			w.mu.Unlock()
 		}()
-		rep := newReporter(w.api, run.ID)
-		rep.redact = w.redactToken
-		rep.log = w.log
-		if w.cfg != nil {
-			rep.backoff = w.cfg.ResultBackoff
-		}
+		rep := newReporter(w.api, run.ID, w.redactToken, w.log, w.cfg.ResultBackoff)
 		defer rep.Close()
 		w.mu.Lock()
-		w.reps[run.ID] = rep
+		ar.rep = rep
 		w.mu.Unlock()
-		defer func() {
-			w.mu.Lock()
-			delete(w.reps, run.ID)
-			w.mu.Unlock()
-		}()
 		execute := w.execute
 		if w.runExec != nil {
 			execute = w.runExec
@@ -784,9 +753,9 @@ func (w *Worker) startRun(ctx context.Context, lr protocol.LeaseResponse) {
 		msg := ""
 		if err != nil {
 			msg = err.Error()
-			rep.Event("", "error", msg)
+			rep.Event("", protocol.EventError, msg)
 		}
-		if status == protocol.StatusCancelled {
+		if status == model.StatusCancelled {
 			msg = "cancelled"
 		}
 		trash := w.discardWorkspace(run, status)
@@ -798,38 +767,39 @@ func (w *Worker) startRun(ctx context.Context, lr protocol.LeaseResponse) {
 	}()
 }
 
-func (w *Worker) execute(ctx context.Context, run *protocol.Run, taskRaw json.RawMessage, rep *reporter) (status string, err error) {
+func (w *Worker) execute(ctx context.Context, run *protocol.Run, task *model.Task, rep *reporter) (status string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			status, err = protocol.StatusFailed, fmt.Errorf("panic: %v", r)
+			status, err = model.StatusFailed, fmt.Errorf("panic: %v", r)
 		}
 	}()
 	b := w.bundle(run.Project)
 	if b == nil {
-		return protocol.StatusFailed, fmt.Errorf("project %s config not loaded on this worker", run.Project)
+		return model.StatusFailed, fmt.Errorf("project %s config not loaded on this worker", run.Project)
 	}
 	sec, layout, env, err := w.projectDeps(b)
 	if err != nil {
-		return protocol.StatusFailed, err
+		return model.StatusFailed, err
 	}
 	rep.setRedact(func(s string) string { return w.redactToken(sec.Redact(s)) })
 	tr, err := w.newTracker(b.Project.Tracker, sec)
 	if err != nil {
-		return protocol.StatusFailed, err
+		return model.StatusFailed, err
 	}
-	hostExtras := w.hostExtras()
-	runner, err := agent.New(&b.Project, layout, env, sec, hostExtras)
+	extras := w.hostExtras()
+	runner, err := w.newAgent(&b.Project, layout, env, sec, extras, rep, nil)
 	if err != nil {
-		return protocol.StatusFailed, err
+		return model.StatusFailed, err
 	}
-	runner = &slotRunner{Runner: runner, slots: w.slots, rep: rep, onUsage: w.noteUsage(run.Project)}
 	st, err := engine.LoadState(run.State)
 	if err != nil {
-		return protocol.StatusFailed, fmt.Errorf("corrupt run state: %w", err)
+		return model.StatusFailed, fmt.Errorf("corrupt run state: %w", err)
 	}
 	if st == nil {
 		var t model.Task
-		json.Unmarshal(taskRaw, &t)
+		if task != nil {
+			t = *task
+		}
 		if t.Key == "" {
 			t.Key = run.TaskKey
 		}
@@ -838,25 +808,29 @@ func (w *Worker) execute(ctx context.Context, run *protocol.Run, taskRaw json.Ra
 	if run.Repo != "" {
 		st.Repo = run.Repo
 	}
-	if st.Task.Internal {
-	} else if fresh, err := tr.Get(ctx, st.Task.Key); err == nil {
-		st.RefreshTask(fresh)
-	} else {
-		rep.Event("", "warn", "could not refresh task from tracker: "+err.Error())
+	if !st.Task.IsInternal() {
+		if fresh, err := tr.Get(ctx, st.Task.Key); err == nil {
+			st.RefreshTask(fresh)
+		} else {
+			rep.Event("", protocol.EventWarn, "could not refresh task from tracker: "+err.Error())
+		}
 	}
 	if err := w.checkRunOS(ctx, run, st.Task.Labels, rep); err != nil {
-		return protocol.StatusFailed, err
+		return model.StatusFailed, err
 	}
 	st.ResetForRetry(run.StartStep)
 	wf := b.WorkflowFor(st.Repo)
 	if wf == nil {
-		return protocol.StatusFailed, errors.New("no workflow")
+		return model.StatusFailed, errors.New("no workflow")
 	}
-	rep.Event("", "info", fmt.Sprintf("executing workflow %s (config %s) on %s", wf.Name, b.Version, w.cfg.Name))
+	w.mu.Lock()
+	id := w.id
+	w.mu.Unlock()
+	rep.Event("", protocol.EventInfo, fmt.Sprintf("executing workflow %s (config %s) on %s", wf.Name, b.Version, id))
 	eng := &engine.Engine{
-		RunID: run.ID, Worker: w.cfg.Name, Bundle: b, Project: &b.Project, Workflow: wf, State: st,
-		Layout: layout, Env: env, Secrets: sec, Tracker: tr, Agent: runner, Reporter: rep, HostExtras: hostExtras,
-		Attachments: w.fetcher(), NewVCS: w.NewVCS, QuotaGate: w.quotaGate(run.Project),
+		RunID: run.ID, Worker: id, Bundle: b, Workflow: wf, State: st,
+		Layout: layout, Env: env, Secrets: sec, Tracker: tr, Agent: runner, Reporter: rep, HostExtras: extras,
+		Attachments: w.fetcher(), NewVCS: w.newVCS, QuotaGate: w.quotaGate(run.Project),
 	}
 	return eng.Execute(ctx)
 }
@@ -874,7 +848,7 @@ func (w *Worker) checkRunOS(ctx context.Context, run *protocol.Run, labels []str
 		return nil
 	}
 	requeue := goos != workerOS
-	path := "/api/worker/runs/" + run.ID + "/requeue-os"
+	path := client.Pathf("/api/worker/runs/%s/requeue-os", run.ID)
 	if requeue {
 		rep.flush()
 	}
@@ -883,7 +857,7 @@ func (w *Worker) checkRunOS(ctx context.Context, run *protocol.Run, labels []str
 	_, err = w.api.Do(cctx, "POST", path, protocol.RequeueOSRequest{RequiresOS: goos, Requeue: &requeue}, nil)
 	if !requeue {
 		if err != nil {
-			rep.Event("", "warn", "could not record the os: requirement on the run: "+err.Error())
+			rep.Event("", protocol.EventWarn, "could not record the os: requirement on the run: "+err.Error())
 		}
 		return nil
 	}
@@ -893,9 +867,13 @@ func (w *Worker) checkRunOS(ctx context.Context, run *protocol.Run, labels []str
 	return fmt.Errorf("%w (requires %s, worker is %s)", errRequeuedOS, goos, workerOS)
 }
 
+const maxPendingEvents = 5000
+
 type reporter struct {
-	api   *client.Client
-	runID string
+	api     *client.Client
+	runID   string
+	log     *slog.Logger
+	backoff time.Duration
 
 	mu      sync.Mutex
 	pending []protocol.Event
@@ -903,28 +881,10 @@ type reporter struct {
 	done    chan struct{}
 	wg      sync.WaitGroup
 	redact  func(string) string
-	log     *slog.Logger
-	backoff time.Duration
 }
 
-func (r *reporter) setRedact(f func(string) string) {
-	r.mu.Lock()
-	r.redact = f
-	r.mu.Unlock()
-}
-
-func (r *reporter) mask(s string) string {
-	r.mu.Lock()
-	f := r.redact
-	r.mu.Unlock()
-	if f == nil {
-		return s
-	}
-	return f(s)
-}
-
-func newReporter(api *client.Client, runID string) *reporter {
-	r := &reporter{api: api, runID: runID, done: make(chan struct{})}
+func newReporter(api *client.Client, runID string, redact func(string) string, log *slog.Logger, backoff time.Duration) *reporter {
+	r := &reporter{api: api, runID: runID, redact: redact, log: log, backoff: backoff, done: make(chan struct{})}
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
@@ -943,8 +903,31 @@ func newReporter(api *client.Client, runID string) *reporter {
 	return r
 }
 
+func (r *reporter) setRedact(f func(string) string) {
+	r.mu.Lock()
+	r.redact = f
+	r.mu.Unlock()
+}
+
+func (r *reporter) mask(s string) string {
+	r.mu.Lock()
+	f := r.redact
+	r.mu.Unlock()
+	return f(s)
+}
+
+func (r *reporter) parked() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.last.WaitingFor != ""
+}
+
+func (r *reporter) path(what string) string {
+	return client.Pathf("/api/worker/runs/%s/%s", r.runID, what)
+}
+
 func (r *reporter) Event(step, kind, msg string) {
-	if kind == "error" || kind == "warn" {
+	if kind == protocol.EventError || kind == protocol.EventWarn {
 		msg = r.mask(msg)
 	}
 	r.mu.Lock()
@@ -962,12 +945,16 @@ func (r *reporter) flush() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, err := r.api.Do(ctx, "POST", "/api/worker/runs/"+r.runID+"/events", evs, nil); err != nil {
+	if _, err := r.api.Do(ctx, "POST", r.path("events"), evs, nil); err != nil {
 		r.mu.Lock()
-		if len(r.pending) < 5000 {
+		keep := len(r.pending) < maxPendingEvents
+		if keep {
 			r.pending = append(evs, r.pending...)
 		}
 		r.mu.Unlock()
+		if !keep {
+			r.log.Warn("run events dropped: the control plane is unreachable and too many are pending", "run", r.runID, "dropped", len(evs), "err", err)
+		}
 	}
 }
 
@@ -975,27 +962,25 @@ func (r *reporter) Update(u protocol.RunUpdate) error {
 	r.mu.Lock()
 	r.last = u
 	r.mu.Unlock()
-	if protocol.Terminal(u.Status) {
+	if model.Terminal(u.Status) {
 		return nil
 	}
 	return r.send(u)
 }
 
-const slotWaitMessage = "waiting for a free agent slot on this host"
-
 func (r *reporter) SlotWait(on bool) {
 	r.mu.Lock()
 	u := r.last
 	r.mu.Unlock()
-	if u.Status == "" || protocol.Terminal(u.Status) || u.WaitingFor != "" {
+	if u.Status == "" || model.Terminal(u.Status) || u.WaitingFor != "" {
 		return
 	}
 	if on {
-		u.WaitingFor = "slot"
+		u.WaitingFor = protocol.WaitingSlot
 		u.Message = slotWaitMessage
 	}
 	if err := r.send(u); err != nil {
-		r.logf(slog.LevelWarn, "agent slot wait update failed", "err", err)
+		r.log.Warn("agent slot wait update failed", "run", r.runID, "err", err)
 	}
 }
 
@@ -1003,33 +988,31 @@ func (r *reporter) send(u protocol.RunUpdate) error {
 	u.Message = r.mask(u.Message)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_, err := r.api.Do(ctx, "POST", "/api/worker/runs/"+r.runID+"/update", u, nil)
+	_, err := r.api.Do(ctx, "POST", r.path("update"), u, nil)
 	return err
 }
 
 func (r *reporter) ProposeQueue(ctx context.Context, snap protocol.QueueSnapshot) (string, error) {
-	var out struct {
-		ID string `json:"id"`
-	}
-	_, err := r.api.Do(ctx, "POST", "/api/worker/runs/"+r.runID+"/queue", snap, &out)
+	var out protocol.IDResponse
+	_, err := r.api.Do(ctx, "POST", r.path("queue"), snap, &out)
 	return out.ID, err
 }
 
 func (r *reporter) Control(ctx context.Context) (protocol.Control, error) {
 	var c protocol.Control
-	_, err := r.api.Do(ctx, "GET", "/api/worker/runs/"+r.runID+"/control", nil, &c)
+	_, err := r.api.Do(ctx, "GET", r.path("control"), nil, &c)
 	return c, err
 }
 
 type failureInfo struct{ kind, step, stepType string }
 
 func classify(status string, err error) failureInfo {
-	if status != protocol.StatusFailed || err == nil {
+	if status != model.StatusFailed || err == nil {
 		return failureInfo{}
 	}
 	fi := failureInfo{kind: protocol.FailureInternal}
 	var le *model.OSLabelError
-	if engine.IsStepFailure(err) || agent.IsQuota(err) || errors.As(err, &le) {
+	if engine.IsStepFailure(err) || errors.As(err, &le) {
 		fi.kind = protocol.FailureTask
 	}
 	var se *engine.StepError
@@ -1039,91 +1022,24 @@ func classify(status string, err error) failureInfo {
 	return fi
 }
 
-const finalizeAttempts = 10
-
 func (r *reporter) finalize(status, msg string, fi failureInfo) {
 	r.flush()
 	r.mu.Lock()
 	u := r.last
 	r.mu.Unlock()
-	u.Status, u.Message, u.WaitingFor = status, msg, ""
+	u.Status, u.Message, u.WaitingFor = status, r.mask(msg), ""
 	u.FailureKind, u.ErrorStep, u.ErrorStepType = fi.kind, fi.step, fi.stepType
-	err := retryResult(context.Background(), finalizeAttempts, resultBackoff(r.backoff), func() error {
-		return r.send(u)
-	}, func(n int, err error) {
-		r.logf(slog.LevelWarn, "final run update failed; retrying", "status", status, "attempt", n, "err", err)
-	})
+	err := deliver(context.Background(), r.api, r.log, r.path("update"), u, finalizeAttempts, r.backoff)
 	switch {
 	case err == nil:
-	case isConflict(err):
-		r.logf(slog.LevelWarn, "final run update: run no longer leased by this worker", "status", status, "err", err)
-	case !temporaryResultErr(err):
-		r.logf(slog.LevelError, "final run update rejected", "status", status, "err", err)
+	case client.IsConflict(err):
+		r.log.Warn("final run update: run no longer leased by this worker", "run", r.runID, "status", status, "err", err)
 	default:
-		r.logf(slog.LevelError, "final run update failed; giving up", "status", status, "attempts", finalizeAttempts, "err", err)
-	}
-}
-
-func (r *reporter) logf(level slog.Level, msg string, args ...any) {
-	if r.log != nil {
-		r.log.Log(context.Background(), level, msg, append([]any{"run", r.runID}, args...)...)
+		r.log.Error("final run update failed", "run", r.runID, "status", status, "err", err)
 	}
 }
 
 func (r *reporter) Close() {
 	close(r.done)
 	r.wg.Wait()
-}
-
-type eventSink interface {
-	Event(step, kind, msg string)
-}
-
-type slotWaiter interface {
-	SlotWait(on bool)
-}
-
-type slotRunner struct {
-	agent.Runner
-	slots   *slotSem
-	rep     eventSink
-	onUsage func(*model.Usage)
-}
-
-func (s *slotRunner) Run(ctx context.Context, req agent.Request, on func(agent.Event)) (*agent.Result, error) {
-	if s.onUsage != nil {
-		inner := on
-		on = func(ev agent.Event) {
-			if ev.Kind == "usage" && ev.Usage != nil {
-				s.onUsage(ev.Usage)
-			}
-			if inner != nil {
-				inner(ev)
-			}
-		}
-	}
-	if !s.slots.tryAcquire() {
-		s.rep.Event("", "info", "waiting for a free agent slot on this host")
-		if err := s.waitSlot(ctx); err != nil {
-			return nil, fmt.Errorf("waiting for a free agent slot: %w", err)
-		}
-	}
-	defer s.slots.release()
-	return s.Runner.Run(ctx, req, on)
-}
-
-func (s *slotRunner) waitSlot(ctx context.Context) error {
-	sw, ok := s.rep.(slotWaiter)
-	if !ok {
-		return s.slots.acquire(ctx)
-	}
-	shown := make(chan struct{})
-	go func() {
-		defer close(shown)
-		sw.SlotWait(true)
-	}()
-	err := s.slots.acquire(ctx)
-	<-shown
-	sw.SlotWait(false)
-	return err
 }
