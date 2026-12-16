@@ -25,8 +25,15 @@ Readings:
   `unifiedWindows` with utilization supersede top-level fields, a top-level
   7-day value competes with the variants, and a rejected 7-day variant without
   utilization still marks the window rejected. Headless/API-key mode reports
-  only status and reset. Its shape is pinned by a verbatim fixture from a real
-  CLI version in the agent tests.
+  only status and reset. Both the top-level `utilization` and every
+  `unifiedWindows.*.utilization` are 0-1 fractions of the window used (they
+  come from the `anthropic-ratelimit-unified-*-utilization` headers), and are
+  multiplied by 100 into `model.Usage` percentages with no guessing from the
+  value's size. Values above 1 are real and mean the window ran past its cap,
+  so they read as more than 100% and trip the configured caps. The unit was
+  checked against the SDK schema shipped in Claude Code 2.1.341. Its shape is
+  pinned by a verbatim fixture from a real CLI version in the agent tests;
+  the over-cap and top-level fixtures there are built from the schema.
 - Quota exhaustion is detected from a rejected event or known limit texts
   (`quotaText`), because the CLI can report it as a `success` result with
   `is_error`. It surfaces as `agent.QuotaError`: neither the work's fault nor
