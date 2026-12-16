@@ -44,6 +44,21 @@ func readPid(t *testing.T, path string) int {
 	return 0
 }
 
+func waitPending(t *testing.T, cmd *exec.Cmd, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		if _, ok := pending.Load(cmd); ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			_ = kill(cmd)
+			t.Fatalf("cmd never registered in pending")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestConfigureKillsTermIgnoringGrandchild(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -85,8 +100,16 @@ func TestKillPendingSkipsGrace(t *testing.T) {
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
 	cancel()
-	time.Sleep(200 * time.Millisecond)
+	waitPending(t, cmd, 5*time.Second)
+	if err := syscall.Kill(pid, 0); err != nil {
+		_ = kill(cmd)
+		t.Fatalf("child died on SIGTERM: %v", err)
+	}
 	KillPending()
+	if _, ok := pending.Load(cmd); ok {
+		_ = kill(cmd)
+		t.Fatal("cmd still pending after KillPending")
+	}
 	waitDead(t, pid, 3*time.Second)
 	<-done
 }
