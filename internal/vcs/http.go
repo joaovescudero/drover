@@ -2,6 +2,7 @@ package vcs
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -76,17 +77,50 @@ type apiClient struct {
 	hc   *http.Client
 	auth func(*http.Request)
 
-	mu    sync.Mutex
-	cache map[string]cacheEntry
+	mu       sync.Mutex
+	ll       *list.List
+	idx      map[string]*list.Element
+	cacheCap int
+}
+
+type cacheItem struct {
+	key   string
+	entry cacheEntry
 }
 
 func newAPIClient(base string, auth func(*http.Request)) *apiClient {
 	return &apiClient{
-		base:  strings.TrimRight(base, "/"),
-		hc:    &http.Client{Timeout: 60 * time.Second},
-		auth:  auth,
-		cache: map[string]cacheEntry{},
+		base:     strings.TrimRight(base, "/"),
+		hc:       &http.Client{Timeout: 60 * time.Second},
+		auth:     auth,
+		ll:       list.New(),
+		idx:      map[string]*list.Element{},
+		cacheCap: maxCacheEntries,
 	}
+}
+
+func (c *apiClient) cacheGet(u string) (cacheEntry, bool) {
+	el, ok := c.idx[u]
+	if !ok {
+		return cacheEntry{}, false
+	}
+	c.ll.MoveToFront(el)
+	return el.Value.(*cacheItem).entry, true
+}
+
+func (c *apiClient) cachePut(u string, e cacheEntry) {
+	if el, ok := c.idx[u]; ok {
+		el.Value.(*cacheItem).entry = e
+		c.ll.MoveToFront(el)
+		return
+	}
+	if c.ll.Len() >= c.cacheCap {
+		if back := c.ll.Back(); back != nil {
+			c.ll.Remove(back)
+			delete(c.idx, back.Value.(*cacheItem).key)
+		}
+	}
+	c.idx[u] = c.ll.PushFront(&cacheItem{key: u, entry: e})
 }
 
 func (c *apiClient) url(p string) string {
@@ -144,7 +178,7 @@ func (c *apiClient) raw(ctx context.Context, method, p string, in any, extra htt
 	var haveCached bool
 	if cacheable {
 		c.mu.Lock()
-		cached, haveCached = c.cache[u]
+		cached, haveCached = c.cacheGet(u)
 		c.mu.Unlock()
 		if haveCached && cached.etag != "" {
 			req.Header.Set("If-None-Match", cached.etag)
@@ -174,13 +208,7 @@ func (c *apiClient) raw(ctx context.Context, method, p string, in any, extra htt
 	if cacheable {
 		if et := resp.Header.Get("ETag"); et != "" {
 			c.mu.Lock()
-			if len(c.cache) >= maxCacheEntries {
-				for k := range c.cache {
-					delete(c.cache, k)
-					break
-				}
-			}
-			c.cache[u] = cacheEntry{etag: et, body: data, header: resp.Header.Clone()}
+			c.cachePut(u, cacheEntry{etag: et, body: data, header: resp.Header.Clone()})
 			c.mu.Unlock()
 		}
 	}

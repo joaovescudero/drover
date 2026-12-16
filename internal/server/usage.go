@@ -3,11 +3,13 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	_ "time/tzdata"
 
+	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/store"
 )
@@ -104,16 +106,44 @@ func (s *Server) usageProjects() map[string]usageProject {
 		if !ok {
 			continue
 		}
-		p := b.Project
-		up := usageProject{Name: p.Name, Provider: p.AI.Provider, SubID: id}
-		if sub := p.AI.Subscription; sub != nil {
-			up.MonthlyUSD = sub.MonthlyUSD
-			if sub.ID != "" {
-				up.SubID = sub.ID
-			}
-		}
-		out[id] = up
+		out[id] = newUsageProject(id, &b.Project)
 	}
+	return out
+}
+
+func newUsageProject(id string, p *config.Project) usageProject {
+	up := usageProject{Name: p.Name, Provider: p.AI.Provider, SubID: id}
+	if sub := p.AI.Subscription; sub != nil {
+		up.MonthlyUSD = sub.MonthlyUSD
+		if sub.ID != "" {
+			up.SubID = sub.ID
+		}
+	}
+	return up
+}
+
+func subscriptionFees(projects map[string]usageProject) map[string]map[string]float64 {
+	out := map[string]map[string]float64{}
+	for id, p := range projects {
+		if p.MonthlyUSD <= 0 {
+			continue
+		}
+		if out[p.SubID] == nil {
+			out[p.SubID] = map[string]float64{}
+		}
+		out[p.SubID][id] = p.MonthlyUSD
+	}
+	return out
+}
+
+func distinctFees(byProject map[string]float64) []float64 {
+	var out []float64
+	for _, f := range byProject {
+		if !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	slices.Sort(out)
 	return out
 }
 
@@ -336,27 +366,22 @@ func buildUsageReport(rows []store.UsageRow, q usageQuery, prevFrom time.Time,
 }
 
 func subscriptions(projects map[string]usageProject, cost map[string]float64, q usageQuery) []protocol.UsageSubscription {
-	subs := map[string]*protocol.UsageSubscription{}
-	for id, p := range projects {
-		if p.MonthlyUSD <= 0 || (q.Project != "" && p.SubID != projects[q.Project].SubID) {
+	fees := subscriptionFees(projects)
+	out := make([]protocol.UsageSubscription, 0, len(fees))
+	for sub, byProject := range fees {
+		if q.Project != "" && sub != projects[q.Project].SubID {
 			continue
 		}
-		s := subs[p.SubID]
-		if s == nil {
-			s = &protocol.UsageSubscription{ID: p.SubID, MonthlyUSD: p.MonthlyUSD}
-			subs[p.SubID] = s
+		distinct := distinctFees(byProject)
+		s := protocol.UsageSubscription{ID: sub, Projects: sortedKeys(byProject), MonthlyUSD: distinct[len(distinct)-1]}
+		if len(distinct) > 1 {
+			s.FeeConflict = distinct
 		}
-		if p.MonthlyUSD > s.MonthlyUSD {
-			s.MonthlyUSD = p.MonthlyUSD
+		for _, id := range s.Projects {
+			s.CostUSD += cost[id]
 		}
-		s.Projects = append(s.Projects, id)
-		s.CostUSD += cost[id]
-	}
-	out := make([]protocol.UsageSubscription, 0, len(subs))
-	for _, s := range subs {
-		sort.Strings(s.Projects)
 		s.FeeUSD = s.MonthlyUSD * float64(q.days()) / daysPerMonth
-		out = append(out, *s)
+		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.Compare(out[i].ID, out[j].ID) < 0 })
 	return out
