@@ -17,7 +17,7 @@ func isWorkflowScopeRefusal(msg string) bool {
 
 var workflowFileRe = regexp.MustCompile("(?i)update workflow\\s+`?([^`\\s)]*/[^`\\s)]+)")
 
-func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *workspace.Git, base string, args []string, pushErr error) (int, error) {
+func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *workspace.Git, base string, force bool, pushErr error) (int, error) {
 	why := "the branch already exists on the remote"
 	if _, err := g.Run(ctx, "ls-remote", "--exit-code", "--heads", "origin", e.State.Branch); err != nil {
 		merged, err := mergeBase(ctx, g, base)
@@ -32,7 +32,7 @@ func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *works
 			if err != nil {
 				return 0, err
 			}
-			if _, err := g.Run(ctx, args...); err == nil {
+			if err := g.PushBranch(ctx, e.State.Branch, force); err == nil {
 				return n, nil
 			} else if !isWorkflowScopeRefusal(err.Error()) {
 				return 0, err

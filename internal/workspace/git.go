@@ -107,3 +107,12 @@ func (g *Git) Unpushed(ctx context.Context, branch, base string) (int, error) {
 	}
 	return g.Ahead(ctx, ref)
 }
+
+func (g *Git) PushBranch(ctx context.Context, branch string, force bool) error {
+	args := []string{"push", "-u", "origin", "HEAD:refs/heads/" + branch}
+	if force {
+		args = append(args, "--force-with-lease")
+	}
+	_, err := g.Run(ctx, args...)
+	return err
+}
