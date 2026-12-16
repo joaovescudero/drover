@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/quota"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
@@ -47,7 +50,7 @@ func TestParseRateLimitWithoutUtilization(t *testing.T) {
 	if ParseRateLimit(json.RawMessage(`{}`)) != nil || ParseRateLimit(nil) != nil {
 		t.Fatal("empty payload must yield nil")
 	}
-	if u := ParseRateLimit(json.RawMessage(`{"status":"allowed","utilization":55}`)); u == nil || u.Pct != 55 {
+	if u := ParseRateLimit(json.RawMessage(`{"status":"allowed","utilization":0.55}`)); u == nil || math.Abs(u.Pct-55) > 1e-9 {
 		t.Fatalf("usage = %+v", u)
 	}
 }
@@ -126,5 +129,60 @@ func TestParseRateLimitTopLevelSevenDayKeepsMax(t *testing.T) {
 		"unifiedWindows":{"seven_day":{"utilization":0.50,"resetsAt":900,"status":"allowed"}}}`))
 	if u.SevenDayPct != 80 || u.SevenDayResetsAt.Unix() != 950 {
 		t.Fatalf("usage = %+v", u)
+	}
+}
+
+const schemaRateLimitEventOverCap = `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796403000,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":1.05,"resetsAt":1796403000,"status":"rejected"},"seven_day":{"utilization":0.40,"resetsAt":1796652000,"status":"allowed"}}}}`
+
+const schemaRateLimitEventTopLevel = `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1796403000,"rateLimitType":"five_hour","utilization":0.91}}`
+
+func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+func TestParseRateLimitUtilizationIsFraction(t *testing.T) {
+	for _, c := range []struct {
+		v, want float64
+	}{{0, 0}, {0.01, 1}, {0.999, 99.9}, {1, 100}, {1.05, 105}, {1.5, 150}} {
+		v := strconv.FormatFloat(c.v, 'g', -1, 64)
+		for _, window := range []string{"five_hour", "seven_day"} {
+			u := ParseRateLimit(json.RawMessage(`{"status":"allowed","rateLimitType":"` + window + `","utilization":` + v + `}`))
+			if u == nil || !u.HasPct || !near(u.Pct, c.want) {
+				t.Fatalf("top-level %s %s: %+v", window, v, u)
+			}
+			if window == "five_hour" && (!u.FiveHourHasPct || !near(u.FiveHourPct, c.want) || u.SevenDayHasPct) {
+				t.Fatalf("top-level five_hour %s: %+v", v, u)
+			}
+			if window == "seven_day" && (!u.SevenDayHasPct || !near(u.SevenDayPct, c.want) || u.FiveHourHasPct) {
+				t.Fatalf("top-level seven_day %s: %+v", v, u)
+			}
+		}
+		u := ParseRateLimit(json.RawMessage(`{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":` + v + `,"resetsAt":100},"seven_day":{"utilization":` + v + `,"resetsAt":900}}}`))
+		if u == nil || !u.FiveHourHasPct || !near(u.FiveHourPct, c.want) || !u.SevenDayHasPct || !near(u.SevenDayPct, c.want) || !near(u.Pct, c.want) {
+			t.Fatalf("windows %s: %+v", v, u)
+		}
+	}
+	u := ParseRateLimit(json.RawMessage(`{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":1.2,"resetsAt":100},"seven_day":{"utilization":0.9,"resetsAt":900}}}`))
+	if u == nil || !near(u.FiveHourPct, 120) || !near(u.Pct, 120) || u.Window != "five_hour" || u.ResetsAt.Unix() != 100 {
+		t.Fatalf("over cap = %+v", u)
+	}
+}
+
+func TestParseRateLimitSchemaFixtures(t *testing.T) {
+	u := ParseRateLimit(rateInfo(t, schemaRateLimitEventOverCap))
+	if u == nil || !near(u.FiveHourPct, 105) || !near(u.Pct, 105) || u.Window != "five_hour" || u.Status != "rejected" ||
+		u.FiveHourStatus != "rejected" || !near(u.SevenDayPct, 40) {
+		t.Fatalf("over cap = %+v", u)
+	}
+	u = ParseRateLimit(rateInfo(t, schemaRateLimitEventTopLevel))
+	if u == nil || !near(u.Pct, 91) || !near(u.FiveHourPct, 91) || u.Status != "allowed_warning" || u.SevenDayHasPct {
+		t.Fatalf("top-level = %+v", u)
+	}
+}
+
+func TestOverCapUtilizationBlocksQuota(t *testing.T) {
+	u := ParseRateLimit(json.RawMessage(`{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":1.05,"resetsAt":` +
+		strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10) + `,"status":"allowed"}}}`))
+	st := quota.Evaluate(quota.Input{Caps: quota.Caps{Max5hPct: 90}, Usage: u, Now: time.Now()})
+	if !st.Blocked || st.Window != quota.FiveHour || !st.FiveHour.Blocked || !near(st.FiveHour.Pct, 105) {
+		t.Fatalf("state = %+v", st)
 	}
 }
