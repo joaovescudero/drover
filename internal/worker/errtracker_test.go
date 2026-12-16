@@ -46,7 +46,7 @@ func TestErrTrackerThresholds(t *testing.T) {
 		tr.fail("intake", "acme", "poll failed", false)
 	}
 	q := tr.take()
-	if len(q) != 1 || q[0].Op != "intake" || q[0].Project != "acme" || q[0].Count != 5 || q[0].Kind != "process" {
+	if len(q) != 1 || q[0].Op != "intake" || q[0].Project != "acme" || q[0].Count != 5 || q[0].Kind != protocol.ProcessErrorProcess {
 		t.Fatalf("queue = %+v", q)
 	}
 	tr.fail("lease", "", "lease failed", false)
