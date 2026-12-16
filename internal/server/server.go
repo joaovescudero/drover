@@ -110,14 +110,15 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 type projectEntry struct {
-	origin   string
-	root     string
-	conflict string
-	bundle   *config.Bundle
-	base     *config.Bundle
-	err      error
-	errSince time.Time
-	reported bool
+	origin     string
+	root       string
+	conflict   string
+	feeWarning string
+	bundle     *config.Bundle
+	base       *config.Bundle
+	err        error
+	errSince   time.Time
+	reported   bool
 }
 
 func (s *Server) configGrace() time.Duration {
@@ -143,6 +144,8 @@ type Server struct {
 	projSig     string
 	conflictAt  map[string]time.Time
 	conflictRep map[string]bool
+	feeAt       map[feeKey]time.Time
+	feeRep      map[feeKey]bool
 
 	hist workerHistory
 
@@ -193,7 +196,8 @@ func New(cfg *Config, log *slog.Logger) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, store: st, log: log, admin: admin, workers: workers, projects: map[string]projectEntry{}, push: pusher,
 		hub: newHub(), stopping: make(chan struct{}), offlineChecked: time.Now(), src: src,
-		conflictAt: map[string]time.Time{}, conflictRep: map[string]bool{}}
+		conflictAt: map[string]time.Time{}, conflictRep: map[string]bool{},
+		feeAt: map[feeKey]time.Time{}, feeRep: map[feeKey]bool{}}
 	st.OnChange = s.hub.Notify
 	binDir := DefaultWorkerBinariesDir
 	if cfg.WorkerBinariesDir != nil {
@@ -378,6 +382,7 @@ func (s *Server) reloadProjects() []errorReport {
 		}
 	}
 	failures = append(failures, s.trackConflicts(next, conflicts)...)
+	failures = append(failures, s.trackSubscriptionFees(next)...)
 	if s.src != nil {
 		slices.Sort(srcIDs)
 		s.src.setLoaded(srcIDs, conflicts)
@@ -418,6 +423,63 @@ func (s *Server) trackConflicts(next map[string]projectEntry, ids []string) []er
 	return out
 }
 
+type feeKey struct{ project, msg string }
+
+func (s *Server) trackSubscriptionFees(next map[string]projectEntry) []errorReport {
+	projects := map[string]usageProject{}
+	for id, e := range next {
+		if e.bundle != nil {
+			projects[id] = newUsageProject(id, &e.bundle.Project)
+		}
+	}
+	var out []errorReport
+	now := time.Now()
+	seen := map[feeKey]bool{}
+	fees := subscriptionFees(projects)
+	for _, sub := range sortedKeys(fees) {
+		byProject := fees[sub]
+		distinct := distinctFees(byProject)
+		if len(distinct) < 2 {
+			continue
+		}
+		ids := sortedKeys(byProject)
+		parts := make([]string, len(ids))
+		for i, id := range ids {
+			parts[i] = fmt.Sprintf("%s=%g", id, byProject[id])
+		}
+		msg := fmt.Sprintf("ai.subscription.id %s: projects declare different monthly_usd (%s); the usage report uses %g. Set the same value in all of them (or only in one)",
+			sub, strings.Join(parts, ", "), distinct[len(distinct)-1])
+		logged := false
+		for _, id := range ids {
+			e := next[id]
+			e.feeWarning = msg
+			next[id] = e
+			k := feeKey{id, msg}
+			seen[k] = true
+			at, ok := s.feeAt[k]
+			if !ok {
+				at = now
+				s.feeAt[k] = now
+				if !logged {
+					logged = true
+					s.log.Warn("projects sharing a subscription declare different monthly_usd", "subscription", sub, "fees", strings.Join(parts, ", "))
+				}
+			}
+			if !s.feeRep[k] && now.Sub(at) >= s.configGrace() {
+				s.feeRep[k] = true
+				out = append(out, errorReport{Kind: reportProcess, Project: id, Op: "subscription_fee", Message: msg})
+			}
+		}
+	}
+	for k := range s.feeAt {
+		if !seen[k] {
+			delete(s.feeAt, k)
+			delete(s.feeRep, k)
+		}
+	}
+	return out
+}
+
 func projectsSig(ps map[string]projectEntry) string {
 	var b strings.Builder
 	for _, id := range sortedKeys(ps) {
@@ -430,7 +492,7 @@ func projectsSig(ps map[string]projectEntry) string {
 		if e.err != nil {
 			es = e.err.Error()
 		}
-		fmt.Fprintf(&b, "%s|%s|%s|%s|%s\n", id, e.origin, v, es, e.conflict)
+		fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s\n", id, e.origin, v, es, e.conflict, e.feeWarning)
 	}
 	return b.String()
 }
@@ -455,6 +517,7 @@ func (s *Server) reloadProject(id string) {
 	}
 	ent, fail := s.loadProject(id, root, ps)
 	ent.conflict = cur.conflict
+	ent.feeWarning = cur.feeWarning
 	s.mu.Lock()
 	s.projects[id] = ent
 	s.mu.Unlock()
@@ -587,6 +650,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /api/worker/runs/{id}/control", s.workerAuth(s.hControl))
 	mux.Handle("GET /api/worker/ingest", s.workerAuth(s.hClaimIngest))
 	mux.Handle("POST /api/worker/ingest/{id}/result", s.workerAuth(s.hIngestResult))
+	mux.Handle("POST /api/worker/ingest/{id}/renew", s.workerAuth(s.hRenewIngest))
 	mux.Handle("GET /api/worker/closes", s.workerAuth(s.hClaimCloses))
 	mux.Handle("POST /api/worker/closes/{id}/result", s.workerAuth(s.hCloseResult))
 	mux.Handle("GET /api/worker/attachments/{id}", s.workerAuth(s.hWorkerAttachment))
@@ -1060,7 +1124,7 @@ func (s *Server) hProjects(w http.ResponseWriter, r *http.Request) {
 	out := []protocol.ProjectInfo{}
 	for _, id := range sortedKeys(s.projects) {
 		e := s.projects[id]
-		pi := protocol.ProjectInfo{ID: id, Source: e.origin, Conflict: e.conflict}
+		pi := protocol.ProjectInfo{ID: id, Source: e.origin, Conflict: e.conflict, SubscriptionWarning: e.feeWarning}
 		if e.err != nil {
 			pi.Error = e.err.Error()
 		}
@@ -1809,6 +1873,10 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wid := workerID(r)
+	if in.WorkerID == wid && slices.Contains(s.projectsFor(wid, nil), in.Project) && sameIngestResult(in, res) {
+		w.WriteHeader(204)
+		return
+	}
 	if in.WorkerID != wid || in.Status != "processing" || !slices.Contains(s.projectsFor(wid, nil), in.Project) {
 		httpErr(w, 409, "ingest not claimed by this worker")
 		return
@@ -1858,6 +1926,42 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 		if !isReport {
 			s.report(errorReport{Kind: reportIngest, Project: in.Project, IngestID: in.ID, Worker: wid, Op: "create_run", Message: err.Error()})
 		}
+	}
+	w.WriteHeader(204)
+}
+
+func sameIngestResult(in *protocol.Ingest, res protocol.IngestResult) bool {
+	failed := res.Error != "" || res.Task == nil
+	switch in.Status {
+	case "done", "run_failed":
+		return !failed && in.TaskKey != "" && in.TaskKey == res.Task.Key
+	case "failed":
+		return failed
+	}
+	return false
+}
+
+func (s *Server) hRenewIngest(w http.ResponseWriter, r *http.Request) {
+	wid := workerID(r)
+	in, err := s.store.GetIngest(r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		httpErr(w, 404, "ingest not found")
+		return
+	}
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
+	if !slices.Contains(s.projectsFor(wid, nil), in.Project) {
+		httpErr(w, 409, "ingest not claimed by this worker")
+		return
+	}
+	if err := s.store.RenewIngestClaim(in.ID, wid); errors.Is(err, store.ErrNotFound) {
+		httpErr(w, 409, "ingest not claimed by this worker")
+		return
+	} else if err != nil {
+		httpErr(w, 500, err.Error())
+		return
 	}
 	w.WriteHeader(204)
 }

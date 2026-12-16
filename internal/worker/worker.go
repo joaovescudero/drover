@@ -578,6 +578,9 @@ func (w *Worker) processIngest(ctx context.Context) {
 	}
 	w.errs.ok("ingest_claim", "")
 	for _, in := range items {
+		w.setIngesting(in.ID, true)
+	}
+	for _, in := range items {
 		w.processIngestItem(ctx, in)
 	}
 }
@@ -591,6 +594,10 @@ func (w *Worker) processIngestItem(ctx context.Context, in protocol.Ingest) {
 		res.Error = "project config not loaded on worker"
 	} else {
 		in.Title, res.Calls = w.ingestTitle(ctx, b, in)
+		if w.createsExternalTask(b) && !w.stillClaimed(ctx, in) {
+			w.log.Warn("ingest claim lost before create", "ingest", in.ID, "project", in.Project)
+			return
+		}
 		if t, err := w.createTask(ctx, b, in); err != nil {
 			res.Error = w.redactFor(in.Project, err.Error())
 		} else {
@@ -600,6 +607,9 @@ func (w *Worker) processIngestItem(ctx context.Context, in protocol.Ingest) {
 	if err := w.postResult(ctx, "/api/worker/ingest/"+in.ID+"/result", res); err != nil {
 		if isConflict(err) {
 			w.log.Warn("ingest claim lost", "ingest", in.ID, "project", in.Project, "task", taskKey(res), "err", err)
+			if res.Task != nil && !res.Task.Internal {
+				w.compensateOrphan(b, in, *res.Task)
+			}
 			return
 		}
 		w.log.Warn("ingest result failed", "ingest", in.ID, "err", err)
@@ -619,19 +629,49 @@ func taskKey(r protocol.IngestResult) string {
 	return r.Task.Key
 }
 
-func (w *Worker) createTask(ctx context.Context, b *config.Bundle, in protocol.Ingest) (model.Task, error) {
-	pol := b.Project.ExternalWrites
-	if !pol.Allow(config.WriteTaskCreate) {
-		key := in.ID
-		if i := strings.LastIndex(key, "-"); i >= 0 && len(key)-i > 7 {
-			key = key[i+1 : i+7]
-		}
-		return model.Task{Key: "IN-" + strings.ToUpper(key), Title: in.Title, Description: in.Briefing,
-			Labels: in.Labels, Status: "internal", Internal: true}, nil
+func (w *Worker) createsExternalTask(b *config.Bundle) bool {
+	t := b.Project.Tracker.Type
+	return b.Project.ExternalWrites.Allow(config.WriteTaskCreate) && t != "" && t != "none"
+}
+
+func (w *Worker) stillClaimed(ctx context.Context, in protocol.Ingest) bool {
+	rctx, cancel := context.WithTimeout(ctx, resultTimeout)
+	defer cancel()
+	_, err := w.api.Do(rctx, "POST", "/api/worker/ingest/"+url.PathEscape(in.ID)+"/renew", nil, nil)
+	return err == nil || !isConflict(err)
+}
+
+const orphanComment = "This task was created by drover ingest %s, but the ingest was completed elsewhere. It is a duplicate and has been closed automatically."
+
+func (w *Worker) compensateOrphan(b *config.Bundle, in protocol.Ingest, t model.Task) {
+	w.log.Warn("ingest orphan task", "ingest", in.ID, "project", in.Project, "task", t.Key)
+	w.errs.event(protocol.ProcessError{Kind: protocol.ProcessErrorIngest, Project: in.Project, Op: "orphan_task", IngestID: in.ID,
+		Message: fmt.Sprintf("ingest %s: claim lost after creating tracker task %s, which is an untracked duplicate", in.ID, t.Key)})
+	ctx, cancel := context.WithTimeout(context.Background(), resultTimeout)
+	defer cancel()
+	tr, err := w.ingestTracker(b, "ingest orphan kept internal")
+	if err != nil {
+		w.log.Warn("ingest orphan: tracker unavailable", "ingest", in.ID, "task", t.Key, "err", w.redactFor(in.Project, err.Error()))
+		return
 	}
+	if err := tr.Comment(ctx, t.Key, fmt.Sprintf(orphanComment, in.ID)); err != nil {
+		w.log.Warn("ingest orphan: comment failed", "ingest", in.ID, "task", t.Key, "err", w.redactFor(in.Project, err.Error()))
+	}
+	to := strings.TrimSpace(b.Project.Tracker.Transitions["closed"])
+	if to == "" {
+		w.log.Info("ingest orphan: no `closed` transition configured; task status left as is", "ingest", in.ID, "task", t.Key)
+		return
+	}
+	if err := tr.Transition(ctx, t.Key, to); err != nil {
+		w.log.Warn("ingest orphan: transition failed", "ingest", in.ID, "task", t.Key, "err", w.redactFor(in.Project, err.Error()))
+	}
+}
+
+func (w *Worker) ingestTracker(b *config.Bundle, recMsg string) (tracker.Tracker, error) {
+	pol := b.Project.ExternalWrites
 	sec, err := w.projectSecrets(b)
 	if err != nil {
-		return model.Task{}, err
+		return nil, err
 	}
 	tcfg := b.Project.Tracker
 	if !pol.Allow(config.WriteTaskLabels) {
@@ -639,11 +679,26 @@ func (w *Worker) createTask(ctx context.Context, b *config.Bundle, in protocol.I
 	}
 	base, err := w.newTracker(tcfg, sec)
 	if err != nil {
+		return nil, err
+	}
+	return tracker.Guard(base, tcfg, pol, func(kind, what, content string) {
+		w.log.Info(recMsg, "project", b.Project.ID, "kind", kind, "what", what)
+	}), nil
+}
+
+func (w *Worker) createTask(ctx context.Context, b *config.Bundle, in protocol.Ingest) (model.Task, error) {
+	if !b.Project.ExternalWrites.Allow(config.WriteTaskCreate) {
+		key := in.ID
+		if i := strings.LastIndex(key, "-"); i >= 0 && len(key)-i > 7 {
+			key = key[i+1 : i+7]
+		}
+		return model.Task{Key: "IN-" + strings.ToUpper(key), Title: in.Title, Description: in.Briefing,
+			Labels: in.Labels, Status: "internal", Internal: true}, nil
+	}
+	tr, err := w.ingestTracker(b, "ingest kept internal")
+	if err != nil {
 		return model.Task{}, err
 	}
-	tr := tracker.Guard(base, tcfg, pol, func(kind, what, content string) {
-		w.log.Info("ingest kept internal", "project", b.Project.ID, "kind", kind, "what", what)
-	})
 	desc := in.Briefing + "\n\n---\n_Briefing added via drover ingest (" + in.ID + "). It will be refined before implementation._"
 	draft := model.TaskDraft{Title: in.Title, Description: desc, Labels: in.Labels,
 		Warn: func(msg string) { w.log.Warn("ingest", "project", b.Project.ID, "ingest", in.ID, "msg", msg) }}
@@ -993,30 +1048,19 @@ func (r *reporter) finalize(status, msg string, fi failureInfo) {
 	r.mu.Unlock()
 	u.Status, u.Message, u.WaitingFor = status, msg, ""
 	u.FailureKind, u.ErrorStep, u.ErrorStepType = fi.kind, fi.step, fi.stepType
-	unit := r.backoff
-	if unit <= 0 {
-		unit = defaultResultBackoff
-	}
-	for i := 0; i < finalizeAttempts; i++ {
-		err := r.send(u)
-		if err == nil {
-			return
-		}
-		if isConflict(err) {
-			r.logf(slog.LevelWarn, "final run update: run no longer leased by this worker", "status", status, "err", err)
-			return
-		}
-		if !temporaryResultErr(err) {
-			r.logf(slog.LevelError, "final run update rejected", "status", status, "err", err)
-			return
-		}
-		if i == finalizeAttempts-1 {
-			r.logf(slog.LevelError, "final run update failed; giving up", "status", status, "attempts", finalizeAttempts, "err", err)
-			return
-		}
-		r.logf(slog.LevelWarn, "final run update failed; retrying", "status", status, "attempt", i+1, "err", err)
-		t := time.NewTimer(time.Duration(i+1) * unit)
-		<-t.C
+	err := retryResult(context.Background(), finalizeAttempts, resultBackoff(r.backoff), func() error {
+		return r.send(u)
+	}, func(n int, err error) {
+		r.logf(slog.LevelWarn, "final run update failed; retrying", "status", status, "attempt", n, "err", err)
+	})
+	switch {
+	case err == nil:
+	case isConflict(err):
+		r.logf(slog.LevelWarn, "final run update: run no longer leased by this worker", "status", status, "err", err)
+	case !temporaryResultErr(err):
+		r.logf(slog.LevelError, "final run update rejected", "status", status, "err", err)
+	default:
+		r.logf(slog.LevelError, "final run update failed; giving up", "status", status, "attempts", finalizeAttempts, "err", err)
 	}
 }
 
