@@ -30,16 +30,13 @@ func (e *Engine) stepAsk(ctx context.Context, step config.Step, w map[string]any
 		items = append(items, questionItems(e.State.Steps[from]["questions"])...)
 	}
 	items = append(items, questionItems(w["questions"])...)
-	questions := make([]string, len(items))
-	for i, it := range items {
-		questions[i] = it.flat()
-	}
+	questions := flatQuestions(items)
 	if len(questions) == 0 {
 		return map[string]any{"answered": false, "count": 0}, nil
 	}
 	key := fmt.Sprintf("%s#%d", step.ID, e.State.Visits[step.ID])
 	msg := str(w, "message", "The task needs clarification before work starts")
-	e.State.Ask = &AskState{Key: key, Message: msg, Questions: questions, Items: items}
+	e.State.Ask = &AskState{Key: key, Message: msg, Items: items}
 	defer func() { e.State.Ask = nil }()
 
 	var b strings.Builder
@@ -145,6 +142,14 @@ func (q AskQuestion) flat() string {
 		s += " (options: " + strings.Join(q.Options, " | ") + ")"
 	}
 	return s
+}
+
+func flatQuestions(items []AskQuestion) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.flat()
+	}
+	return out
 }
 
 func questionsMarkdown(items []AskQuestion) string {
