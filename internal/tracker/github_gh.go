@@ -3,7 +3,6 @@ package tracker
 import (
 	"bytes"
 	"context"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/joaovescudero/drover/internal/attachments"
 	"github.com/joaovescudero/drover/internal/model"
+	"github.com/joaovescudero/drover/internal/secrets"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 var ghAttach struct {
@@ -45,27 +46,22 @@ func ghWithAttach(ctx context.Context, env []string, dir string) (string, bool) 
 	return bin, ok
 }
 
+const maxStderr = 500
+
 var ghIssueURL = regexp.MustCompile(`https?://\S+/issues/(\d+)`)
 
 func (g *GitHubIssues) ghHost() string {
-	if g.api.base == ghDefaultAPI {
-		return ""
+	if h := g.api.WebHost(); h != "github.com" {
+		return h
 	}
-	u, err := url.Parse(g.api.base)
-	if err != nil || u.Host == "" || u.Host == "api.github.com" {
-		return ""
-	}
-	return u.Host
+	return ""
 }
 
-func (g *GitHubIssues) redact(s string) string {
-	if g.token == "" {
-		return s
-	}
-	return strings.ReplaceAll(s, g.token, "[REDACTED]")
+func (g *GitHubIssues) stderrTail(stderr string) string {
+	return textutil.Truncate(secrets.Mask(stderr, g.token), maxStderr)
 }
 
-func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft, labels []string, assignee string) (model.Task, bool) {
+func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft) (model.Task, bool) {
 	work := d.WorkDir
 	if work == "" {
 		tmp, err := os.MkdirTemp("", "drover-gh-")
@@ -128,10 +124,10 @@ func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft, labe
 	for _, f := range files {
 		args = append(args, "--attach", f)
 	}
-	for _, l := range labels {
+	for _, l := range d.Labels {
 		args = append(args, "--label", l)
 	}
-	if assignee != "" {
+	if assignee := g.cfg.Create.Assignee; assignee != "" {
 		args = append(args, "--assignee", assignee)
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -143,15 +139,16 @@ func (g *GitHubIssues) createWithGH(ctx context.Context, d model.TaskDraft, labe
 	runErr := cmd.Run()
 	m := ghIssueURL.FindStringSubmatch(stdout.String())
 	if m == nil {
-		d.Warnf("gh issue create failed (%v): %s; creating the issue via API without images", runErr, g.redact(truncate(stderr.String(), maxErrBody)))
+		d.Warnf("gh issue create failed (%v): %s; creating the issue via API without images", runErr, g.stderrTail(stderr.String()))
 		return model.Task{}, false
 	}
 	if runErr != nil {
-		d.Warnf("gh issue create: some images may not have been attached: %s", g.redact(truncate(stderr.String(), maxErrBody)))
+		d.Warnf("gh issue create: some images may not have been attached: %s", g.stderrTail(stderr.String()))
 	}
 	num, _ := strconv.Atoi(m[1])
 	t, err := g.Get(ctx, strconv.Itoa(num))
 	if err != nil {
+		d.Warnf("github_issues create: read back issue #%d: %v", num, err)
 		return model.Task{Key: strconv.Itoa(num), Title: d.Title, Description: body, URL: m[0], Status: "open", Type: "issue"}, true
 	}
 	return t, true

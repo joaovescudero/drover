@@ -9,29 +9,28 @@ import (
 	"testing"
 
 	"github.com/joaovescudero/drover/internal/config"
-	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/model"
 )
 
 func TestHostSetupInstallsWhenCheckFails(t *testing.T) {
 	e, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	dir := t.TempDir()
 	tool, count := filepath.Join(dir, "tool"), filepath.Join(dir, "count")
-	e.Project.HostSetup = []config.HostSetup{{
+	e.Bundle.Project.HostSetup = []config.HostSetup{{
 		Name: "tool-" + t.Name(), Check: "test -x " + tool,
 		Run: "echo x >> " + count + " && printf '#!/bin/sh\\n' > " + tool + " && chmod +x " + tool,
 	}}
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.snapshot(), "\n"))
 	}
-	ev := strings.Join(rep.snapshot(), "\n")
-	if !strings.Contains(ev, ": installing") || !strings.Contains(ev, ": ok") {
-		t.Fatalf("events:\n%s", ev)
+	if _, err := os.Stat(tool); err != nil {
+		t.Fatalf("not installed: %v", err)
 	}
 
 	e2, _, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
-	e2.Project.HostSetup = e.Project.HostSetup
-	if status, err := e2.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	e2.Bundle.Project.HostSetup = e.Bundle.Project.HostSetup
+	if status, err := e2.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("second: status=%s err=%v", status, err)
 	}
 	if b, _ := os.ReadFile(count); strings.Count(string(b), "x") != 1 {
@@ -45,8 +44,11 @@ func TestHostSetupWithoutCheckRunsOncePerContent(t *testing.T) {
 		t.Helper()
 		e, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 		e.Layout.Root = filepath.Join(filepath.Dir(count), "root")
-		e.Project.HostSetup = []config.HostSetup{{Name: "once-" + t.Name(), Run: run}}
-		if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+		if err := e.Layout.Ensure(&e.Bundle.Project); err != nil {
+			t.Fatal(err)
+		}
+		e.Bundle.Project.HostSetup = []config.HostSetup{{Name: "once-" + t.Name(), Run: run}}
+		if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 			t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.snapshot(), "\n"))
 		}
 	}
@@ -64,9 +66,9 @@ func TestHostSetupFailureIsEnvironment(t *testing.T) {
 		{"echo missing; exit 1", "true", "check still failing after run (exit 1): missing"},
 	} {
 		e, _, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
-		e.Project.HostSetup = []config.HostSetup{{Name: "bad-" + t.Name(), Check: c.check, Run: c.run}}
+		e.Bundle.Project.HostSetup = []config.HostSetup{{Name: "bad-" + t.Name(), Check: c.check, Run: c.run}}
 		status, err := e.Execute(context.Background())
-		if status != protocol.StatusFailed || err == nil || !isEnvFailure(err) || !strings.Contains(err.Error(), c.want) {
+		if status != model.StatusFailed || err == nil || !isEnvFailure(err) || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("status=%s err=%v, want %q", status, err, c.want)
 		}
 		if e.State.Vars["verified"] != nil || e.State.Visits["fix"] != 0 {
@@ -84,11 +86,11 @@ func TestHostSetupSkipsOtherHosts(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		other = "darwin"
 	}
-	e.Project.HostSetup = []config.HostSetup{
+	e.Bundle.Project.HostSetup = []config.HostSetup{
 		{Name: "os-" + t.Name(), Run: "exit 1", OS: []string{other}},
 		{Name: "host-" + t.Name(), Run: "exit 1", Hosts: []string{"some-other-worker"}},
 	}
-	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 }

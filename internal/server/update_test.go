@@ -17,6 +17,7 @@ import (
 
 	"github.com/joaovescudero/drover/internal/client"
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/secrets"
 	"github.com/joaovescudero/drover/internal/vcs"
@@ -111,11 +112,13 @@ func TestWorkerBinaryRoute(t *testing.T) {
 			t.Fatalf("%s served", p)
 		}
 	}
-	r := do(wTok, "/api/worker/binary/darwin/arm64")
-	body, _ := io.ReadAll(r.Body)
-	if r.StatusCode != 200 || string(body) != "mac build" || r.Header.Get("X-Sha256") != shaOf("mac build") ||
-		r.ContentLength != int64(len("mac build")) {
-		t.Fatalf("download: %d %q %v", r.StatusCode, body, r.Header)
+	for platform, content := range map[string]string{"darwin/arm64": "mac build", "linux/amd64": "linux build"} {
+		r := do(wTok, "/api/worker/binary/"+platform)
+		body, _ := io.ReadAll(r.Body)
+		if r.StatusCode != 200 || string(body) != content || r.Header.Get("X-Sha256") != shaOf(content) ||
+			r.ContentLength != int64(len(content)) {
+			t.Fatalf("download %s: %d %q %v", platform, r.StatusCode, body, r.Header)
+		}
 	}
 }
 
@@ -244,8 +247,15 @@ func TestNoWorkerBinariesDir(t *testing.T) {
 	if _, err := u.admin.Do(ctx, "POST", "/api/workers/wk/update", nil, nil); err == nil {
 		t.Fatal("force accepted without binaries")
 	}
-	if r, _ := http.Get(u.ts.URL + "/api/worker/binary/linux/amd64"); r.StatusCode != 401 {
-		t.Fatalf("status %d", r.StatusCode)
+	req, _ := http.NewRequest("GET", u.ts.URL+"/api/worker/binary/linux/amd64", nil)
+	req.Header.Set("Authorization", "Bearer "+u.worker.Token)
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode == 200 {
+		t.Fatal("binary served without a worker_binaries_dir")
 	}
 }
 
@@ -367,13 +377,13 @@ steps:
 	})
 	second := u.createRun(t, "ACME-2")
 	sw.noExec(t, 700*time.Millisecond)
-	if r := u.run(t, second); r.Status != protocol.StatusQueued {
+	if r := u.run(t, second); r.Status != model.StatusQueued {
 		t.Fatalf("run leased while draining: %s", r.Status)
 	}
 	os.WriteFile(release, nil, 0o600)
 	sw.waitExec(t)
 	r := u.run(t, runID)
-	if r.Status != protocol.StatusRunning || r.WaitingFor != "approval" {
+	if r.Status != model.StatusRunning || r.WaitingFor != "approval" {
 		t.Fatalf("waiting run after update: status=%s waiting=%s msg=%q", r.Status, r.WaitingFor, r.Message)
 	}
 }
@@ -401,7 +411,7 @@ steps:
 	if b, _ := os.ReadFile(sw.exe); string(b) != "new build" {
 		t.Fatalf("executable: %q", b)
 	}
-	if r := u.run(t, runID); r.Status != protocol.StatusRunning || r.WorkerID != "wk" {
+	if r := u.run(t, runID); r.Status != model.StatusRunning || r.WorkerID != "wk" {
 		t.Fatalf("interrupted run: status=%s worker=%s msg=%q", r.Status, r.WorkerID, r.Message)
 	}
 }

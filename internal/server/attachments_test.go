@@ -171,7 +171,7 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w, _ := worker.New(&worker.Config{Server: ts.URL, Token: "osenv:TJ_WK", Name: "wk", DataDir: filepath.Join(root, "wk")}, log)
-	w.TitleAgent = titleAgent("")
+	w.QuickAgent = titleAgent("")
 	go w.Run(ctx)
 
 	resp, body := rawReq(t, "POST", ts.URL+"/api/attachments?project=hood&name=image-1.png", adminTok, pngBytes)

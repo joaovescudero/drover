@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 func golden(t *testing.T, name string) []byte {
@@ -97,13 +99,13 @@ func TestSendLiveActivityHeaders(t *testing.T) {
 	f := newFake(t)
 	a, _, _ := newTestAPNs(t, f)
 	for _, prio := range []int{PriorityLow, PriorityHigh} {
-		n := Notification{Token: "abcdef0123", Environment: EnvSandbox, PushType: PushTypeLiveActivity, Priority: prio,
+		n := Notification{Token: "abcdef0123", Environment: protocol.DeviceEnvSandbox, PushType: PushTypeLiveActivity, Priority: prio,
 			Expiration: time.Unix(1_700_003_600, 0), Payload: []byte(`{"aps":{}}`)}
 		if res, err := a.Send(context.Background(), n); err != nil || res.Status != 200 {
 			t.Fatalf("send: %+v %v", res, err)
 		}
 	}
-	if _, err := a.Send(context.Background(), note(EnvSandbox)); err != nil {
+	if _, err := a.Send(context.Background(), note(protocol.DeviceEnvSandbox)); err != nil {
 		t.Fatal(err)
 	}
 	reqs := f.requests()

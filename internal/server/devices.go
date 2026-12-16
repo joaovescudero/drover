@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/store"
 )
@@ -110,14 +111,14 @@ func (s *Server) hRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			httpErr(w, 500, err.Error())
 			return
-		case protocol.Terminal(run.Status):
+		case model.Terminal(run.Status):
 			httpErr(w, 409, "run_id: run already "+run.Status)
 			return
 		}
 	}
 	d := store.Device{Token: in.Token, Platform: in.Platform, Environment: in.Environment,
 		BundleID: in.BundleID, Kind: in.Kind, RunID: in.RunID}
-	replaced, err := s.store.ReplaceDevice(d, in.PreviousToken, time.Now())
+	replaced, err := s.store.ReplaceDevice(d, in.PreviousToken, s.opts.now())
 	if err != nil {
 		httpErr(w, 500, err.Error())
 		return

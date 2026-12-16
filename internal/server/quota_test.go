@@ -15,6 +15,7 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/quota"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 func quotaServer(t *testing.T, aiA, aiB string) (*Server, *client.Client, *client.Client) {
@@ -35,7 +36,7 @@ func quotaServer(t *testing.T, aiA, aiB string) (*Server, *client.Client, *clien
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.leaseWait = time.Millisecond
+	s.opts.leaseWait = time.Millisecond
 	ts := httptest.NewServer(s.routes())
 	t.Cleanup(ts.Close)
 	for _, id := range []string{"a", "b", "c"} {
@@ -63,14 +64,14 @@ func TestLeaseQuotaGate(t *testing.T) {
 	sub := `{subscription: {id: shared}, quota: {max_7d_pct: 70, max_5h_pct: 90}}`
 	s, admin, w := quotaServer(t, sub, `{subscription: {id: shared}}`)
 	now := time.Now()
-	s.clock = func() time.Time { return now }
+	s.opts.now = func() time.Time { return now }
 	reset := now.Add(48 * time.Hour)
 	s.store.SetUsage("b", &model.Usage{At: now, Pct: 72, HasPct: true, Window: "seven_day", ResetsAt: reset,
 		FiveHourPct: 10, FiveHourHasPct: true, FiveHourResetsAt: now.Add(time.Hour),
 		SevenDayPct: 72, SevenDayHasPct: true, SevenDayResetsAt: reset})
-	ra, _ := s.store.CreateRun("a", "A-1", "t", "", "", protocol.StatusQueued, []byte(`{}`))
-	rb, _ := s.store.CreateRun("b", "B-1", "t", "", "", protocol.StatusQueued, []byte(`{}`))
-	rc, _ := s.store.CreateRun("c", "C-1", "t", "", "", protocol.StatusQueued, []byte(`{}`))
+	ra, _ := s.store.CreateRun(store.NewRun{Project: "a", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
+	rb, _ := s.store.CreateRun(store.NewRun{Project: "b", Task: model.Task{Key: "B-1", Title: "t"}, Status: model.StatusQueued})
+	rc, _ := s.store.CreateRun(store.NewRun{Project: "c", Task: model.Task{Key: "C-1", Title: "t"}, Status: model.StatusQueued})
 	if r := leaseOne(t, w, "a", "b", "c"); r == nil || r.ID != rc.ID {
 		t.Fatalf("leased %+v, want only the free project's run %s", r, rc.ID)
 	}
@@ -84,7 +85,7 @@ func TestLeaseQuotaGate(t *testing.T) {
 	for _, p := range ps {
 		if p.ID == "a" {
 			q := p.Quota
-			if q == nil || !q.Blocked || q.Window != quota.SevenDay || q.Subscription != "shared" || q.SevenDay.Max != 70 ||
+			if q == nil || !q.Blocked || q.Window != model.WindowSevenDay || q.Subscription != "shared" || q.SevenDay.Max != 70 ||
 				q.SevenDay.Pct != 72 || !q.SevenDay.Blocked || q.FiveHour.Blocked || !strings.Contains(q.Detail, "configured 7-day quota (70%) reached: 72% used") {
 				t.Fatalf("quota = %+v", q)
 			}
@@ -110,7 +111,7 @@ func TestSubscriptionCapsMin(t *testing.T) {
 	}
 	now := time.Now()
 	s.store.SetUsage("a", &model.Usage{At: now, FiveHourPct: 82, FiveHourHasPct: true, FiveHourResetsAt: now.Add(time.Hour)})
-	s.store.CreateRun("b", "B-1", "t", "", "", protocol.StatusQueued, []byte(`{}`))
+	s.store.CreateRun(store.NewRun{Project: "b", Task: model.Task{Key: "B-1", Title: "t"}, Status: model.StatusQueued})
 	if r := leaseOne(t, w, "b"); r != nil {
 		t.Fatalf("b leased at 82%% with the shared 80%% cap")
 	}
@@ -119,9 +120,9 @@ func TestSubscriptionCapsMin(t *testing.T) {
 func TestLeaseBudgetGate(t *testing.T) {
 	s, _, w := quotaServer(t, `{provider: command, command: [x], quota: {budget_usd_per_day: 20}}`, `{}`)
 	now := time.Now()
-	s.clock = func() time.Time { return now }
-	r1, _ := s.store.CreateRun("a", "A-1", "t", "", "", protocol.StatusQueued, []byte(`{}`))
-	if err := s.store.AddCycleCalls("cy1", "a", "w1", []protocol.UsageRecord{{ID: "u1", CostUSD: 21, At: now.Add(-time.Hour)}}); err != nil {
+	s.opts.now = func() time.Time { return now }
+	r1, _ := s.store.CreateRun(store.NewRun{Project: "a", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
+	if err := s.store.AddCalls("cy1", "a", "w1", []protocol.UsageRecord{{ID: "u1", CostUSD: 21, At: now.Add(-time.Hour)}}); err != nil {
 		t.Fatal(err)
 	}
 	if r := leaseOne(t, w, "a"); r != nil {
@@ -137,12 +138,12 @@ func TestLeaseWithoutQuotaUnchanged(t *testing.T) {
 	s, _, w := quotaServer(t, `{}`, `{}`)
 	now := time.Now()
 	s.store.SetUsage("a", &model.Usage{At: now, Status: "rejected", Pct: 100, HasPct: true, Window: "five_hour", ResetsAt: now.Add(time.Hour)})
-	s.store.CreateRun("a", "A-1", "t", "", "", protocol.StatusQueued, []byte(`{}`))
+	s.store.CreateRun(store.NewRun{Project: "a", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if r := leaseOne(t, w, "a"); r == nil {
 		t.Fatal("no lease without ai.quota")
 	}
-	if st := s.quotaStates([]string{"a"}, now, true, false); len(st) != 0 {
-		t.Fatalf("states = %v", st)
+	if open := s.leaseOpen([]string{"a"}, now); len(open) != 1 {
+		t.Fatalf("open = %v", open)
 	}
 }
 
@@ -165,29 +166,29 @@ func TestAutopilotRespectsQuotaCaps(t *testing.T) {
 	eval := func(c quota.Caps, u *model.Usage, spent ...quota.Spend) quota.State {
 		return quota.Evaluate(quota.Input{Caps: c, Usage: u, Spent: spent, Now: now})
 	}
-	if q := withCaps(lim, eval(quota.Caps{}, u), u, 0, now); !q.ok {
+	if q := checkQuota(lim, eval(quota.Caps{}, u), 0, now); !q.ok {
 		t.Fatalf("q = %+v", q)
 	}
-	if q := withCaps(lim, eval(quota.Caps{Max7dPct: 70}, u), u, 0, now); q.ok || q.reason != protocol.ReasonQuota || !q.resetsAt.Equal(u.SevenDayResetsAt) {
+	if q := checkQuota(lim, eval(quota.Caps{Max7dPct: 70}, u), 0, now); q.ok || q.reason != protocol.ReasonQuota || !q.resetsAt.Equal(u.SevenDayResetsAt) {
 		t.Fatalf("q = %+v", q)
 	}
 	over := quota.Spend{At: now.Add(-time.Hour), USD: 12}
-	if q := withCaps(config.AutopilotLimits{MaxUsagePct: 95}, eval(quota.Caps{BudgetUSDPerDay: 10}, nil, over), nil, 0, now); q.ok || q.reason != protocol.ReasonQuota ||
+	if q := checkQuota(config.AutopilotLimits{MaxUsagePct: 95}, eval(quota.Caps{BudgetUSDPerDay: 10}, nil, over), 0, now); q.ok || q.reason != protocol.ReasonQuota ||
 		!strings.Contains(q.detail, "$10.00") || q.resetsAt.IsZero() {
 		t.Fatalf("q = %+v", q)
 	}
-	if q := withCaps(config.AutopilotLimits{MaxUsagePct: 95}, eval(quota.Caps{BudgetUSDPerDay: 10}, nil), nil, 0, now); !q.ok {
+	if q := checkQuota(config.AutopilotLimits{MaxUsagePct: 95}, eval(quota.Caps{BudgetUSDPerDay: 10}, nil), 0, now); !q.ok {
 		t.Fatalf("q = %+v", q)
 	}
 	low := &model.Usage{At: now, Pct: 10, HasPct: true, Window: "five_hour", ResetsAt: now.Add(time.Hour)}
-	if q := withCaps(lim, eval(quota.Caps{BudgetUSDPerDay: 10}, low, over), low, 0, now); !q.ok {
+	if q := checkQuota(lim, eval(quota.Caps{BudgetUSDPerDay: 10}, low, over), 0, now); !q.ok {
 		t.Fatalf("budget applied to a login with %%: %+v", q)
 	}
 	lim.BudgetUSDPerDay = 5
-	if q := withCaps(lim, eval(quota.Caps{}, nil), nil, 6, now); q.ok || !strings.Contains(q.detail, "budget $5.00") {
+	if q := checkQuota(lim, eval(quota.Caps{}, nil), 6, now); q.ok || !strings.Contains(q.detail, "budget $5.00") {
 		t.Fatalf("q = %+v", q)
 	}
-	if q := withCaps(config.AutopilotLimits{MaxUsagePct: 95}, eval(quota.Caps{Max5hPct: 50}, nil), nil, 0, now); q.reason != protocol.ReasonQuotaUnknown {
+	if q := checkQuota(config.AutopilotLimits{MaxUsagePct: 95}, eval(quota.Caps{Max5hPct: 50}, nil), 0, now); q.reason != protocol.ReasonQuotaUnknown {
 		t.Fatalf("q = %+v", q)
 	}
 }
@@ -195,14 +196,14 @@ func TestAutopilotRespectsQuotaCaps(t *testing.T) {
 func TestSubscriptionUsageMergesMembers(t *testing.T) {
 	s, _, w := quotaServer(t, `{subscription: {id: shared}, quota: {max_7d_pct: 70}}`, `{subscription: {id: shared}}`)
 	now := time.Now()
-	s.clock = func() time.Time { return now }
+	s.opts.now = func() time.Time { return now }
 	s.store.SetUsage("a", &model.Usage{At: now.Add(-time.Minute), SevenDayPct: 72, SevenDayHasPct: true, SevenDayResetsAt: now.Add(48 * time.Hour)})
 	s.store.SetUsage("b", &model.Usage{At: now, Pct: 20, HasPct: true, Window: "five_hour", FiveHourPct: 20, FiveHourHasPct: true, FiveHourResetsAt: now.Add(time.Hour)})
 	u := s.subscriptionUsage([]string{"a", "b"})
 	if u == nil || !u.SevenDayHasPct || u.SevenDayPct != 72 || !u.FiveHourHasPct || u.FiveHourPct != 20 {
 		t.Fatalf("usage = %+v", u)
 	}
-	s.store.CreateRun("b", "B-1", "t", "", "", protocol.StatusQueued, []byte(`{}`))
+	s.store.CreateRun(store.NewRun{Project: "b", Task: model.Task{Key: "B-1", Title: "t"}, Status: model.StatusQueued})
 	if r := leaseOne(t, w, "b"); r != nil {
 		t.Fatalf("leased %s while the 7-day cap holds", r.ID)
 	}

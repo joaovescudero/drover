@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/joaovescudero/drover/internal/model"
-	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
@@ -46,7 +45,7 @@ func pushMain(t *testing.T, origin string) {
 func moveHost(t *testing.T, fv *fakeVCS) (*Engine, *memReporter, *fakeAgent, string) {
 	t.Helper()
 	e, rep, _ := setup(t, relocateFlow, nil, fv, relocateAgent())
-	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("first run: status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	old := "/nonexistent/Users/someone/.drover/workspaces/run1/app"
@@ -77,7 +76,7 @@ func TestResumeOnOtherHostRecreatesWorkspace(t *testing.T) {
 	e, rep, ag, old := moveHost(t, fv)
 	pushMain(t, origin)
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	want := filepath.Join(e.Layout.Run(e.RunID), "app")
@@ -111,7 +110,7 @@ func TestResumeOtherHostBranchNotPushedWithPR(t *testing.T) {
 	e.State.Branch = "ai/never-pushed"
 	e.State.PR = &model.PullRequest{ID: "7", Number: 7, Branch: e.State.Branch}
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || err == nil || !IsStepFailure(err) {
+	if status != model.StatusFailed || err == nil || !IsStepFailure(err) {
 		t.Fatalf("status=%s err=%v (step failure=%v)", status, err, IsStepFailure(err))
 	}
 	if !strings.Contains(err.Error(), "not on origin") || !strings.Contains(err.Error(), "retry the run from the start") {
@@ -135,7 +134,7 @@ func TestResumeOtherHostBranchNotPushedNoPR(t *testing.T) {
 	e.State.Branch = "ai/never-pushed"
 	e.State.PR = nil
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	g, err := e.gitFor(e.State.Dir)
@@ -152,18 +151,18 @@ func TestResumeOtherHostBranchNotPushedNoPR(t *testing.T) {
 
 func TestWorkspaceRequired(t *testing.T) {
 	e, _, _ := setup(t, "steps:\n  - {id: push, type: git.commit_push}\n", nil, &fakeVCS{origin: newOrigin(t)}, relocateAgent())
-	if status, err := e.Execute(context.Background()); status != protocol.StatusFailed || err == nil ||
+	if status, err := e.Execute(context.Background()); status != model.StatusFailed || err == nil ||
 		!strings.Contains(err.Error(), "workspace not prepared (add a workspace.prepare step first)") {
 		t.Fatalf("no prepare: status=%s err=%v", status, err)
 	}
 
 	e, rep, _ := setup(t, relocateFlow, nil, &fakeVCS{origin: newOrigin(t)}, relocateAgent())
-	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("first run: status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	e.State.Dir, e.State.Branch = "/nonexistent/app", ""
 	e.State.ResetForRetry("sync")
-	if status, err := e.Execute(context.Background()); status != protocol.StatusFailed || err == nil ||
+	if status, err := e.Execute(context.Background()); status != model.StatusFailed || err == nil ||
 		!strings.Contains(err.Error(), "missing on this host") {
 		t.Fatalf("no branch: status=%s err=%v", status, err)
 	}
@@ -173,7 +172,7 @@ func TestRetryAfterCleanupRecreatesWorkspace(t *testing.T) {
 	origin := newOrigin(t)
 	fv := &fakeVCS{origin: origin}
 	e, rep, _ := setup(t, relocateFlow, nil, fv, relocateAgent())
-	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("first run: status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	dir := e.State.Dir
@@ -186,7 +185,7 @@ func TestRetryAfterCleanupRecreatesWorkspace(t *testing.T) {
 	}
 	e.State.ResetForRetry("sync")
 	n := len(rep.events)
-	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("retry: status=%s err=%v\n%s", status, err, strings.Join(rep.events[n:], "\n"))
 	}
 	if e.State.Dir != dir {

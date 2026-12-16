@@ -11,7 +11,7 @@ import (
 
 func TestIDs(t *testing.T) {
 	text := "see ![a](attachment:att_A1) and ![b](attachment:att_b-2_x)\n" +
-		Marker("att_C3") + " again (attachment:att_A1)"
+		marker("att_C3") + " again (attachment:att_A1)"
 	got := strings.Join(IDs(text), ",")
 	if got != "att_A1,att_b-2_x,att_C3" {
 		t.Fatalf("IDs = %s", got)

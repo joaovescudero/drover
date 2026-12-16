@@ -63,7 +63,6 @@ func TestSyncBundlesUnknownFieldOutdated(t *testing.T) {
 		"workflow.yaml": "steps: [{id: implement, type: set}]\nfuture_field: 1\n",
 	}
 	newer := &protocol.WorkerUpdate{Version: "v2", SHA256: "other"}
-	label := "invalid bundle: outdated worker (version " + Version + "); update the binary: "
 
 	for _, c := range []struct {
 		name    string
@@ -92,13 +91,10 @@ func TestSyncBundlesUnknownFieldOutdated(t *testing.T) {
 			if !strings.Contains(msg, c.want) {
 				t.Errorf("original error lost: %q", msg)
 			}
-			if c.labeled != strings.HasPrefix(msg, label) {
+			if c.labeled != strings.Contains(msg, "outdated worker") {
 				t.Errorf("labeled=%v: %q", c.labeled, msg)
 			}
-			if !c.labeled && strings.Contains(msg, "outdated") {
-				t.Errorf("unexpected label: %q", msg)
-			}
-			if !c.labeled && !strings.HasPrefix(msg, "invalid bundle: ") {
+			if !strings.HasPrefix(msg, "invalid bundle: ") {
 				t.Errorf("message changed: %q", msg)
 			}
 			if w.bundle("demo") != nil {
@@ -129,7 +125,7 @@ func TestSyncBundlesValidClearsError(t *testing.T) {
 		"project.yaml":  fmt.Sprintf(bundleProject, ""),
 		"workflow.yaml": "steps: [{id: implement, type: set}]",
 	})
-	w.errs.fail("bundle", "demo", "old", true)
+	w.errs.fail("bundle", "demo", "old")
 	w.errs.take()
 	w.syncBundles(context.Background(), map[string]string{"demo": "v1"}, &protocol.WorkerUpdate{SHA256: "other"})
 	if w.bundle("demo") == nil || w.errOp("bundle:demo") || len(bundleErrors(w)) != 0 {

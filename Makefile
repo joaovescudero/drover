@@ -1,5 +1,5 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -s -w -X github.com/joaovescudero/drover/internal/worker.Version=$(VERSION)
+LDFLAGS := -s -w -X github.com/joaovescudero/drover/internal/buildinfo.version=$(VERSION)
 BIN := bin/drover
 
 .PHONY: build test vet lint-comments comments-baseline validate release docker clean

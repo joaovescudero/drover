@@ -77,7 +77,8 @@ prompts use the new base. A base outside the list fails the step (via `set_base`
 produces a `warn` and is ignored (redirected PR). If redoing the commits conflicts
 (they depend on something only the old base has, such as a release cut before
 `main` moved), the rebase is aborted and the run changes base by merge: the branch
-keeps its history, receives `origin/<new base>` by merge and the PR is
+keeps its history, receives `origin/<new base>` by merge (pushed at once if the
+branch is already on origin, so CI runs on the new base) and the PR is
 redirected; the PR then also carries the old base's commits that are missing
 from the new one. If the merge conflicts, it is left to `git.sync_base` (and the
 conflicts agent).

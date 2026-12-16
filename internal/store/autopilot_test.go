@@ -45,17 +45,19 @@ func TestCycleClaimLeaseExpiry(t *testing.T) {
 	if got.Status != protocol.CycleFailed || got.Error == "" {
 		t.Fatalf("expired cycle = %+v", got)
 	}
-	if err := s.FinishCycle(c.ID, "w1", protocol.CycleDone, "", "", nil, 0); err == nil {
+	if err := s.FailCycle(c.ID, "w1", "", "", nil, 0); err == nil {
 		t.Fatal("finishing an expired cycle must fail")
 	}
 	c4, _ := s.ClaimCycle("p", "w2", time.Minute)
 	if c4 == nil {
 		t.Fatal("claim after expiry")
 	}
-	if err := s.FinishCycle(c4.ID, "w1", protocol.CycleDone, "", "", nil, 0); err == nil {
+	if err := s.FailCycle(c4.ID, "w1", "", "", nil, 0); err == nil {
 		t.Fatal("another worker must not finish the cycle")
 	}
-	if err := s.FinishCycle(c4.ID, "w2", protocol.CycleDone, "ok", "", []protocol.AutopilotFinding{{Title: "x"}}, 0.4); err != nil {
+	if err := s.CompleteCycle(c4.ID, "w2", 0.4, func(*CycleTx) (string, []protocol.AutopilotFinding, error) {
+		return "ok", []protocol.AutopilotFinding{{Title: "x"}}, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	last, _ := s.LastFinishedCycle("p")
@@ -68,7 +70,7 @@ func TestCycleClaimLeaseExpiry(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		c, _ := s.ClaimCycle("p", "w", time.Minute)
-		s.FinishCycle(c.ID, "w", protocol.CycleFailed, "", "boom", nil, 0)
+		s.FailCycle(c.ID, "w", "", "boom", nil, 0)
 	}
 	if streak, _ = s.FailedStreak("p", 2); !streak {
 		t.Fatal("2 failures in a row not detected")
@@ -94,19 +96,27 @@ func TestRecordSkipCollapses(t *testing.T) {
 func TestAutopilotTasksAndDedupe(t *testing.T) {
 	s := openTemp(t)
 	c, _ := s.ClaimCycle("p", "w", time.Minute)
-	in, err := s.CreateIngestFrom("p", "Fix flaky test", "b", []string{"autopilot"}, "autopilot", "app")
-	if err != nil || in.Source != "autopilot" || in.Repo != "app" {
-		t.Fatalf("ingest = %+v %v", in, err)
-	}
-	if err := s.AddFinding("p", "flaky", "Fix flaky test", "fix flaky test", c.ID, in.ID); err != nil {
-		t.Fatal(err)
-	}
 	since := time.Now().Add(-time.Hour)
-	if dup, _ := s.FindingDuplicate("p", "other", "fix flaky test", since); !dup {
-		t.Fatal("title duplicate not detected")
-	}
-	if dup, _ := s.FindingDuplicate("p", "flaky", "zzz", since); !dup {
-		t.Fatal("fingerprint duplicate not detected")
+	var id string
+	err := s.CompleteCycle(c.ID, "w", 0, func(tx *CycleTx) (string, []protocol.AutopilotFinding, error) {
+		var err error
+		if id, err = tx.CreateIngest("p", "Fix flaky test", "b", []string{"autopilot"}, "app"); err != nil {
+			return "", nil, err
+		}
+		if err := tx.AddFinding("p", "flaky", "Fix flaky test", "fix flaky test", id); err != nil {
+			return "", nil, err
+		}
+		if dup, _ := tx.FindingDuplicate("p", "other", "fix flaky test", since); !dup {
+			t.Error("title duplicate not detected")
+		}
+		if dup, _ := tx.FindingDuplicate("p", "flaky", "zzz", since); !dup {
+			t.Error("fingerprint duplicate not detected")
+		}
+		return "", nil, nil
+	})
+	in, _ := s.GetIngest(id)
+	if err != nil || in.Source != protocol.SourceAutopilot || in.Repo != "app" {
+		t.Fatalf("ingest = %+v %v", in, err)
 	}
 	if n, _ := s.AutopilotActive("p"); n != 1 {
 		t.Fatalf("active = %d", n)
@@ -115,19 +125,19 @@ func TestAutopilotTasksAndDedupe(t *testing.T) {
 		t.Fatalf("open = %d", n)
 	}
 	s.ClaimIngests("w", []string{"p"})
-	run, _ := s.CreateRun("p", "IN-1", "Fix flaky test", "", "app", protocol.StatusQueued, nil)
-	s.SetRunSource(run.ID, "autopilot")
-	s.FinishIngest(in.ID, "w", "IN-1", "", run.ID, "")
+	run, _ := s.CreateRun(NewRun{Project: "p", Task: model.Task{Key: "IN-1", Title: "Fix flaky test"}, Repo: "app", Status: model.StatusQueued, Source: protocol.SourceAutopilot})
+	s.FinishIngest(in.ID, "w", "IN-1", "", "")
+	s.SetIngestRun(in.ID, run.ID)
 	if n, _ := s.CycleOpenTasks(c.ID); n != 1 {
 		t.Fatalf("open with queued run = %d", n)
 	}
-	if runs, _ := s.ListRunsBy("p", "", "autopilot", 10); len(runs) != 1 || runs[0].Source != "autopilot" {
+	if runs, _ := s.ListRuns("p", "", "autopilot", 10); len(runs) != 1 || runs[0].Source != "autopilot" {
 		t.Fatalf("autopilot runs = %+v", runs)
 	}
-	if runs, _ := s.ListRunsBy("p", "", "manual", 10); len(runs) != 0 {
+	if runs, _ := s.ListRuns("p", "", "manual", 10); len(runs) != 0 {
 		t.Fatalf("manual runs = %+v", runs)
 	}
-	if err := s.SetStatus(run.ID, []string{protocol.StatusQueued}, protocol.StatusSucceeded, "", ""); err != nil {
+	if err := s.SetStatus(run.ID, []string{model.StatusQueued}, model.StatusSucceeded, ""); err != nil {
 		t.Fatal(err)
 	}
 	if n, _ := s.CycleOpenTasks(c.ID); n != 0 {
@@ -136,17 +146,17 @@ func TestAutopilotTasksAndDedupe(t *testing.T) {
 	if n, _ := s.AutopilotActive("p"); n != 0 {
 		t.Fatalf("active after success = %d", n)
 	}
-	if dup, _ := s.FindingDuplicate("p", "flaky", "", since); !dup {
+	if dup, _ := findingDuplicate(s.db, "p", "flaky", "", since); !dup {
 		t.Fatal("closed finding inside window must dedupe")
 	}
-	if dup, _ := s.FindingDuplicate("p", "flaky", "", time.Now().Add(time.Hour)); dup {
+	if dup, _ := findingDuplicate(s.db, "p", "flaky", "", time.Now().Add(time.Hour)); dup {
 		t.Fatal("closed finding outside window must not dedupe")
 	}
 	if n, _ := s.AutopilotCreatedSince("p", since); n != 1 {
 		t.Fatalf("created today = %d", n)
 	}
 	tasks, _ := s.CycleTasks(c.ID)
-	if len(tasks) != 1 || tasks[0].RunID != run.ID || tasks[0].RunStatus != protocol.StatusSucceeded {
+	if len(tasks) != 1 || tasks[0].RunID != run.ID || tasks[0].RunStatus != model.StatusSucceeded {
 		t.Fatalf("tasks = %+v", tasks)
 	}
 	recent, _ := s.RecentFindings("p", since, 10)
@@ -161,25 +171,48 @@ func TestAutopilotStateAndUsage(t *testing.T) {
 	if err != nil || st.Paused || st.Usage != nil {
 		t.Fatalf("zero state = %+v %v", st, err)
 	}
-	pct := 50.0
-	s.SetAutopilotOverrides("p", config.LimitOverrides{MaxUsagePct: &pct})
 	s.SetAutopilotPaused("p", true, "manual")
 	s.SetAutopilotRunNow("p", true)
 	now := time.Now().UTC()
 	s.SetUsage("p", &model.Usage{Pct: 40, HasPct: true, At: now})
 	s.SetUsage("p", &model.Usage{Pct: 10, HasPct: true, At: now.Add(-time.Minute)})
 	st, _ = s.GetAutopilotState("p")
-	if !st.Paused || st.PausedReason != "manual" || !st.RunNow || *st.Overrides.MaxUsagePct != 50 || st.Usage.Pct != 40 {
+	if !st.Paused || st.PausedReason != "manual" || !st.RunNow || st.Usage.Pct != 40 {
 		t.Fatalf("state = %+v usage=%+v", st, st.Usage)
+	}
+}
+
+func TestOpenMovesLimitOverridesToSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, tasks, pct := true, 3, 70.0
+	s.SetProjectSettings("p", protocol.ProjectSettings{Autopilot: &config.AutopilotSettings{Enabled: &on,
+		LimitOverrides: config.LimitOverrides{MaxActiveTasks: &tasks, MaxUsagePct: &pct}}})
+	s.SetAutopilotPaused("p", true, "manual")
+	s.db.Exec(`UPDATE autopilot_state SET overrides_json='{"max_usage_pct":50}' WHERE project='p'`)
+	s.Close()
+	for range 2 {
+		if s, err = Open(path); err != nil {
+			t.Fatal(err)
+		}
+		ps, err := s.ProjectSettings("p")
+		s.Close()
+		a := ps.Autopilot
+		if err != nil || a == nil || a.Enabled == nil || !*a.Enabled || *a.MaxActiveTasks != 3 || *a.MaxUsagePct != 50 {
+			t.Fatalf("settings = %+v %v", a, err)
+		}
 	}
 }
 
 func TestProjectCostSince(t *testing.T) {
 	s := openTemp(t)
-	r, _ := s.CreateRun("p", "K-1", "", "", "", protocol.StatusQueued, nil)
+	r, _ := s.CreateRun(NewRun{Project: "p", Task: model.Task{Key: "K-1"}, Status: model.StatusQueued})
 	s.db.Exec(`UPDATE runs SET cost_usd=1.5 WHERE id=?`, r.ID)
 	c, _ := s.ClaimCycle("p", "w", time.Minute)
-	s.FinishCycle(c.ID, "w", protocol.CycleDone, "", "", nil, 0.5)
+	s.FailCycle(c.ID, "w", "", "", nil, 0.5)
 	if v, _ := s.ProjectCostSince("p", time.Now().Add(-time.Hour)); v != 2 {
 		t.Fatalf("cost = %v", v)
 	}

@@ -37,7 +37,7 @@ func TestApplyProjectSettings(t *testing.T) {
 		Hosts:          &[]string{},
 		AI:             &AISettings{Model: ptr("sonnet"), Timeout: ptr(Duration(time.Hour))},
 		Intake:         &IntakeSettings{MaxConcurrent: ptr(1), Enabled: ptr(false)},
-		Autopilot:      &AutopilotSettings{MaxTasksPerDay: ptr(4)},
+		Autopilot:      &AutopilotSettings{LimitOverrides: LimitOverrides{MaxTasksPerDay: ptr(4)}},
 		ExternalWrites: &ExternalWrites{Mode: "internal"},
 		Skills:         []Skill{{Name: "a", Description: "d", Body: "b"}, {Name: "off", Description: "d", Body: "b", Disabled: true}},
 		MCPServers:     map[string]MCPServer{"docs": {Command: "panel-docs"}},
@@ -104,5 +104,77 @@ func TestLoadBundleIgnoresSettingsFile(t *testing.T) {
 	}
 	if _, ok := b.Files[SettingsFile]; ok || b.Project.AI.Model != "opus" {
 		t.Fatalf("settings file on disk was used: %+v", b.Project.AI)
+	}
+}
+
+func TestSettingsKeys(t *testing.T) {
+	keys := strings.Join(Keys(ProjectSettings{}), ",")
+	for _, k := range []string{"hosts", "ai.quota.max_7d_pct", "ai.ping.times", "intake.interval", "autopilot.enabled",
+		"autopilot.idle_interval", "external_writes.mode", "external_writes.pr_comments"} {
+		if !strings.Contains(","+keys+",", ","+k+",") {
+			t.Errorf("key %s missing from %s", k, keys)
+		}
+	}
+	if strings.Contains(keys, "version") || strings.Contains(keys, "skills") {
+		t.Fatalf("non-editable fields listed: %s", keys)
+	}
+	var ps ProjectSettings
+	for _, kv := range [][2]string{{"ai.timeout", "1h"}, {"autopilot.max_usage_pct", "60%"}, {"ai.ping.times", "06:00, 07:00"}, {"external_writes.task_status", "true"}} {
+		if err := SetKey(&ps, kv[0], kv[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ps.AI.Timeout.D() != time.Hour || *ps.Autopilot.MaxUsagePct != 60 || len(*ps.AI.Ping.Times) != 2 || !ps.ExternalWrites.Allow(WriteTaskStatus) {
+		t.Fatalf("settings = %+v", ps)
+	}
+	if SetKey(&ps, "intake.max_concurrent", "x") == nil || SetKey(&ps, "tracker.token", "x") == nil || UnsetKey(&ps, "nope") == nil {
+		t.Fatal("bad key or value accepted")
+	}
+	for _, k := range []string{"ai", "autopilot.max_usage_pct", "external_writes"} {
+		if err := UnsetKey(&ps, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !ps.Empty() {
+		t.Fatalf("not cleared: %+v", ps)
+	}
+}
+
+func TestValidateSkillSources(t *testing.T) {
+	ok := []Skill{
+		{Name: "pack", Source: &SkillSource{Type: "command", Run: "npx -y skills add o/r -a claude-code -y"}},
+		{Name: "repo", Description: "note", Source: &SkillSource{Type: "git", URL: "https://github.com/o/r.git", Path: "skills/"}},
+		{Name: "ssh", Source: &SkillSource{Type: "git", URL: "git@github.com:o/r.git", Ref: "v1.2.0"}},
+		{Name: "inline", Description: "d", Body: "b"},
+	}
+	if err := ValidateExtras(ok, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ok[0].Source.Timeout.D() != 5*time.Minute || ok[1].Source.Ref != "main" || ok[1].Source.Path != "skills" {
+		t.Fatalf("defaults not filled: %+v %+v", ok[0].Source, ok[1].Source)
+	}
+	long := strings.Repeat("x", 4<<10+1)
+	for _, c := range []struct {
+		sk   Skill
+		want string
+	}{
+		{Skill{Name: "a", Source: &SkillSource{Type: "zip"}}, "invalid"},
+		{Skill{Name: "a", Source: &SkillSource{}}, "type is required"},
+		{Skill{Name: "a", Source: &SkillSource{Type: "command"}}, "run is required"},
+		{Skill{Name: "a", Source: &SkillSource{Type: "command", Run: long}}, "run is required"},
+		{Skill{Name: "a", Body: "b", Source: &SkillSource{Type: "command", Run: "x"}}, "exclusive"},
+		{Skill{Name: "a", Source: &SkillSource{Type: "command", Run: "x", Timeout: Duration(5 * time.Second)}}, "between 10s and 30m"},
+		{Skill{Name: "a", Source: &SkillSource{Type: "command", Run: "x", Timeout: Duration(31 * time.Minute)}}, "between 10s and 30m"},
+		{Skill{Name: "a", Source: &SkillSource{Type: "git"}}, "url is required"},
+		{Skill{Name: "a", Source: &SkillSource{Type: "git", URL: "file:///tmp/x"}}, "must be https://"},
+		{Skill{Name: "a", Source: &SkillSource{Type: "git", URL: "https://u:p@h/o/r"}}, "must be https://"},
+		{Skill{Name: "a", Source: &SkillSource{Type: "git", URL: "https://h/o/r", Path: "a/../../b"}}, "without .."},
+		{Skill{Name: "a", Source: &SkillSource{Type: "git", URL: "https://h/o/r", Path: "/etc"}}, "without .."},
+		{Skill{Name: "a", Source: &SkillSource{Type: "git", URL: "https://h/o/r", Ref: "--upload-pack=x"}}, "branch or tag"},
+		{Skill{Name: "a", Body: "b"}, "description is required"},
+	} {
+		if err := ValidateExtras([]Skill{c.sk}, nil); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%+v: err=%v, want %q", c.sk.Source, err, c.want)
+		}
 	}
 }

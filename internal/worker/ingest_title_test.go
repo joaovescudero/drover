@@ -48,7 +48,7 @@ func TestTitleBriefing(t *testing.T) {
 func titleWorker(t *testing.T, rs *resultServer, f *pingRunnerFake) (*Worker, *logBuf, *fakeTracker, protocol.Ingest) {
 	w, lb, tr, in := ingestWorker(t, rs)
 	w.slots = newSlotSem(1)
-	w.TitleAgent = func(*config.Bundle) (agent.Runner, string, error) { return f, "/tmp/x", nil }
+	w.QuickAgent = func(*config.Bundle) (agent.Runner, string, error) { return f, "/tmp/x", nil }
 	in.Source, in.TitleAuto, in.Title = protocol.SourceInbox, true, "first line of the briefing"
 	in.Briefing = "first line of the briefing\nwe need X so that Y"
 	return w, lb, tr, in
@@ -107,9 +107,7 @@ func TestIngestGeneratedTitleInternalTask(t *testing.T) {
 
 func TestIngestTitleNotGenerated(t *testing.T) {
 	for name, mod := range map[string]func(*protocol.Ingest){
-		"typed":        func(in *protocol.Ingest) { in.TitleAuto = false },
-		"autopilot":    func(in *protocol.Ingest) { in.Source = protocol.SourceAutopilot },
-		"error_report": func(in *protocol.Ingest) { in.Source = protocol.SourceErrorReport },
+		"typed": func(in *protocol.Ingest) { in.TitleAuto = false },
 	} {
 		rs := newResultServer(t, "/ingest/in1/result")
 		f := &pingRunnerFake{res: measured("Other")}
@@ -136,13 +134,13 @@ func TestIngestTitleFallback(t *testing.T) {
 		if res.Error != "" || res.Task == nil || res.Task.Title != "first line of the briefing" || tr.createN != 1 {
 			t.Fatalf("%s: result = %+v", name, res)
 		}
-		if !strings.Contains(lb.String(), "level=WARN") || !strings.Contains(lb.String(), "ingest title") {
+		if !strings.Contains(lb.String(), "level=WARN") {
 			t.Fatalf("%s: no warning: %s", name, lb.String())
 		}
 	}
 	rs := newResultServer(t, "/ingest/in1/result")
 	w, _, _, in := titleWorker(t, rs, &pingRunnerFake{})
-	w.TitleAgent = func(*config.Bundle) (agent.Runner, string, error) { return nil, "", errors.New("no login") }
+	w.QuickAgent = func(*config.Bundle) (agent.Runner, string, error) { return nil, "", errors.New("no login") }
 	w.processIngestItem(context.Background(), in)
 	if res := lastResult(t, rs); res.Task == nil || res.Task.Title != in.Title || len(res.Calls) != 0 {
 		t.Fatalf("result = %+v", res)

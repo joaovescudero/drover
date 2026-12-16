@@ -38,12 +38,12 @@ func TestJiraCreateAndUpdate(t *testing.T) {
 	}))
 	defer srv.Close()
 	cfg := config.TrackerConfig{Type: "jira", BaseURL: srv.URL, Email: "e", Token: "t",
-		Create: config.CreateConfig{ProjectKey: "ACME", Labels: []string{"ai-agent"}, Assignee: "@me"}}
-	j, err := NewJira(cfg, secrets.NewStatic("p", nil))
+		Create: config.CreateConfig{ProjectKey: "ACME", Assignee: "@me"}}
+	j, err := newJira(cfg, secrets.NewStatic("p", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := j.Create(context.Background(), model.TaskDraft{Title: "Title", Description: "line 1\n\n- a\n- b", Labels: []string{"extra", "ai-agent"}})
+	task, err := j.Create(context.Background(), model.TaskDraft{Title: "Title", Description: "line 1\n\n- a\n- b", Labels: []string{"ai-agent", "extra"}})
 	if err != nil || task.Key != "ACME-9" {
 		t.Fatalf("create = %+v %v", task, err)
 	}

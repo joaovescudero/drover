@@ -29,10 +29,10 @@ Sync:
   success. Git runs with `WaitDelay` set, because a killed git leaves helpers
   holding its pipes.
 - `archivePrefix` strips GitHub's `owner-repo-sha/` directory.
-- `removeSourceLeftovers` avoids `filepath.Glob`, because `data_dir` may
-  contain pattern characters.
-- `client.Download` and `client.RefreshProjects` copy the `http.Client` with
-  `Timeout=0`, because large downloads and source syncs can exceed the 60 s
+- `removeTemps` matches prefixes on `os.ReadDir` instead of `filepath.Glob`,
+  because `data_dir` may contain pattern characters.
+- `client.Download` and `drover projects --refresh` use `Client.NoTimeout()`, a
+  copy of the `http.Client` with `Timeout=0`, because large downloads and source syncs can exceed the 60 s
   default. Callers must bound them with their context.
 
 Credential and file safety:

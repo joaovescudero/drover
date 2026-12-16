@@ -60,12 +60,6 @@ func (h *hub) Notify() {
 	}
 }
 
-func (h *hub) Len() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.subs)
-}
-
 type streamCursor struct{ change, event int64 }
 
 func (c streamCursor) String() string { return fmt.Sprintf("%d.%d", c.change, c.event) }
@@ -342,25 +336,23 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 	for _, k := range keys {
 		switch k.kind {
 		case store.ChangeRun:
-			r, err := s.store.GetRun(k.id)
+			r, err := s.store.RunSummary(k.id)
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
 			if err != nil {
 				return nil, err
 			}
-			r.State = nil
 			runs = append(runs, r)
 			payload[k] = r
 		case store.ChangeQueue:
-			q, err := s.store.GetQueue(k.id)
+			q, err := s.store.QueueSummary(k.id)
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
 			if err != nil {
 				return nil, err
 			}
-			q.Events = nil
 			payload[k] = q
 		case store.ChangeWorker:
 			if workers == nil {
@@ -378,10 +370,7 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 			}
 		}
 	}
-	if len(runs) > 0 {
-		s.withQueueRefs(runs...)
-		s.withOSAvailability(runs...)
-	}
+	s.runListView(runs...)
 	out := make([]streamMsg, 0, len(payload))
 	for _, k := range keys {
 		p, ok := payload[k]

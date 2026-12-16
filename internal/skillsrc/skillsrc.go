@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -22,11 +21,10 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const MaxBytes = 20 << 20
-
-var NameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 const markerFile = ".drover-skills.json"
 
@@ -53,7 +51,7 @@ func Cached(root string, src config.SkillSource) ([]Skill, bool) {
 	}
 	out := make([]Skill, 0, len(names))
 	for _, n := range names {
-		if !NameRe.MatchString(n) {
+		if !config.SkillNameRe.MatchString(n) {
 			return nil, false
 		}
 		if fi, err := os.Stat(filepath.Join(dir, n, "SKILL.md")); err != nil || !fi.Mode().IsRegular() {
@@ -191,7 +189,7 @@ func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) 
 			}
 		}
 		if len(found) == 0 {
-			return nil, fmt.Errorf("the command produced no skill (no .claude/skills/*/SKILL.md in its dir or HOME): %s", Tail(out))
+			return nil, fmt.Errorf("the command produced no skill (no .claude/skills/*/SKILL.md in its dir or HOME): %s", tail(out))
 		}
 		return found, nil
 	case config.SkillSourceGit:
@@ -225,7 +223,7 @@ func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) 
 			if p == "" {
 				name = repoName(src.URL)
 			}
-			if !NameRe.MatchString(name) {
+			if !config.SkillNameRe.MatchString(name) {
 				return nil, fmt.Errorf("skill dir name %q invalid (lowercase letters, digits and -, up to 64)", name)
 			}
 			if err := checkSkillMD(name, target); err != nil {
@@ -259,7 +257,7 @@ func runCmd(ctx context.Context, run Runner, dir, script string, env map[string]
 		return out, ctx.Err()
 	}
 	if errors.Is(cctx.Err(), context.DeadlineExceeded) {
-		return out, fmt.Errorf("timed out after %s: %s", timeout, Tail(out))
+		return out, fmt.Errorf("timed out after %s: %s", timeout, tail(out))
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
@@ -267,9 +265,9 @@ func runCmd(ctx context.Context, run Runner, dir, script string, env map[string]
 		if ee.ExitCode() == 127 || strings.Contains(out, "command not found") {
 			hint = " (a program is missing on this worker: install it with host_setup)"
 		}
-		return out, fmt.Errorf("exit %d%s: %s", ee.ExitCode(), hint, Tail(out))
+		return out, fmt.Errorf("exit %d%s: %s", ee.ExitCode(), hint, tail(out))
 	}
-	return out, fmt.Errorf("%v: %s", err, Tail(out))
+	return out, fmt.Errorf("%v: %s", err, tail(out))
 }
 
 func collectDir(tmp, base string) ([]Skill, error) {
@@ -300,7 +298,7 @@ func collectDir(tmp, base string) ([]Skill, error) {
 		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() || !isFile(filepath.Join(dir, "SKILL.md")) {
 			continue
 		}
-		if !NameRe.MatchString(n) {
+		if !config.SkillNameRe.MatchString(n) {
 			return nil, fmt.Errorf("skill dir name %q invalid (lowercase letters, digits and -, up to 64)", n)
 		}
 		if err := checkSkillMD(n, dir); err != nil {
@@ -395,13 +393,7 @@ func copyFile(from, to string, mode fs.FileMode) error {
 	return out.Close()
 }
 
-func Tail(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > 1500 {
-		s = "…" + s[len(s)-1500:]
-	}
-	return s
-}
+func tail(s string) string { return textutil.Tail(strings.TrimSpace(s), 1500) }
 
 func isFile(p string) bool {
 	fi, err := os.Lstat(p)

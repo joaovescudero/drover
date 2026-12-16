@@ -17,9 +17,9 @@ State changes are conditional updates, never read-then-write:
 
 - Cancel tries the transition, retries once, then answers 409. A running run is
   only flagged (`store.Cancel`); the worker stops it.
-- `SetRepo` and `FinishIngestTitled` are conditional, so a racing writer loses
+- `SetRepo` and `store.FinishIngest` are conditional, so a racing writer loses
   cleanly.
-- `hDecision` accepts a decision only for the run's current `approvalKey`, and
+- `hDecision` accepts a decision only for the run's current `Run.PendingKey()`, and
   only once. It refuses change requests on gates that have no `changes_to`.
 
 Retry:
@@ -38,7 +38,7 @@ Close is two-phase:
 - `store.CloseRun` sets `closed_at` and queues the external part (status
   pending, or skipped when there is nothing external) in one conditional
   update, so of a racing close and retry only one wins.
-- Workers claim close jobs with `ClaimCloses` under `CloseLease`.
+- Workers claim close jobs with `ClaimCloses` under `store.closeLease`.
   `FinishClose` succeeds only for the holder and merges the reported done steps
   with the stored `close_done`. Closing again (`RetryClose`) retries only the
   external part and keeps `close_done`.

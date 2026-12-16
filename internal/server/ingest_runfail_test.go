@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/store"
 )
@@ -31,7 +32,7 @@ func (e *ingestAuthEnv) enableReports() {
 	}
 	b.Project.Ingest.Enabled = true
 	e.s.reports = &ErrorReportsConfig{Enabled: true, Project: "acme", MaxPerDay: 10}
-	e.s.syncReports = true
+	e.s.opts.syncReports = true
 }
 
 func (e *ingestAuthEnv) retry(id string) (int, string) {
@@ -97,25 +98,26 @@ func (e *ingestAuthEnv) expectRunFailed(id, key string) {
 func runFailed(t *testing.T, e *ingestAuthEnv, source, key string) string {
 	t.Helper()
 	e.enableReports()
-	in, err := e.s.store.CreateIngest("acme", "briefing", "b", nil, source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	var id string
 	if source == protocol.SourceAutopilot {
-		if err := e.s.store.AddFinding("acme", "fp-"+key, "finding", "finding", "cyc", in.ID); err != nil {
+		id = e.autopilotIngest("acme", "fp-"+key)
+	} else {
+		in, err := e.s.store.CreateIngest(store.NewIngest{Project: "acme", Title: "briefing", Briefing: "b", Source: source})
+		if err != nil {
 			t.Fatal(err)
 		}
+		id = in.ID
 	}
-	e.expectClaimed("w1", in.ID)
+	e.expectClaimed("w1", id)
 	e.failRuns(true)
-	if code, body := e.post("w1", in.ID, taskResult(key)); code != 204 {
+	if code, body := e.post("w1", id, taskResult(key)); code != 204 {
 		t.Fatalf("result: %d %s", code, body)
 	}
-	e.expectRunFailed(in.ID, key)
+	e.expectRunFailed(id, key)
 	if runs := e.runs("acme"); len(runs) != 0 {
 		t.Fatalf("runs = %+v", runs)
 	}
-	return in.ID
+	return id
 }
 
 func TestIngestRunFailedVisibleAndRetryable(t *testing.T) {
@@ -139,14 +141,12 @@ func TestIngestRunFailedVisibleAndRetryable(t *testing.T) {
 	if len(runs) != 1 || runs[0].TaskKey != "INT-1" || runs[0].TaskTitle != "t INT-1" || runs[0].TaskURL != "https://tracker/INT-1" || runs[0].Repo != "app" {
 		t.Fatalf("runs = %+v", runs)
 	}
-	tj, err := e.s.store.TaskJSON(runs[0].ID)
+	task, err := e.s.store.RunTask(runs[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var task map[string]any
-	json.Unmarshal(tj, &task)
-	if task["origin"] != "ingest" && task["Origin"] != "ingest" {
-		t.Fatalf("task json = %s", tj)
+	if task.Origin != model.OriginIngest {
+		t.Fatalf("task = %+v", task)
 	}
 	if in := e.ingest(id); in.Status != "done" || in.Error != "" || in.RunID != runs[0].ID || in.TaskKey != "INT-1" {
 		t.Fatalf("ingest = %+v", in)
@@ -165,8 +165,8 @@ func TestIngestRunFailedVisibleAndRetryable(t *testing.T) {
 func TestIngestRunFailedAutopilot(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	id := runFailed(t, e, protocol.SourceAutopilot, "AP-1")
-	if k, run := e.finding(id); run != "" {
-		t.Fatalf("finding after failure: %q %q", k, run)
+	if in := e.ingest(id); in.RunID != "" {
+		t.Fatalf("ingest after failure: %+v", in)
 	}
 	if n := e.reportIngests(); n != 1 {
 		t.Fatalf("error report ingests = %d, want 1", n)
@@ -182,10 +182,7 @@ func TestIngestRunFailedAutopilot(t *testing.T) {
 	if n := e.count(`SELECT COUNT(*) FROM events WHERE run_id=? AND message LIKE '%autopilot%'`, runs[0].ID); n == 0 {
 		t.Fatal("no admin event")
 	}
-	if k, run := e.finding(id); k != "AP-1" || run != runs[0].ID {
-		t.Fatalf("finding = %q %q", k, run)
-	}
-	if in := e.ingest(id); in.Status != "done" || in.RunID != runs[0].ID {
+	if in := e.ingest(id); in.Status != "done" || in.RunID != runs[0].ID || in.TaskKey != "AP-1" {
 		t.Fatalf("ingest = %+v", in)
 	}
 }
@@ -211,7 +208,7 @@ func TestIngestRunFailedErrorReport(t *testing.T) {
 	if code, body := e.retry(rep.IngestID); code != 204 {
 		t.Fatalf("retry: %d %s", code, body)
 	}
-	if runs := e.runs("acme"); len(runs) != 1 || runs[0].Status != protocol.StatusQueued {
+	if runs := e.runs("acme"); len(runs) != 1 || runs[0].Status != model.StatusQueued {
 		t.Fatalf("runs = %+v", runs)
 	}
 }
@@ -247,18 +244,15 @@ func TestIngestRunFailedRetryLinksActiveRun(t *testing.T) {
 	e := newIngestAuthEnv(t)
 	id := runFailed(t, e, protocol.SourceAutopilot, "ACT-1")
 	e.failRuns(false)
-	run, err := e.s.store.CreateRun("acme", "ACT-1", "t", "u", "app", protocol.StatusPending, []byte(`{}`))
+	run, err := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "ACT-1", Title: "t", URL: "u"}, Repo: "app", Status: model.StatusPending})
 	if err != nil || run == nil {
 		t.Fatalf("create run: %+v %v", run, err)
 	}
 	if code, body := e.retry(id); code != 204 {
 		t.Fatalf("retry: %d %s", code, body)
 	}
-	if in := e.ingest(id); in.Status != "done" || in.RunID != run.ID {
+	if in := e.ingest(id); in.Status != "done" || in.RunID != run.ID || in.TaskKey != "ACT-1" {
 		t.Fatalf("ingest = %+v", in)
-	}
-	if k, r := e.finding(id); k != "ACT-1" || r != run.ID {
-		t.Fatalf("finding = %q %q", k, r)
 	}
 	if n := len(e.runs("acme")); n != 1 {
 		t.Fatalf("runs = %d", n)

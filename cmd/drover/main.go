@@ -1,20 +1,19 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
-	neturl "net/url"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,37 +21,42 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/agent"
+	"github.com/joaovescudero/drover/internal/buildinfo"
 	"github.com/joaovescudero/drover/internal/client"
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/engine"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/queue"
+	"github.com/joaovescudero/drover/internal/secrets"
 	"github.com/joaovescudero/drover/internal/server"
+	"github.com/joaovescudero/drover/internal/textutil"
 	"github.com/joaovescudero/drover/internal/worker"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-const usage = `drover — AI agent orchestrator
+var usage = `drover — AI agent orchestrator
 
 Roles:
   server  -c server.yaml               run the control plane + dashboard
   worker  -c worker.yaml               run a worker on this host
   validate <projects-dir>              validate every project config
-  login   <project> [--data-dir D] [--setup-token]
+  login   <project> [-c worker.yaml] [--data-dir D] [--setup-token]
                                        log the project's AI provider in on this host
-                                       (separate Claude subscription per project)
+                                       (separate Claude subscription per project; with -c,
+                                       where the worker looks: data_dir, ai.config_dir)
   token                                generate a random token
   version                              print the binary version (also --version, -v)
 
 CLI (env DROVER_URL, DROVER_TOKEN):
-  projects                             list projects (ORIGEM: local, git or archive) and the
+  projects                             list projects (ORIGIN: local, git or archive) and the
                                        status of server.yaml projects_source
   projects --refresh                   sync projects_source now and reload every project
   projects <id> [--set key=value...|--reset|--json|--apply file.json]
                                        show a project (project.yaml / override / effective),
-                                       override project.yaml from the server (hosts=a,b|any,
-                                       ai.model, ai.fallback_model, ai.timeout, ai.ping.*, intake.*,
-                                       ingest.*, autopilot.*, external_writes.mode|<kind>;
-                                       value "yaml" drops one override), reset all overrides,
+                                       override project.yaml from the server (the keys of the
+                                       KEY column; hosts=a,b|any; value "yaml" drops one
+                                       override, external_writes=yaml the block), reset all overrides,
                                        print settings as JSON or replace them from a file
                                        (skills and mcp_servers are edited this way)
   projects ping <id>                   ping the project's Claude subscription now (opens the
@@ -105,19 +109,33 @@ CLI (env DROVER_URL, DROVER_TOKEN):
                                        skip an item (failed, held or waiting): its
                                        dependents are freed
   autopilot <project> [--status|--now|--pause|--resume|--set key=value...|--reset]
-                                       autopilot status, run now, pause/resume, edit
-                                       limits (max_active_tasks, max_tasks_per_cycle,
-                                       max_tasks_per_day, max_usage_pct,
-                                       budget_usd_per_day, idle_interval) or reset to YAML
-`
+` + wrapHelp("autopilot status, run now, pause/resume, edit limits ("+
+	strings.Join(config.Keys(config.LimitOverrides{}), ", ")+") or reset to YAML")
+
+func wrapHelp(s string) string {
+	const indent, width = 39, 90
+	var b strings.Builder
+	n := width
+	for _, w := range strings.Fields(s) {
+		if n+1+len(w) > width {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(strings.Repeat(" ", indent))
+			n = indent
+		} else {
+			b.WriteByte(' ')
+			n++
+		}
+		b.WriteString(w)
+		n += len(w)
+	}
+	return b.String() + "\n"
+}
 
 func main() {
-	if os.Getenv("DROVER_ASKPASS") == "1" && len(os.Args) == 2 {
-		if strings.Contains(strings.ToLower(os.Args[1]), "username") {
-			fmt.Println(os.Getenv(workspace.AskpassUserVar))
-		} else {
-			fmt.Println(os.Getenv(workspace.AskpassPassVar))
-		}
+	if cred, ok := workspace.AnswerAskpass(os.Args[1:], os.Getenv); ok {
+		fmt.Println(cred)
 		return
 	}
 	if len(os.Args) < 2 {
@@ -140,7 +158,7 @@ func main() {
 		rand.Read(b)
 		fmt.Println(hex.EncodeToString(b))
 	case "version", "--version", "-v":
-		fmt.Println(versionString())
+		fmt.Println(buildinfo.String())
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -168,7 +186,7 @@ func runServer(args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg.Version = binaryVersion()
+	cfg.Version = buildinfo.Version()
 	s, err := server.New(cfg, logger())
 	if err != nil {
 		return err
@@ -208,15 +226,16 @@ func validate(args []string) error {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		b, err := config.LoadBundle(os.DirFS(filepath.Join(args[0], e.Name())))
+		b, err := engine.LoadProject(args[0], e.Name())
+		var lint *engine.LintError
+		if errors.As(err, &lint) {
+			bad++
+			fmt.Printf("✗ %s: template problems:\n  %s\n", e.Name(), strings.Join(lint.Problems, "\n  "))
+			continue
+		}
 		if err != nil {
 			bad++
 			fmt.Printf("✗ %s: %v\n", e.Name(), err)
-			continue
-		}
-		if problems := engine.Lint(b); len(problems) > 0 {
-			bad++
-			fmt.Printf("✗ %s: template problems:\n  %s\n", e.Name(), strings.Join(problems, "\n  "))
 			continue
 		}
 		names := make([]string, 0, len(b.Workflows))
@@ -239,48 +258,57 @@ func validate(args []string) error {
 
 func login(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
-	home, _ := os.UserHomeDir()
-	dataDir := fs.String("data-dir", filepath.Join(home, ".drover"), "worker data dir")
+	cfgPath := fs.String("c", "", "worker.yaml: its data_dir, and the project's ai.config_dir and ai.binary from the control plane")
+	dataDir := fs.String("data-dir", "", "worker data dir (default: worker.yaml's with -c, else "+worker.DefaultDataDir+")")
 	setupToken := fs.Bool("setup-token", false, "run `claude setup-token` (long-lived token for headless hosts) instead of interactive login")
-	bin := fs.String("binary", "claude", "claude binary")
+	bin := fs.String("binary", "", "claude binary (default: the project's ai.binary, else "+agent.DefaultBinary+")")
 	if len(args) < 1 {
-		return fmt.Errorf("usage: login <project>")
+		return fmt.Errorf("usage: login <project> [-c worker.yaml]")
 	}
 	project := args[0]
 	fs.Parse(args[1:])
-	dir := workspace.NewLayout(*dataDir, project).ClaudeDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	dir := worker.DefaultDataDir
+	var ai config.AIConfig
+	if *cfgPath != "" {
+		wc, err := worker.LoadConfig(*cfgPath)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		b, err := worker.ProjectBundle(ctx, wc, project)
+		if err != nil {
+			return fmt.Errorf("project %s config: %w", project, err)
+		}
+		if b.Project.AI.Provider != config.ProviderClaudeCode {
+			return fmt.Errorf("project %s uses ai.provider %s: nothing to log in", project, b.Project.AI.Provider)
+		}
+		dir, ai = wc.DataDir, b.Project.AI
 	}
+	dir = textutil.ExpandHome(cmp.Or(*dataDir, dir))
+	ai.Binary = cmp.Or(*bin, ai.Binary)
 	cargs := []string{"/login"}
 	if *setupToken {
 		cargs = []string{"setup-token"}
 		fmt.Printf("Store the printed token as CLAUDE_OAUTH_TOKEN=... in %s and set ai.oauth_token: secret:CLAUDE_OAUTH_TOKEN\n",
-			filepath.Join(*dataDir, "secrets", project+".env"))
+			secrets.File(dir, project))
 	}
-	c := exec.Command(*bin, cargs...)
-	env := []string{"CLAUDE_CONFIG_DIR=" + dir}
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "ANTHROPIC_API_KEY=") && !strings.HasPrefix(kv, "CLAUDE_CODE_OAUTH_TOKEN=") && !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
-			env = append(env, kv)
-		}
+	c, cfgDir, err := agent.LoginCommand(ai, workspace.NewLayout(dir, project), cargs...)
+	if err != nil {
+		return err
 	}
-	c.Env = env
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	fmt.Printf("Logging %s in with CLAUDE_CONFIG_DIR=%s\n", project, dir)
+	fmt.Printf("Logging %s in with CLAUDE_CONFIG_DIR=%s\n", project, cfgDir)
 	return c.Run()
 }
 
 func cli(cmd string, args []string) error {
-	url := os.Getenv("DROVER_URL")
-	if url == "" {
-		url = "http://127.0.0.1:7420"
-	}
+	base := cmp.Or(os.Getenv("DROVER_URL"), "http://"+server.DefaultListen)
 	tok := os.Getenv("DROVER_TOKEN")
 	if tok == "" {
 		return fmt.Errorf("unknown command %q or DROVER_TOKEN not set\n\n%s", cmd, usage)
 	}
-	c := client.New(url, tok)
+	c := client.New(base, tok)
 	ctx := context.Background()
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	defer tw.Flush()
@@ -304,7 +332,7 @@ func cli(cmd string, args []string) error {
 			if err := need(2, "workers update <id>"); err != nil {
 				return err
 			}
-			if _, err := c.Do(ctx, "POST", "/api/workers/"+neturl.PathEscape(args[1])+"/update", nil, nil); err != nil {
+			if _, err := c.Do(ctx, "POST", client.Pathf("/api/workers/%s/update", args[1]), nil, nil); err != nil {
 				return err
 			}
 			fmt.Printf("update requested: %s installs the server's binary on its next heartbeat (executing runs resume after the restart)\n", args[1])
@@ -329,7 +357,7 @@ func cli(cmd string, args []string) error {
 		s := fs.String("s", "", "status (comma separated)")
 		fs.Parse(args)
 		var runs []protocol.Run
-		if _, err := c.Do(ctx, "GET", fmt.Sprintf("/api/runs?project=%s&status=%s", *p, *s), nil, &runs); err != nil {
+		if _, err := c.Do(ctx, "GET", "/api/runs?"+url.Values{"project": {*p}, "status": {*s}}.Encode(), nil, &runs); err != nil {
 			return err
 		}
 		fmt.Fprintln(tw, "ID\tPROJECT\tTASK\tSTATUS\tSTEP\tWAITING\tPR\tUPDATED")
@@ -360,14 +388,11 @@ func cli(cmd string, args []string) error {
 		if err := need(1, "show <run>"); err != nil {
 			return err
 		}
-		var out struct {
-			Run         protocol.Run `json:"run"`
-			ApprovalKey string       `json:"approval_key"`
-		}
-		if _, err := c.Do(ctx, "GET", "/api/runs/"+args[0], nil, &out); err != nil {
+		var out protocol.RunDetail
+		if _, err := c.Do(ctx, "GET", client.Pathf("/api/runs/%s", args[0]), nil, &out); err != nil {
 			return err
 		}
-		r := out.Run
+		r := *out.Run
 		for _, kv := range [][2]string{{"id", r.ID}, {"project", r.Project}, {"task", r.TaskKey + " " + r.TaskTitle},
 			{"repo", r.Repo}, {"status", r.Status}, {"step", r.CurrentStep}, {"waiting", r.WaitingFor}, {"message", r.Message},
 			{"worker", r.WorkerID}, {"branch", r.Branch}, {"pr", r.PRURL}, {"cost", fmt.Sprintf("$%.2f", r.CostUSD)}, {"approval", out.ApprovalKey}, {"closed", closedInfo(r)}} {
@@ -383,7 +408,7 @@ func cli(cmd string, args []string) error {
 		var after int64
 		for {
 			var evs []protocol.Event
-			if _, err := c.Do(ctx, "GET", fmt.Sprintf("/api/runs/%s/events?after=%d", args[0], after), nil, &evs); err != nil {
+			if _, err := c.Do(ctx, "GET", client.Pathf("/api/runs/%s/events", args[0])+"?after="+strconv.FormatInt(after, 10), nil, &evs); err != nil {
 				return err
 			}
 			for _, e := range evs {
@@ -399,7 +424,7 @@ func cli(cmd string, args []string) error {
 		if err := need(1, cmd+" <run>"); err != nil {
 			return err
 		}
-		_, err := c.Do(ctx, "POST", "/api/runs/"+args[0]+"/"+cmd, nil, nil)
+		_, err := c.Do(ctx, "POST", client.Pathf("/api/runs/%s/%s", args[0], cmd), nil, nil)
 		return err
 	case "close":
 		if err := need(1, "close <run> [-m reason] [--keep-pr]"); err != nil {
@@ -414,7 +439,7 @@ func cli(cmd string, args []string) error {
 			no := false
 			req.ClosePR = &no
 		}
-		if _, err := c.Do(ctx, "POST", "/api/runs/"+args[0]+"/close", req, nil); err != nil {
+		if _, err := c.Do(ctx, "POST", client.Pathf("/api/runs/%s/close", args[0]), req, nil); err != nil {
 			return err
 		}
 		fmt.Fprintf(tw, "closed %s\n", args[0])
@@ -430,7 +455,7 @@ func cli(cmd string, args []string) error {
 		if strings.TrimSpace(*changes) != "" {
 			d = protocol.Decision{Changes: true, Comment: *changes}
 		}
-		_, err := c.Do(ctx, "POST", "/api/runs/"+args[0]+"/decision", d, nil)
+		_, err := c.Do(ctx, "POST", client.Pathf("/api/runs/%s/decision", args[0]), d, nil)
 		return err
 	case "retry":
 		if err := need(1, "retry <run> [--from step]"); err != nil {
@@ -439,7 +464,7 @@ func cli(cmd string, args []string) error {
 		fs := flag.NewFlagSet("retry", flag.ExitOnError)
 		from := fs.String("from", "", "step id (default: failed step; @start for beginning)")
 		fs.Parse(args[1:])
-		_, err := c.Do(ctx, "POST", "/api/runs/"+args[0]+"/retry", protocol.RetryRequest{FromStep: *from}, nil)
+		_, err := c.Do(ctx, "POST", client.Pathf("/api/runs/%s/retry", args[0]), protocol.RetryRequest{FromStep: *from}, nil)
 		return err
 	case "retry-failed":
 		fs := flag.NewFlagSet("retry-failed", flag.ExitOnError)
@@ -448,36 +473,23 @@ func cli(cmd string, args []string) error {
 		source := fs.String("source", "", "autopilot|manual (default: any)")
 		dry := fs.Bool("dry-run", false, "only list the runs that would be retried")
 		fs.Parse(args)
-		if *source != "" && *source != "autopilot" && *source != "manual" {
-			return fmt.Errorf("--source must be autopilot or manual")
-		}
-		if *dry {
-			q := neturl.Values{"status": {protocol.StatusFailed}, "project": {*p}, "source": {*source}, "limit": {"1000000"}}
-			var runs []protocol.Run
-			if _, err := c.Do(ctx, "GET", "/api/runs?"+q.Encode(), nil, &runs); err != nil {
-				return err
-			}
-			fmt.Fprintln(tw, "ID\tPROJECT\tTASK\tSTEP\tMESSAGE")
-			n := 0
-			for _, r := range runs {
-				if r.ClosedAt != nil {
-					continue
-				}
-				n++
-				from := r.CurrentStep
-				if from == "" || from == "end" {
-					from = "@start"
-				}
-				msg, _, _ := strings.Cut(r.Message, "\n")
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.ID, r.Project, r.TaskKey, from, msg)
-			}
-			tw.Flush()
-			fmt.Printf("%d run(s) would be retried\n", n)
-			return nil
+		if *source != "" && *source != protocol.SourceAutopilot && *source != protocol.SourceManual {
+			return fmt.Errorf("--source must be %s or %s", protocol.SourceAutopilot, protocol.SourceManual)
 		}
 		var out protocol.RetryFailedResponse
-		if _, err := c.Do(ctx, "POST", "/api/runs/retry-failed", protocol.RetryFailedRequest{Project: *p, Source: *source}, &out); err != nil {
+		req := protocol.RetryFailedRequest{Project: *p, Source: *source, DryRun: *dry}
+		if _, err := c.Do(ctx, "POST", "/api/runs/retry-failed", req, &out); err != nil {
 			return err
+		}
+		if *dry {
+			fmt.Fprintln(tw, "ID\tPROJECT\tTASK\tSTEP\tMESSAGE")
+			for _, r := range out.Runs {
+				msg, _, _ := strings.Cut(r.Message, "\n")
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.ID, r.Project, r.TaskKey, protocol.RetryFrom(r.CurrentStep), msg)
+			}
+			tw.Flush()
+			fmt.Printf("%d run(s) would be retried\n", len(out.Runs))
+			return nil
 		}
 		for _, id := range out.Retried {
 			fmt.Fprintf(tw, "%s\tretried\t\n", id)
@@ -499,30 +511,22 @@ func cli(cmd string, args []string) error {
 		reject := fs.Bool("reject", false, "reject the task")
 		fs.Parse(args[1:])
 		if len(answers) == 0 && !*proceed && !*reject && *m == "" {
-			var out struct {
-				Run protocol.Run `json:"run"`
-			}
-			if _, err := c.Do(ctx, "GET", "/api/runs/"+args[0], nil, &out); err != nil {
+			var out protocol.RunDetail
+			if _, err := c.Do(ctx, "GET", client.Pathf("/api/runs/%s", args[0]), nil, &out); err != nil {
 				return err
 			}
-			var st struct {
-				Ask *struct {
-					Message   string   `json:"message"`
-					Questions []string `json:"questions"`
-				} `json:"ask"`
-			}
-			json.Unmarshal(out.Run.State, &st)
+			st := protocol.DecodeRunState(out.Run.State)
 			if st.Ask == nil {
 				return fmt.Errorf("run is not waiting for answers")
 			}
 			fmt.Println(st.Ask.Message)
-			for i, q := range st.Ask.Questions {
+			for i, q := range st.Ask.Questions() {
 				fmt.Printf("  %d. %s\n", i+1, q)
 			}
 			fmt.Println("\nanswer with: drover answer", args[0], "-a \"...\" -a \"...\"")
 			return nil
 		}
-		_, err := c.Do(ctx, "POST", "/api/runs/"+args[0]+"/decision", protocol.Decision{Approved: !*reject, Answers: answers, Comment: *m}, nil)
+		_, err := c.Do(ctx, "POST", client.Pathf("/api/runs/%s/decision", args[0]), protocol.Decision{Approved: !*reject, Answers: answers, Comment: *m}, nil)
 		return err
 	case "ingest":
 		if err := need(1, "ingest <project> [-t title] [-l label]... [-f file]"); err != nil {
@@ -555,7 +559,7 @@ func cli(cmd string, args []string) error {
 		p := fs.String("p", "", "project")
 		fs.Parse(args)
 		var list []protocol.Ingest
-		if _, err := c.Do(ctx, "GET", "/api/ingest?project="+*p, nil, &list); err != nil {
+		if _, err := c.Do(ctx, "GET", "/api/ingest?"+url.Values{"project": {*p}}.Encode(), nil, &list); err != nil {
 			return err
 		}
 		fmt.Fprintln(tw, "ID\tPROJECT\tSTATUS\tTASK\tRUN\tTITLE\tERROR")
@@ -572,10 +576,11 @@ func cli(cmd string, args []string) error {
 		p := fs.String("p", "", "project")
 		all := fs.Bool("all", false, "include done and cancelled queues")
 		fs.Parse(args)
-		path := "/api/queues?project=" + neturl.QueryEscape(*p)
+		query := url.Values{"project": {*p}}
 		if *all {
-			path += "&all=1"
+			query.Set("all", "1")
 		}
+		path := "/api/queues?" + query.Encode()
 		var qs []protocol.Queue
 		if _, err := c.Do(ctx, "GET", path, nil, &qs); err != nil {
 			return err
@@ -583,8 +588,8 @@ func cli(cmd string, args []string) error {
 		fmt.Fprintln(tw, "ID\tPROJECT\tPARENT\tSTATE\tITEMS\tDONE\tRUNNING\tFAILED\tTITLE")
 		for _, q := range qs {
 			n := queueCounts(q)
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\n", q.ID, q.Project, q.ParentKey, q.State, n["total"],
-				n["done"]+n["skipped"], n["running"], n["failed"], q.ParentTitle)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\n", q.ID, q.Project, q.ParentKey, q.State, n.total,
+				n.finished, n.running, n.failed, q.ParentTitle)
 		}
 	case "queue":
 		return queueCLI(ctx, c, tw, args)
@@ -592,7 +597,7 @@ func cli(cmd string, args []string) error {
 		if err := need(2, "set-repo <run> <repo>"); err != nil {
 			return err
 		}
-		_, err := c.Do(ctx, "POST", "/api/runs/"+args[0]+"/repo", protocol.SetRepoRequest{Repo: args[1]}, nil)
+		_, err := c.Do(ctx, "POST", client.Pathf("/api/runs/%s/repo", args[0]), protocol.SetRepoRequest{Repo: args[1]}, nil)
 		return err
 	default:
 		return fmt.Errorf("unknown command %q\n\n%s", cmd, usage)
@@ -600,14 +605,23 @@ func cli(cmd string, args []string) error {
 	return nil
 }
 
-func queueCounts(q protocol.Queue) map[string]int {
-	n := map[string]int{}
+type itemCounts struct{ total, finished, running, failed int }
+
+func queueCounts(q protocol.Queue) itemCounts {
+	var n itemCounts
 	for _, it := range q.Items {
-		if it.State == "removed" {
+		if it.State == queue.ItemRemoved {
 			continue
 		}
-		n["total"]++
-		n[it.State]++
+		n.total++
+		switch {
+		case queue.ItemFinished(it.State):
+			n.finished++
+		case it.State == queue.ItemRunning:
+			n.running++
+		case it.State == queue.ItemFailed:
+			n.failed++
+		}
 	}
 	return n
 }
@@ -629,9 +643,9 @@ func queueCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, args 
 		fmt.Fprintf(tw, "queue %s (%s) for %s %s: sub-tasks are read on the next intake poll; then `drover queue approve %s`\n",
 			q.ID, q.State, q.Project, q.ParentKey, q.ID)
 		return nil
-	case "approve", "pause", "resume", "cancel", "skip":
+	case queue.ActionApprove, queue.ActionPause, queue.ActionResume, queue.ActionCancel, queue.ActionSkip:
 		need := 2
-		if args[0] == "skip" {
+		if args[0] == queue.ActionSkip {
 			need = 3
 		}
 		if len(args) < need {
@@ -640,15 +654,15 @@ func queueCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, args 
 		fs := flag.NewFlagSet("queue", flag.ExitOnError)
 		m := fs.String("m", "", "reason (kept in the queue history)")
 		fs.Parse(args[need:])
-		path := "/api/queues/" + neturl.PathEscape(args[1]) + "/" + args[0]
-		if args[0] == "skip" {
-			path = "/api/queues/" + neturl.PathEscape(args[1]) + "/items/" + neturl.PathEscape(args[2]) + "/skip"
+		path := client.Pathf("/api/queues/%s/%s", args[1], args[0])
+		if args[0] == queue.ActionSkip {
+			path = client.Pathf("/api/queues/%s/items/%s/skip", args[1], args[2])
 		}
 		if _, err := c.Do(ctx, "POST", path, protocol.QueueAction{Reason: *m}, &q); err != nil {
 			return err
 		}
 	default:
-		if _, err := c.Do(ctx, "GET", "/api/queues/"+neturl.PathEscape(args[0]), nil, &q); err != nil {
+		if _, err := c.Do(ctx, "GET", client.Pathf("/api/queues/%s", args[0]), nil, &q); err != nil {
 			return err
 		}
 	}
@@ -668,7 +682,7 @@ func printQueue(tw *tabwriter.Writer, q protocol.Queue) {
 	}
 	fmt.Fprintln(tw, "\n#\tITEM\tSTATE\tBLOCKED BY\tRUN\tSTEP\tTITLE")
 	for _, it := range q.Items {
-		if it.State == "removed" {
+		if it.State == queue.ItemRemoved {
 			continue
 		}
 		run := it.RunID
@@ -750,75 +764,18 @@ func lastSeen(t time.Time) string {
 }
 
 func workersCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, id string, args []string) error {
-	fs := flag.NewFlagSet("workers", flag.ExitOnError)
-	reset := fs.Bool("reset", false, "drop every override (back to worker.yaml)")
-	asJSON := fs.Bool("json", false, "print the settings as JSON")
-	apply := fs.String("apply", "", "replace the settings with this JSON file (- = stdin)")
-	var sets multiFlag
-	fs.Var(&sets, "set", "override key=value (repeatable)")
-	fs.Parse(args)
-	find := func() (*protocol.Worker, error) {
-		var ws []protocol.Worker
-		if _, err := c.Do(ctx, "GET", "/api/workers", nil, &ws); err != nil {
-			return nil, err
-		}
-		for i := range ws {
-			if ws[i].ID == id {
-				return &ws[i], nil
-			}
-		}
-		return nil, fmt.Errorf("unknown worker %s", id)
-	}
-	w, err := find()
-	if err != nil {
-		return err
-	}
-	path := "/api/workers/" + id + "/settings"
-	switch {
-	case *reset:
-		if _, err := c.Do(ctx, "DELETE", path, nil, nil); err != nil {
-			return err
-		}
-	case *apply != "":
-		var b []byte
-		if *apply == "-" {
-			b, err = io.ReadAll(os.Stdin)
-		} else {
-			b, err = os.ReadFile(*apply)
-		}
-		if err != nil {
-			return err
-		}
-		var ws protocol.WorkerSettings
-		if err := json.Unmarshal(b, &ws); err != nil {
-			return fmt.Errorf("%s: %w", *apply, err)
-		}
-		if _, err := c.Do(ctx, "PUT", path, ws, nil); err != nil {
-			return err
-		}
-	case len(sets) > 0:
-		ws := w.Settings
-		for _, kv := range sets {
-			k, v, ok := strings.Cut(kv, "=")
-			if !ok {
-				return fmt.Errorf("--set expects key=value, got %q", kv)
-			}
-			if err := setWorkerKey(&ws, strings.TrimSpace(k), strings.TrimSpace(v)); err != nil {
-				return err
-			}
-		}
-		if _, err := c.Do(ctx, "PUT", path, ws, nil); err != nil {
-			return err
-		}
-	}
-	if w, err = find(); err != nil {
-		return err
-	}
-	if *asJSON {
-		b, _ := json.MarshalIndent(w.Settings, "", "  ")
-		fmt.Println(string(b))
-		return nil
-	}
+	return settingsEditor[protocol.Worker, protocol.WorkerSettings]{
+		kind: "workers", yaml: "worker.yaml", path: client.Pathf("/api/workers/%s/settings", id),
+		find: findByID(ctx, c, "/api/workers", "worker", id, func(w protocol.Worker) string { return w.ID }),
+		get:  func(w *protocol.Worker) protocol.WorkerSettings { return w.Settings },
+		set: func(ws *protocol.WorkerSettings, _ *protocol.Worker, k, v string) error {
+			return setWorkerKey(ws, k, v)
+		},
+		print: func(w *protocol.Worker) { printWorker(tw, w) },
+	}.run(ctx, c, args)
+}
+
+func printWorker(tw *tabwriter.Writer, w *protocol.Worker) {
 	fmt.Fprintf(tw, "worker\t%s (%s)\n", w.ID, w.Hostname)
 	fmt.Fprintf(tw, "online\t%v, last seen %s\n", w.Online, lastSeen(w.LastSeen))
 	fmt.Fprintf(tw, "cpu\t%s\nram\t%s\ndisk\t%s\nbattery\t%s\n", statCPU(w.Stats), statRatio(w.Stats, true), statRatio(w.Stats, false), statBattery(w.Stats))
@@ -846,7 +803,6 @@ func workersCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, id 
 	}
 	fmt.Fprintf(tw, "overrides\t%s\n", state)
 	fmt.Fprintf(tw, "version\t%s (server %s)\nupdate\t%s\n", dash(w.Version), dash(w.ServerVersion), updateLine(*w))
-	return nil
 }
 
 func dash(s string) string {
@@ -875,57 +831,12 @@ func updateLine(w protocol.Worker) string {
 
 func setWorkerKey(ws *protocol.WorkerSettings, k, v string) error {
 	if v == "yaml" {
-		switch k {
-		case "capacity":
-			ws.Capacity = nil
-		case "agent_slots":
-			ws.AgentSlots = nil
-		case "keep_awake":
-			ws.KeepAwake = nil
-		case "auto_update":
-			ws.AutoUpdate = nil
-		case "projects":
-			ws.Projects = nil
-		default:
-			return fmt.Errorf("unknown key %q (capacity, agent_slots, keep_awake, auto_update, projects)", k)
-		}
-		return nil
+		return config.UnsetKey(ws, k)
 	}
-	switch k {
-	case "capacity", "agent_slots":
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			return fmt.Errorf("%s: %w", k, err)
-		}
-		if k == "capacity" {
-			ws.Capacity = &n
-		} else {
-			ws.AgentSlots = &n
-		}
-	case "keep_awake", "auto_update":
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("%s: %w", k, err)
-		}
-		if k == "keep_awake" {
-			ws.KeepAwake = &b
-		} else {
-			ws.AutoUpdate = &b
-		}
-	case "projects":
-		ps := []string{}
-		if v != "all" && v != "" {
-			for _, p := range strings.Split(v, ",") {
-				if p = strings.TrimSpace(p); p != "" {
-					ps = append(ps, p)
-				}
-			}
-		}
-		ws.Projects = &ps
-	default:
-		return fmt.Errorf("unknown key %q (capacity, agent_slots, keep_awake, auto_update, projects)", k)
+	if k == "projects" && v == "all" {
+		v = ""
 	}
-	return nil
+	return config.SetKey(ws, k, v)
 }
 
 func autopilotCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, project string, args []string) error {
@@ -938,7 +849,7 @@ func autopilotCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, p
 	var sets multiFlag
 	fs.Var(&sets, "set", "limit override key=value (repeatable)")
 	fs.Parse(args)
-	base := "/api/autopilot/" + project
+	base := client.Pathf("/api/autopilot/%s", project)
 	switch {
 	case *pause, *resume, *now:
 		action := map[bool]string{true: "pause"}[*pause]
@@ -961,7 +872,7 @@ func autopilotCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, p
 			if !ok {
 				return fmt.Errorf("--set expects key=value, got %q", kv)
 			}
-			if err := o.Set(strings.TrimSpace(k), v); err != nil {
+			if err := config.SetKey(&o, strings.TrimSpace(k), v); err != nil {
 				return err
 			}
 		}
@@ -970,7 +881,7 @@ func autopilotCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, p
 		}
 	}
 	var list []protocol.AutopilotStatus
-	if _, err := c.Do(ctx, "GET", "/api/autopilot?project="+project, nil, &list); err != nil {
+	if _, err := c.Do(ctx, "GET", "/api/autopilot?"+url.Values{"project": {project}}.Encode(), nil, &list); err != nil {
 		return err
 	}
 	if len(list) == 0 {
@@ -1000,7 +911,7 @@ func autopilotCLI(ctx context.Context, c *client.Client, tw *tabwriter.Writer, p
 	var limits map[string]any
 	json.Unmarshal(lim, &limits)
 	fmt.Fprintln(tw, "\nLIMIT\tVALUE\tSOURCE")
-	for _, k := range config.LimitKeys {
+	for _, k := range config.Keys(config.LimitOverrides{}) {
 		fmt.Fprintf(tw, "%s\t%v\t%s\n", k, limits[k], st.Sources[k])
 	}
 	fmt.Fprintln(tw, "\nCYCLE\tSTATUS\tSTARTED\tTASKS\tSUMMARY")

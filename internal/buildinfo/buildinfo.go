@@ -1,23 +1,26 @@
-package main
+package buildinfo
 
 import (
 	"fmt"
 	"runtime"
 	"runtime/debug"
+	"sync"
 
-	"github.com/joaovescudero/drover/internal/worker"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
-func versionString() string {
-	return fmt.Sprintf("drover %s (%s/%s, %s)", binaryVersion(), runtime.GOOS, runtime.GOARCH, runtime.Version())
-}
+var version = "dev"
 
-func binaryVersion() string {
+var Version = sync.OnceValue(func() string {
 	bi, ok := debug.ReadBuildInfo()
-	return resolveVersion(worker.Version, bi, ok)
+	return resolve(version, bi, ok)
+})
+
+func String() string {
+	return fmt.Sprintf("drover %s (%s/%s, %s)", Version(), runtime.GOOS, runtime.GOARCH, runtime.Version())
 }
 
-func resolveVersion(ldflagsVersion string, bi *debug.BuildInfo, ok bool) string {
+func resolve(ldflagsVersion string, bi *debug.BuildInfo, ok bool) string {
 	if ldflagsVersion != "" && ldflagsVersion != "dev" {
 		return ldflagsVersion
 	}
@@ -40,9 +43,7 @@ func resolveVersion(ldflagsVersion string, bi *debug.BuildInfo, ok bool) string 
 	if rev == "" {
 		return "dev"
 	}
-	if len(rev) > 12 {
-		rev = rev[:12]
-	}
+	rev = textutil.ShortSHA(rev)
 	if dirty {
 		rev += "-dirty"
 	}

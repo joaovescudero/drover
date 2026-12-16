@@ -21,9 +21,9 @@ of a config that the not-yet-rebuilt binary doesn't understand.
 
 Reloading:
 
-- `reloadProjects`, `reloadProject`, `loadProject` and `trackConflicts` run
-  under `Server.reloadMu`, which also guards `projSig`, `conflictAt` and
-  `conflictRep`. It is separate from `Server.mu`, which guards `projects`.
+- `reloadProjects`, `reloadProject`, `loadProject`, `trackConflicts` and
+  `trackSubscriptionFees` run under `Server.reloadMu`, which also guards
+  `projSig` and the `conflicts` and `feeReports` grace trackers. It is separate from `Server.mu`, which guards `projects`.
 - `projectRoots` lists `projects_dir` first: when an id exists in both places
   the local copy wins, and the conflict is shown (`ProjectInfo.Conflict`,
   `ProjectsSourceStatus.Conflicts`).
@@ -50,8 +50,8 @@ Server-side settings:
   setting one `external_writes.<kind>` key, because the override is stored as a
   whole map; starting from an empty map would turn every other kind off.
   `external_writes=yaml` drops the override.
-- Precedence for MCP servers (`agent.New`, `config.ApplyProjectSettings`) and skills
-  (`projectSkills`) is host extras, then project.yaml, then dashboard settings.
+- Precedence for MCP servers (`agent.New`, `ProjectSettings.applyTo`) and skills
+  (`agent.mergeSkills`) is host extras, then project.yaml, then dashboard settings.
 - `installSkills` records what it wrote in `.drover-managed.json` and never
   overwrites or deletes a skill it did not write. Skill descriptions are
   JSON-encoded so the frontmatter is valid YAML.

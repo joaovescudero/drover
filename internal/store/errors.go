@@ -1,9 +1,8 @@
 package store
 
 import (
-	"database/sql"
-	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"time"
 
@@ -55,18 +54,13 @@ const (
 
 const errorReportCols = `fingerprint, kind, first_seen, last_seen, reported_at, count, last_run_id, projects, ingest_id, task_key, task_url`
 
-func scanErrorReport(sc interface{ Scan(...any) error }) (*ErrorReport, error) {
+func scanErrorReport(sc scanner) (*ErrorReport, error) {
 	var r ErrorReport
 	var f, l, rep int64
-	var projects string
-	err := sc.Scan(&r.Fingerprint, &r.Kind, &f, &l, &rep, &r.Count, &r.LastRunID, &projects, &r.IngestID, &r.TaskKey, &r.TaskURL)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+	err := sc.Scan(&r.Fingerprint, &r.Kind, &f, &l, &rep, &r.Count, &r.LastRunID, jsonCol(&r.Projects), &r.IngestID, &r.TaskKey, &r.TaskURL)
 	if err != nil {
 		return nil, err
 	}
-	json.Unmarshal([]byte(projects), &r.Projects)
 	r.FirstSeen, r.LastSeen, r.ReportedAt = time.UnixMilli(f).UTC(), time.UnixMilli(l).UTC(), time.UnixMilli(rep).UTC()
 	return &r, nil
 }
@@ -90,18 +84,18 @@ func (s *Store) RecordError(o ErrorOccurrence, window time.Duration, maxPerDay i
 		o.Count = 1
 	}
 	if o.At.IsZero() {
-		o.At = time.Now()
+		o.At = s.Now()
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", nil, err
 	}
 	defer tx.Rollback()
-	cur, err := scanErrorReport(tx.QueryRow(`SELECT `+errorReportCols+` FROM error_reports WHERE fingerprint=?`, o.Fingerprint))
+	cur, err := queryOne(tx, scanErrorReport, `SELECT `+errorReportCols+` FROM error_reports WHERE fingerprint=?`, o.Fingerprint)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return "", nil, err
 	}
-	now := time.Now()
+	now := o.At
 	if cur != nil && now.Sub(cur.ReportedAt) < window {
 		cur.Count += o.Count
 		cur.LastSeen = o.At.UTC()
@@ -109,9 +103,8 @@ func (s *Store) RecordError(o ErrorOccurrence, window time.Duration, maxPerDay i
 		if o.RunID != "" {
 			cur.LastRunID = o.RunID
 		}
-		p, _ := json.Marshal(cur.Projects)
 		if _, err := tx.Exec(`UPDATE error_reports SET count=?, last_seen=?, projects=?, last_run_id=? WHERE fingerprint=?`,
-			cur.Count, cur.LastSeen.UnixMilli(), string(p), cur.LastRunID, cur.Fingerprint); err != nil {
+			cur.Count, cur.LastSeen.UnixMilli(), jsonCol(cur.Projects), cur.LastRunID, cur.Fingerprint); err != nil {
 			return "", nil, err
 		}
 		return ErrorDeduped, cur, tx.Commit()
@@ -123,7 +116,7 @@ func (s *Store) RecordError(o ErrorOccurrence, window time.Duration, maxPerDay i
 	if n >= maxPerDay {
 		return ErrorLimited, cur, nil
 	}
-	ingestID, err := insertIngest(tx, o.Target, o.Title, o.Briefing, o.Labels, protocol.SourceErrorReport, "")
+	ingestID, err := s.insertIngest(tx, NewIngest{Project: o.Target, Title: o.Title, Briefing: o.Briefing, Labels: o.Labels, Source: protocol.SourceErrorReport})
 	if err != nil {
 		return "", nil, err
 	}
@@ -136,32 +129,27 @@ func (s *Store) RecordError(o ErrorOccurrence, window time.Duration, maxPerDay i
 			rep.Projects = addProject(rep.Projects, p)
 		}
 	}
-	p, _ := json.Marshal(rep.Projects)
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO error_reports (`+errorReportCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		rep.Fingerprint, rep.Kind, rep.FirstSeen.UnixMilli(), rep.LastSeen.UnixMilli(), rep.ReportedAt.UnixMilli(), rep.Count,
-		rep.LastRunID, string(p), rep.IngestID, "", ""); err != nil {
+		rep.LastRunID, jsonCol(rep.Projects), rep.IngestID, "", ""); err != nil {
 		return "", nil, err
 	}
 	return ErrorReported, rep, tx.Commit()
 }
 
 func (s *Store) BumpErrorReportFor(project, taskKey, runID string) (*ErrorReport, error) {
-	var ingestID string
-	err := s.db.QueryRow(`SELECT id FROM ingests WHERE source=? AND (run_id=? OR (project=? AND task_key=? AND task_key<>''))
-		ORDER BY created_at DESC LIMIT 1`, protocol.SourceErrorReport, runID, project, taskKey).Scan(&ingestID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+	ingestID, err := queryOne(s.db, scanString, `SELECT id FROM ingests WHERE source=? AND (run_id=? OR (project=? AND task_key=? AND task_key<>''))
+		ORDER BY created_at DESC LIMIT 1`, protocol.SourceErrorReport, runID, project, taskKey)
 	if err != nil {
 		return nil, err
 	}
-	r, err := scanErrorReport(s.db.QueryRow(`SELECT `+errorReportCols+` FROM error_reports WHERE ingest_id=? OR (task_key=? AND task_key<>'')
-		ORDER BY reported_at DESC LIMIT 1`, ingestID, taskKey))
+	r, err := queryOne(s.db, scanErrorReport, `SELECT `+errorReportCols+` FROM error_reports WHERE ingest_id=? OR (task_key=? AND task_key<>'')
+		ORDER BY reported_at DESC LIMIT 1`, ingestID, taskKey)
 	if err != nil {
 		return nil, err
 	}
 	r.Count++
-	r.LastSeen = time.Now().UTC()
+	r.LastSeen = s.Now().UTC()
 	_, err = s.db.Exec(`UPDATE error_reports SET count=?, last_seen=? WHERE fingerprint=?`, r.Count, r.LastSeen.UnixMilli(), r.Fingerprint)
 	return r, err
 }
@@ -172,35 +160,12 @@ func (s *Store) SetErrorReportTask(ingestID, taskKey, taskURL string) error {
 }
 
 func (s *Store) ErrorReportByIngest(ingestID string) (*ErrorReport, error) {
-	return scanErrorReport(s.db.QueryRow(`SELECT `+errorReportCols+` FROM error_reports WHERE ingest_id=?`, ingestID))
-}
-
-func (s *Store) GetErrorReport(fingerprint string) (*ErrorReport, error) {
-	return scanErrorReport(s.db.QueryRow(`SELECT `+errorReportCols+` FROM error_reports WHERE fingerprint=?`, fingerprint))
-}
-
-func (s *Store) CountNewReportsSince(t time.Time) (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM error_reports WHERE reported_at > ?`, t.UnixMilli()).Scan(&n)
-	return n, err
+	return queryOne(s.db, scanErrorReport, `SELECT `+errorReportCols+` FROM error_reports WHERE ingest_id=?`, ingestID)
 }
 
 func (s *Store) ProblemEvents(runID string, n int) ([]protocol.Event, error) {
-	rows, err := s.db.Query(`SELECT id, run_id, ts, step, kind, message FROM events WHERE run_id=? AND kind IN ('error','warn')
+	evs, err := queryAll(s.db, scanEvent, `SELECT `+eventCols+` FROM events WHERE run_id=? AND `+in("kind", protocol.EventError, protocol.EventWarn)+`
 		ORDER BY id DESC LIMIT ?`, runID, n)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []protocol.Event
-	for rows.Next() {
-		var e protocol.Event
-		var ts int64
-		if err := rows.Scan(&e.ID, &e.RunID, &ts, &e.Step, &e.Kind, &e.Message); err != nil {
-			return nil, err
-		}
-		e.TS = time.UnixMilli(ts).UTC()
-		out = append([]protocol.Event{e}, out...)
-	}
-	return out, rows.Err()
+	slices.Reverse(evs)
+	return evs, err
 }

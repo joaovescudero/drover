@@ -13,22 +13,25 @@ first match by argument order, not by length.
 ## Decision
 
 - Credentials travel only in headers set by an `auth` function
-  (`tracker.apiClient`, `vcs.apiClient`), which never appears in errors. New
+  (`httpapi.Client` with `Options.Auth`, used by tracker and vcs adapters),
+  which never appears in errors. New
   adapters authenticate through headers, never query strings.
 - `vcs.Provider.CloneURL` returns a URL without credentials; git receives
   `GitCredentials` through askpass.
-- Errors carry only paths. `vcs.safePath` drops the host, userinfo and query;
-  `vcs.scrubURLError` and the APNs client unwrap `*url.Error` (the APNs URL
-  contains the device token). The tracker client may keep `*url.Error`, because
-  its URLs never carry credentials.
+- Errors carry only paths. `httpapi.safePath` drops the host, userinfo and
+  query; `httpapi.scrubURLError` and the APNs client unwrap `*url.Error` (the
+  APNs URL contains the device token).
 - Only `tokenPrefix` of a device token is logged.
 - `GitHubIssues.createWithGH` runs `gh` with an environment built from scratch
   (temporary `HOME` and `GH_CONFIG_DIR`, `GH_TOKEN`). `GitHubIssues.token` is
-  never logged, and `redact` removes it from `gh`'s stderr.
+  never logged, and `stderrTail` masks it in `gh`'s stderr
+  (`secrets.Mask(stderr, token)`).
 - `Worker.redactFor` masks the project's secrets, the worker token and
   `Authorization` headers in everything that leaves the host: error and warning
   events, final messages and error reports.
-- `Resolver.Redact` replaces values longest first with sequential
+- `Resolver.Redact` masks the secrets-file values and every `file:`/`osenv:`
+  value it resolved, through `secrets.Mask`, which replaces values longest
+  first (skipping values under 6 characters) with sequential
   `strings.ReplaceAll`, not `strings.NewReplacer`, which could expose the tail
   of a longer secret. The list is rebuilt on every call because `NewStatic`
   shares the caller's map.

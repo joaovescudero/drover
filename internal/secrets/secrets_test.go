@@ -97,7 +97,10 @@ func TestRedactMinLength(t *testing.T) {
 
 func writeSecrets(t *testing.T, dir, project, content string, mode os.FileMode) string {
 	t.Helper()
-	path := filepath.Join(dir, project+".env")
+	path := File(dir, project)
+	if err := os.MkdirAll(Dir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -232,10 +235,18 @@ func TestResolve(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("Resolve(%q) = %q, want %q", tc.ref, got, tc.want)
 			}
-			if opt := r.Optional(tc.ref); opt != tc.want {
-				t.Fatalf("Optional(%q) = %q, want %q", tc.ref, opt, tc.want)
+			got, err = ResolveRef(tc.ref)
+			if strings.HasPrefix(tc.ref, "secret:") {
+				if err == nil || !strings.Contains(err.Error(), "only work in project config") {
+					t.Fatalf("ResolveRef(%q) err = %v, want a project-only error", tc.ref, err)
+				}
+			} else if (err != nil) != tc.wantErr || got != tc.want {
+				t.Fatalf("ResolveRef(%q) = %q, %v", tc.ref, got, err)
 			}
 		})
+	}
+	if got := r.Redact("file-value env-value secret-value just-a-literal"); got != "*** *** *** just-a-literal" {
+		t.Errorf("Redact after Resolve = %q", got)
 	}
 }
 

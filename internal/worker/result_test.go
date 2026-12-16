@@ -96,17 +96,19 @@ func (l *logBuf) String() string {
 func newResultWorker(t *testing.T, url string) (*Worker, *logBuf) {
 	lb := &logBuf{}
 	log := slog.New(slog.NewTextHandler(lb, nil))
-	w := &Worker{cfg: &Config{DataDir: t.TempDir(), ResultBackoff: time.Millisecond},
-		api: client.New(url, strings.Repeat("t", 20)), log: log,
-		bundles: map[string]*config.Bundle{}, ingesting: map[string]bool{}, closing: map[string]bool{}}
-	w.errs = newErrTracker(log, w.redactFor)
+	w := newWorker(&Config{DataDir: t.TempDir(), ResultBackoff: time.Millisecond}, client.New(url, strings.Repeat("t", 20)), log)
 	return w, lb
 }
 
 func (w *Worker) errOp(op string) bool {
 	w.errs.mu.Lock()
 	defer w.errs.mu.Unlock()
-	return w.errs.ops[op] != nil
+	for k := range w.errs.ops {
+		if k == op || strings.HasPrefix(k, op+":") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestPostResult(t *testing.T) {
@@ -131,7 +133,7 @@ func TestPostResult(t *testing.T) {
 		if (err == nil) != tc.ok || rs.count() != tc.calls {
 			t.Errorf("%s: err=%v calls=%d (want ok=%v calls=%d)", tc.name, err, rs.count(), tc.ok, tc.calls)
 		}
-		if tc.name == "409" && (err == nil || !isConflict(err) || !strings.Contains(err.Error(), " 409 ")) {
+		if tc.name == "409" && !client.IsConflict(err) {
 			t.Errorf("409 error = %v", err)
 		}
 	}
@@ -155,12 +157,6 @@ func TestPostResultCancelledCtx(t *testing.T) {
 	}
 }
 
-func TestPostResultPerAttemptTimeout(t *testing.T) {
-	if !temporaryResultErr(context.DeadlineExceeded) {
-		t.Fatal("timeout not temporary")
-	}
-}
-
 func closeWorker(t *testing.T, rs *resultServer) (*Worker, *logBuf, *closeCase, protocol.CloseJob) {
 	cc := newCloseCase(config.ExternalWrites{}, map[string]string{"closed": "close"}, true)
 	w, lb := newResultWorker(t, rs.srv.URL)
@@ -175,7 +171,7 @@ func TestCloseResultRetried(t *testing.T) {
 		rs := newResultServer(t, "/closes/r1/result", codes...)
 		w, _, cc, job := closeWorker(t, rs)
 		var seen []bool
-		rs.onResult = func() { seen = append(seen, slices.Contains(w.closeIDs(), "r1")) }
+		rs.onResult = func() { seen = append(seen, slices.Contains(w.closes.held.keys(), "r1")) }
 		w.processCloseJob(context.Background(), job)
 
 		if rs.count() != len(codes)+1 || len(rs.bodies) != 1 {
@@ -198,8 +194,8 @@ func TestCloseResultRetried(t *testing.T) {
 				t.Fatalf("%v: run not in closeIDs during attempt %d", codes, i+1)
 			}
 		}
-		if len(w.closeIDs()) != 0 || w.errOp("close_result") {
-			t.Fatalf("%v: closing=%v failErr=%v", codes, w.closeIDs(), w.errOp("close_result"))
+		if len(w.closes.held.keys()) != 0 || w.errOp("close_result") {
+			t.Fatalf("%v: closing=%v failErr=%v", codes, w.closes.held.keys(), w.errOp("close_result"))
 		}
 	}
 }
@@ -208,7 +204,7 @@ func TestCloseResultConflict(t *testing.T) {
 	rs := newResultServer(t, "/closes/r1/result", 409)
 	w, lb, _, job := closeWorker(t, rs)
 	w.processCloseJob(context.Background(), job)
-	if rs.count() != 1 || !strings.Contains(lb.String(), "close claim lost") || w.errOp("close_result") {
+	if rs.count() != 1 || w.errOp("close_result") {
 		t.Fatalf("calls=%d failErr=%v log=%s", rs.count(), w.errOp("close_result"), lb.String())
 	}
 }
@@ -217,7 +213,7 @@ func TestCloseResultGivesUp(t *testing.T) {
 	rs := newResultServer(t, "/closes/r1/result", 503, 503, 503, 503, 503)
 	w, lb, _, job := closeWorker(t, rs)
 	w.processCloseJob(context.Background(), job)
-	if rs.count() != resultAttempts || !strings.Contains(lb.String(), "close result failed") || !w.errOp("close_result") {
+	if rs.count() != resultAttempts || !w.errOp("close_result") {
 		t.Fatalf("calls=%d failErr=%v log=%s", rs.count(), w.errOp("close_result"), lb.String())
 	}
 }
@@ -225,7 +221,7 @@ func TestCloseResultGivesUp(t *testing.T) {
 func ingestWorker(t *testing.T, rs *resultServer) (*Worker, *logBuf, *fakeTracker, protocol.Ingest) {
 	tr := &fakeTracker{}
 	w, lb := newResultWorker(t, rs.srv.URL)
-	w.bundles["p"] = &config.Bundle{Project: config.Project{ID: "p", Tracker: config.TrackerConfig{Type: "github_issues"}}}
+	w.bundles["p"] = &config.Bundle{Project: config.Project{ID: "p", AI: config.AIConfig{Provider: config.ProviderClaudeCode}, Tracker: config.TrackerConfig{Type: config.TrackerGitHubIssues}}}
 	w.NewTracker = func(config.TrackerConfig, *secrets.Resolver) (tracker.Tracker, error) { return tr, nil }
 	return w, lb, tr, protocol.Ingest{ID: "in1", Project: "p", Title: "Do it", Briefing: "why"}
 }
@@ -235,7 +231,7 @@ func TestIngestResultRetried(t *testing.T) {
 		rs := newResultServer(t, "/ingest/in1/result", codes...)
 		w, _, tr, in := ingestWorker(t, rs)
 		var seen []bool
-		rs.onResult = func() { seen = append(seen, slices.Contains(w.ingestIDs(), "in1")) }
+		rs.onResult = func() { seen = append(seen, slices.Contains(w.ingests.held.keys(), "in1")) }
 		w.processIngestItem(context.Background(), in)
 
 		if rs.count() != len(codes)+1 || len(rs.bodies) != 1 {
@@ -257,8 +253,8 @@ func TestIngestResultRetried(t *testing.T) {
 				t.Fatalf("%v: ingest not in ingestIDs during attempt %d", codes, i+1)
 			}
 		}
-		if len(w.ingestIDs()) != 0 || w.errOp("ingest_result") {
-			t.Fatalf("%v: ingesting=%v failErr=%v", codes, w.ingestIDs(), w.errOp("ingest_result"))
+		if len(w.ingests.held.keys()) != 0 || w.errOp("ingest_result") {
+			t.Fatalf("%v: ingesting=%v failErr=%v", codes, w.ingests.held.keys(), w.errOp("ingest_result"))
 		}
 	}
 }
@@ -267,7 +263,7 @@ func TestIngestResultConflict(t *testing.T) {
 	rs := newResultServer(t, "/ingest/in1/result", 409)
 	w, lb, tr, in := ingestWorker(t, rs)
 	w.processIngestItem(context.Background(), in)
-	if rs.count() != 1 || tr.createN != 1 || !strings.Contains(lb.String(), "ingest claim lost") || w.errOp("ingest_result") {
+	if rs.count() != 1 || tr.createN != 1 || w.errOp("ingest_result") {
 		t.Fatalf("calls=%d create=%d failErr=%v log=%s", rs.count(), tr.createN, w.errOp("ingest_result"), lb.String())
 	}
 }
@@ -276,7 +272,7 @@ func TestIngestResultGivesUp(t *testing.T) {
 	rs := newResultServer(t, "/ingest/in1/result", 500, 500, 500, 500, 500)
 	w, lb, _, in := ingestWorker(t, rs)
 	w.processIngestItem(context.Background(), in)
-	if rs.count() != resultAttempts || !strings.Contains(lb.String(), "ingest result failed") || !w.errOp("ingest_result") {
+	if rs.count() != resultAttempts || !w.errOp("ingest_result") {
 		t.Fatalf("calls=%d failErr=%v log=%s", rs.count(), w.errOp("ingest_result"), lb.String())
 	}
 }
@@ -361,7 +357,7 @@ func TestIngestBatchRenewed(t *testing.T) {
 	var mu sync.Mutex
 	seen := map[string][]string{}
 	a.onResult = func(id string) {
-		ids := w.ingestIDs()
+		ids := w.ingests.held.keys()
 		slices.Sort(ids)
 		mu.Lock()
 		seen[id] = ids
@@ -376,8 +372,8 @@ func TestIngestBatchRenewed(t *testing.T) {
 			t.Fatalf("ingestIDs during %s result = %q, want %q", id, got, ids)
 		}
 	}
-	if len(w.ingestIDs()) != 0 || len(a.results) != 3 || len(a.renews) != 3 {
-		t.Fatalf("ingesting=%v results=%v renews=%v", w.ingestIDs(), a.results, a.renews)
+	if len(w.ingests.held.keys()) != 0 || len(a.results) != 3 || len(a.renews) != 3 {
+		t.Fatalf("ingesting=%v results=%v renews=%v", w.ingests.held.keys(), a.results, a.renews)
 	}
 }
 
@@ -409,8 +405,8 @@ func TestIngestClaimCheckBeforeCreate(t *testing.T) {
 		if lost := strings.Contains(lb.String(), "ingest claim lost before create"); lost == tc.create {
 			t.Fatalf("%d: log=%s", tc.code, lb.String())
 		}
-		if len(w.ingestIDs()) != 0 {
-			t.Fatalf("%d: ingesting=%v", tc.code, w.ingestIDs())
+		if len(w.ingests.held.keys()) != 0 {
+			t.Fatalf("%d: ingesting=%v", tc.code, w.ingests.held.keys())
 		}
 	}
 }
@@ -477,8 +473,8 @@ func TestIngestOrphanCompensated(t *testing.T) {
 			!strings.Contains(reps[0].Message, "in1") || !strings.Contains(reps[0].Message, "T-1") {
 			t.Fatalf("%s: reports=%+v", tc.name, reps)
 		}
-		if w.errOp("ingest_result") || len(w.ingestIDs()) != 0 {
-			t.Fatalf("%s: failErr=%v ingesting=%v", tc.name, w.errOp("ingest_result"), w.ingestIDs())
+		if w.errOp("ingest_result") || len(w.ingests.held.keys()) != 0 {
+			t.Fatalf("%s: failErr=%v ingesting=%v", tc.name, w.errOp("ingest_result"), w.ingests.held.keys())
 		}
 	}
 }

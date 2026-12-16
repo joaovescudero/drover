@@ -64,20 +64,20 @@ func (e *closeEnv) do(who, method, path string, body any) (int, string) {
 
 func (e *closeEnv) run(project, key, status, pr string) string {
 	e.t.Helper()
-	r, err := e.s.store.CreateRun(project, key, "t", "", "app", protocol.StatusQueued, nil)
+	r, err := e.s.store.CreateRun(store.NewRun{Project: project, Task: model.Task{Key: key, Title: "t"}, Repo: "app", Status: model.StatusQueued})
 	if err != nil || r == nil {
 		e.t.Fatal(r, err)
 	}
-	if status == protocol.StatusFailed {
-		run, err := e.s.store.Lease("w1", "", []string{project}, leaseFor, 0, nil)
+	if status == model.StatusFailed {
+		run, err := e.s.store.Lease("w1", "", []string{project}, store.RunLease, 0, nil, store.Yield{})
 		if err != nil || run == nil || run.ID != r.ID {
 			e.t.Fatal(run, err)
 		}
 		if err := e.s.store.UpdateRun(r.ID, "w1", protocol.RunUpdate{Status: status, CurrentStep: "build", Message: "boom", Repo: "app", PRURL: pr}); err != nil {
 			e.t.Fatal(err)
 		}
-	} else if status != protocol.StatusQueued {
-		e.s.store.SetStatus(r.ID, store.AnyStatus, status, "", "")
+	} else if status != model.StatusQueued {
+		e.s.store.SetStatus(r.ID, anyStatus, status, "")
 	}
 	return r.ID
 }
@@ -100,11 +100,11 @@ func TestCloseEndpoint(t *testing.T) {
 		t.Fatalf("worker token on admin API: %d", code)
 	}
 
-	id := e.run("acme", "A-1", protocol.StatusFailed, "")
+	id := e.run("acme", "A-1", model.StatusFailed, "")
 	if code, body := e.do("admin", "POST", "/api/runs/"+id+"/close", nil); code != 204 {
 		t.Fatalf("close: %d %s", code, body)
 	}
-	if r := e.get(id); r.ClosedAt == nil || r.CloseStatus != protocol.CloseSkipped || r.Status != protocol.StatusFailed {
+	if r := e.get(id); r.ClosedAt == nil || r.CloseStatus != protocol.CloseSkipped || r.Status != model.StatusFailed {
 		t.Fatalf("closed = %+v", r)
 	}
 	if code, body := e.do("admin", "POST", "/api/runs/"+id+"/close", nil); code != 409 || !strings.Contains(body, "run already closed") {
@@ -119,7 +119,7 @@ func TestCloseEndpoint(t *testing.T) {
 		t.Fatalf("counts = %v", c)
 	}
 
-	id2 := e.run("gh", "#7", protocol.StatusFailed, "https://github.com/o/r/pull/12")
+	id2 := e.run("gh", "#7", model.StatusFailed, "https://github.com/o/r/pull/12")
 	if code, body := e.do("admin", "POST", "/api/runs/"+id2+"/close", protocol.CloseRequest{Comment: "  obsolete "}); code != 204 {
 		t.Fatalf("close: %d %s", code, body)
 	}
@@ -133,7 +133,7 @@ func TestCloseEndpoint(t *testing.T) {
 	}
 
 	no := false
-	id3 := e.run("acme", "A-3", protocol.StatusFailed, "https://github.com/o/r/pull/13")
+	id3 := e.run("acme", "A-3", model.StatusFailed, "https://github.com/o/r/pull/13")
 	if code, _ := e.do("admin", "POST", "/api/runs/"+id3+"/close", protocol.CloseRequest{ClosePR: &no}); code != 204 {
 		t.Fatal(code)
 	}
@@ -147,14 +147,14 @@ func TestCloseEndpoint(t *testing.T) {
 	if code, body := e.do("admin", "POST", "/api/runs/"+id3+"/retry", protocol.RetryRequest{}); code != 204 {
 		t.Fatalf("retry: %d %s", code, body)
 	}
-	if r := e.get(id3); r.ClosedAt != nil || r.CloseStatus != "" || r.Status != protocol.StatusQueued {
+	if r := e.get(id3); r.ClosedAt != nil || r.CloseStatus != "" || r.Status != model.StatusQueued {
 		t.Fatalf("retried = %+v", r)
 	}
 	if code, body := e.do("admin", "POST", "/api/runs/"+id3+"/close", nil); code != 409 || !strings.Contains(body, "run not failed") {
 		t.Fatalf("close after retry: %d %s", code, body)
 	}
 
-	for _, st := range []string{protocol.StatusPending, protocol.StatusQueued, protocol.StatusRunning, protocol.StatusSucceeded, protocol.StatusCancelled} {
+	for _, st := range []string{model.StatusPending, model.StatusQueued, model.StatusRunning, model.StatusSucceeded, model.StatusCancelled} {
 		id := e.run("gh", "A-"+st, st, "")
 		if code, body := e.do("admin", "POST", "/api/runs/"+id+"/close", nil); code != 409 || !strings.Contains(body, "run not failed") {
 			t.Fatalf("%s: %d %s", st, code, body)
@@ -169,7 +169,7 @@ func TestCloseWorkerFlow(t *testing.T) {
 			t.Fatalf("heartbeat %s: %d %s", w, code, body)
 		}
 	}
-	id := e.run("gh", "#7", protocol.StatusFailed, "https://github.com/o/r/pull/12")
+	id := e.run("gh", "#7", model.StatusFailed, "https://github.com/o/r/pull/12")
 	if code, _ := e.do("admin", "POST", "/api/runs/"+id+"/close", protocol.CloseRequest{Comment: "why"}); code != 204 {
 		t.Fatal(code)
 	}
@@ -201,10 +201,10 @@ func TestCloseWorkerFlow(t *testing.T) {
 	if r := e.get(id); r.Repo != "app" {
 		t.Fatalf("run repo = %q", r.Repo)
 	}
-	if code, _ := e.do("w2", "POST", "/api/worker/runs/"+id+"/events", []protocol.Event{{Kind: "info", Message: "x"}}); code != 403 {
+	if code, _ := e.do("w2", "POST", "/api/worker/runs/"+id+"/events", []protocol.Event{{Kind: protocol.EventInfo, Message: "x"}}); code != 403 {
 		t.Fatalf("non-closer events: %d", code)
 	}
-	if code, _ := e.do("w1", "POST", "/api/worker/runs/"+id+"/events", []protocol.Event{{Kind: "info", Message: "close: commented"}}); code != 204 {
+	if code, _ := e.do("w1", "POST", "/api/worker/runs/"+id+"/events", []protocol.Event{{Kind: protocol.EventInfo, Message: "close: commented"}}); code != 204 {
 		t.Fatalf("closer events: %d", code)
 	}
 	if code, _ := e.do("w2", "POST", "/api/worker/closes/"+id+"/result", protocol.CloseResult{OK: true}); code != 409 {
@@ -245,7 +245,7 @@ func TestRetryWhileClosing(t *testing.T) {
 	for _, res := range []protocol.CloseResult{{OK: true}, {Error: "github: 500"}} {
 		e := newCloseEnv(t)
 		e.do("w1", "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{Hostname: "w1"})
-		id := e.run("gh", "#7", protocol.StatusFailed, "https://github.com/o/r/pull/12")
+		id := e.run("gh", "#7", model.StatusFailed, "https://github.com/o/r/pull/12")
 		if code, body := e.do("admin", "POST", "/api/runs/"+id+"/close", protocol.CloseRequest{Comment: "why"}); code != 204 {
 			t.Fatalf("close: %d %s", code, body)
 		}
@@ -258,7 +258,7 @@ func TestRetryWhileClosing(t *testing.T) {
 		if code, body := e.do("admin", "POST", "/api/runs/"+id+"/retry", nil); code != 409 || !strings.Contains(body, "close in progress") {
 			t.Fatalf("retry while closing: %d %s", code, body)
 		}
-		if r := e.get(id); r.Status != protocol.StatusFailed || r.CloseStatus != protocol.CloseProcessing {
+		if r := e.get(id); r.Status != model.StatusFailed || r.CloseStatus != protocol.CloseProcessing {
 			t.Fatalf("blocked retry changed the run: %+v", r)
 		}
 		if code, body := e.do("w1", "POST", "/api/worker/closes/"+id+"/result", res); code != 204 {
@@ -267,7 +267,7 @@ func TestRetryWhileClosing(t *testing.T) {
 		if code, body := e.do("admin", "POST", "/api/runs/"+id+"/retry", nil); code != 204 {
 			t.Fatalf("retry after result: %d %s", code, body)
 		}
-		if r := e.get(id); r.Status != protocol.StatusQueued || r.ClosedAt != nil || r.CloseStatus != "" {
+		if r := e.get(id); r.Status != model.StatusQueued || r.ClosedAt != nil || r.CloseStatus != "" {
 			t.Fatalf("retried = %+v", r)
 		}
 	}
@@ -298,7 +298,7 @@ func (f *closePRVCS) ClosePR(context.Context, *model.PullRequest) error {
 
 func TestCloseE2E(t *testing.T) {
 	e := newCloseEnv(t)
-	id := e.run("acme", "A-1", protocol.StatusFailed, "https://github.com/o/r/pull/12")
+	id := e.run("acme", "A-1", model.StatusFailed, "https://github.com/o/r/pull/12")
 	if code, _ := e.do("admin", "POST", "/api/runs/"+id+"/close", protocol.CloseRequest{Comment: "obsolete"}); code != 204 {
 		t.Fatal(code)
 	}

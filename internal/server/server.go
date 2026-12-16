@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -27,15 +28,15 @@ import (
 	"github.com/joaovescudero/drover/internal/engine"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/quota"
 	"github.com/joaovescudero/drover/internal/secrets"
 	"github.com/joaovescudero/drover/internal/store"
+	"github.com/joaovescudero/drover/internal/textutil"
 
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	leaseFor   = 2 * time.Minute
-	stickyFor  = 15 * time.Minute
 	yieldGrace = 15 * time.Second
 )
 
@@ -69,10 +70,7 @@ func LoadConfig(path string) (*Config, error) {
 		if p == "" {
 			p = def
 		}
-		if strings.HasPrefix(p, "~/") {
-			home, _ := os.UserHomeDir()
-			p = filepath.Join(home, p[2:])
-		}
+		p = textutil.ExpandHome(p)
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(base, p)
 		}
@@ -104,10 +102,12 @@ func LoadConfig(path string) (*Config, error) {
 		}
 	}
 	if c.Listen == "" {
-		c.Listen = "127.0.0.1:7420"
+		c.Listen = DefaultListen
 	}
 	return &c, nil
 }
+
+const DefaultListen = "127.0.0.1:7420"
 
 type projectEntry struct {
 	origin     string
@@ -134,32 +134,27 @@ type Server struct {
 	log     *slog.Logger
 	admin   string
 	workers map[string]string
+	creds   *secrets.Resolver
+	opts    options
 
 	mu       sync.RWMutex
 	projects map[string]projectEntry
 	reloadMu sync.Mutex
 
-	src         *sourceManager
-	projGen     atomic.Int64
-	projSig     string
-	conflictAt  map[string]time.Time
-	conflictRep map[string]bool
-	feeAt       map[feeKey]time.Time
-	feeRep      map[feeKey]bool
+	src        *sourceManager
+	projGen    atomic.Int64
+	projSig    string
+	conflicts  graceReports[string]
+	feeReports graceReports[feeKey]
 
 	hist workerHistory
 
 	bins binaryIndex
 
-	reports     *ErrorReportsConfig
-	syncReports bool
-	onReport    func(errorReport)
+	reports *ErrorReportsConfig
 
-	afterProjectsFor func()
-	leaseWait        time.Duration
-	clock            func() time.Time
-	qcMu             sync.Mutex
-	qc               map[string]quotaCacheEntry
+	qcMu sync.Mutex
+	qc   map[string]quotaCacheEntry
 
 	hub      *hub
 	stopping chan struct{}
@@ -172,6 +167,21 @@ type Server struct {
 	lastLAExpire    time.Time
 
 	push *pusher
+}
+
+type options struct {
+	now       func() time.Time
+	sleep     func(ctx context.Context, d time.Duration) error
+	leaseWait time.Duration
+
+	syncReports      bool
+	onReport         func(errorReport)
+	afterProjectsFor func()
+	pushDone         func(pushJob)
+}
+
+func defaultOptions() options {
+	return options{now: time.Now, sleep: sleepCtx, leaseWait: protocol.LeaseLongPoll}
 }
 
 func New(cfg *Config, log *slog.Logger) (*Server, error) {
@@ -194,18 +204,23 @@ func New(cfg *Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, store: st, log: log, admin: admin, workers: workers, projects: map[string]projectEntry{}, push: pusher,
-		hub: newHub(), stopping: make(chan struct{}), offlineChecked: time.Now(), src: src,
-		conflictAt: map[string]time.Time{}, conflictRep: map[string]bool{},
-		feeAt: map[feeKey]time.Time{}, feeRep: map[feeKey]bool{}}
+	creds := map[string]string{"admin_token": admin}
+	for tok, id := range workers {
+		creds["worker "+id] = tok
+	}
+	opts := defaultOptions()
+	s := &Server{cfg: cfg, store: st, log: log, admin: admin, workers: workers, creds: secrets.NewStatic("server", creds), opts: opts,
+		projects: map[string]projectEntry{}, push: pusher, hub: newHub(), stopping: make(chan struct{}), offlineChecked: opts.now(), src: src,
+		conflicts: newGraceReports[string](), feeReports: newGraceReports[feeKey]()}
 	st.OnChange = s.hub.Notify
+	st.Now = func() time.Time { return s.opts.now() }
 	binDir := DefaultWorkerBinariesDir
 	if cfg.WorkerBinariesDir != nil {
 		binDir = *cfg.WorkerBinariesDir
 	}
 	s.bins = loadBinaries(binDir, log)
 	s.bootSource()
-	pending := s.reloadProjects()
+	pending := s.loadProjects()
 	s.setupErrorReports()
 	for _, r := range pending {
 		s.report(r)
@@ -225,8 +240,7 @@ func (s *Server) version() string {
 }
 
 func resolveTokens(cfg *Config) (string, map[string]string, error) {
-	res := secrets.NewStatic("server", nil)
-	admin, err := res.Resolve(cfg.AdminToken)
+	admin, err := secrets.ResolveRef(cfg.AdminToken)
 	if err == nil && len(admin) < 16 {
 		err = fmt.Errorf("%s resolved to %d chars", cfg.AdminToken, len(admin))
 	}
@@ -234,9 +248,9 @@ func resolveTokens(cfg *Config) (string, map[string]string, error) {
 		return "", nil, fmt.Errorf("admin_token must resolve to >=16 chars (use osenv:NAME or file:/path): %v", err)
 	}
 	workers := make(map[string]string, len(cfg.Workers))
-	for _, id := range sortedKeys(cfg.Workers) {
+	for _, id := range slices.Sorted(maps.Keys(cfg.Workers)) {
 		ref := cfg.Workers[id]
-		tok, err := res.Resolve(ref)
+		tok, err := secrets.ResolveRef(ref)
 		if err == nil && len(tok) < 16 {
 			err = fmt.Errorf("%s resolved to %d chars", ref, len(tok))
 		}
@@ -290,9 +304,7 @@ func (s *Server) loop(ctx context.Context) {
 			s.store.Close()
 			return
 		case <-t.C:
-			for _, r := range s.reloadProjects() {
-				s.report(r)
-			}
+			s.reloadProjects()
 			if n, err := s.store.RequeueExpired(); err != nil {
 				s.log.Error("requeue", "err", err)
 				s.report(errorReport{Kind: reportProcess, Op: "requeue", Message: err.Error()})
@@ -300,12 +312,14 @@ func (s *Server) loop(ctx context.Context) {
 				s.log.Warn("requeued runs with expired lease", "n", n)
 			}
 			s.advanceQueues()
-			s.markWorkersOffline(time.Now())
+			now := s.opts.now()
+			s.markWorkersOffline(now)
 			s.pruneChanges()
-			s.sweepDevices(time.Now())
-			s.expireLiveActivities(time.Now())
+			s.sweepDevices(now)
+			s.expireLiveActivities(now)
 			if ps, err := s.store.ExpireCycles(); err != nil {
 				s.log.Error("expire autopilot cycles", "err", err)
+				s.report(errorReport{Kind: reportProcess, Op: "expire_cycles", Message: err.Error()})
 			} else {
 				for _, p := range ps {
 					s.log.Warn("autopilot cycle failed: worker lease expired", "project", p)
@@ -321,20 +335,26 @@ type projectRoot struct{ origin, dir string }
 func (s *Server) projectRoots() []projectRoot {
 	roots := []projectRoot{{protocol.ProjectSourceLocal, s.cfg.ProjectsDir}}
 	if s.src != nil {
-		if d := s.src.src.root(); d != "" {
-			roots = append(roots, projectRoot{s.src.src.kind(), d})
+		if d := s.src.root(); d != "" {
+			roots = append(roots, projectRoot{s.src.kind(), d})
 		}
 	}
 	return roots
 }
 
-func (s *Server) reloadProjects() []errorReport {
+func (s *Server) reloadProjects() {
+	for _, r := range s.loadProjects() {
+		s.report(r)
+	}
+}
+
+func (s *Server) loadProjects() []errorReport {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 	settings, err := s.store.AllProjectSettings()
 	if err != nil {
-		s.log.Error("read project settings", "err", err)
-		settings = nil
+		s.log.Error("read project settings; keeping the loaded projects", "err", err)
+		return []errorReport{{Kind: reportProcess, Op: "read_project_settings", Message: err.Error()}}
 	}
 	var failures []errorReport
 	next := map[string]projectEntry{}
@@ -399,27 +419,19 @@ func (s *Server) reloadProjects() []errorReport {
 
 func (s *Server) trackConflicts(next map[string]projectEntry, ids []string) []errorReport {
 	var out []errorReport
-	now := time.Now()
+	now := s.opts.now()
 	seen := map[string]bool{}
 	for _, id := range ids {
 		seen[id] = true
-		at, ok := s.conflictAt[id]
-		if !ok {
-			at = now
-			s.conflictAt[id] = now
+		first, due := s.conflicts.see(id, now, s.configGrace())
+		if first {
 			s.log.Warn("project id in projects_dir and in projects_source; using the local one", "project", id)
 		}
-		if !s.conflictRep[id] && now.Sub(at) >= s.configGrace() {
-			s.conflictRep[id] = true
+		if due {
 			out = append(out, errorReport{Kind: reportProcess, Project: id, Op: "projects_source", Message: next[id].conflict})
 		}
 	}
-	for id := range s.conflictAt {
-		if !seen[id] {
-			delete(s.conflictAt, id)
-			delete(s.conflictRep, id)
-		}
-	}
+	s.conflicts.keepOnly(seen)
 	return out
 }
 
@@ -429,20 +441,20 @@ func (s *Server) trackSubscriptionFees(next map[string]projectEntry) []errorRepo
 	projects := map[string]usageProject{}
 	for id, e := range next {
 		if e.bundle != nil {
-			projects[id] = newUsageProject(id, &e.bundle.Project)
+			projects[id] = newUsageProject(&e.bundle.Project)
 		}
 	}
 	var out []errorReport
-	now := time.Now()
+	now := s.opts.now()
 	seen := map[feeKey]bool{}
 	fees := subscriptionFees(projects)
-	for _, sub := range sortedKeys(fees) {
+	for _, sub := range slices.Sorted(maps.Keys(fees)) {
 		byProject := fees[sub]
 		distinct := distinctFees(byProject)
 		if len(distinct) < 2 {
 			continue
 		}
-		ids := sortedKeys(byProject)
+		ids := slices.Sorted(maps.Keys(byProject))
 		parts := make([]string, len(ids))
 		for i, id := range ids {
 			parts[i] = fmt.Sprintf("%s=%g", id, byProject[id])
@@ -456,33 +468,23 @@ func (s *Server) trackSubscriptionFees(next map[string]projectEntry) []errorRepo
 			next[id] = e
 			k := feeKey{id, msg}
 			seen[k] = true
-			at, ok := s.feeAt[k]
-			if !ok {
-				at = now
-				s.feeAt[k] = now
-				if !logged {
-					logged = true
-					s.log.Warn("projects sharing a subscription declare different monthly_usd", "subscription", sub, "fees", strings.Join(parts, ", "))
-				}
+			first, due := s.feeReports.see(k, now, s.configGrace())
+			if first && !logged {
+				logged = true
+				s.log.Warn("projects sharing a subscription declare different monthly_usd", "subscription", sub, "fees", strings.Join(parts, ", "))
 			}
-			if !s.feeRep[k] && now.Sub(at) >= s.configGrace() {
-				s.feeRep[k] = true
+			if due {
 				out = append(out, errorReport{Kind: reportProcess, Project: id, Op: "subscription_fee", Message: msg})
 			}
 		}
 	}
-	for k := range s.feeAt {
-		if !seen[k] {
-			delete(s.feeAt, k)
-			delete(s.feeRep, k)
-		}
-	}
+	s.feeReports.keepOnly(seen)
 	return out
 }
 
 func projectsSig(ps map[string]projectEntry) string {
 	var b strings.Builder
-	for _, id := range sortedKeys(ps) {
+	for _, id := range slices.Sorted(maps.Keys(ps)) {
 		e := ps[id]
 		v := ""
 		if e.bundle != nil {
@@ -527,9 +529,9 @@ func (s *Server) reloadProject(id string) {
 }
 
 func (s *Server) loadProject(id string, root projectRoot, ps protocol.ProjectSettings) (projectEntry, *errorReport) {
-	base, err := config.LoadBundle(os.DirFS(filepath.Join(root.dir, id)))
+	base, err := engine.LoadProject(root.dir, id)
 	if err == nil {
-		err = s.checkBundle(base, id)
+		err = s.checkHosts(base)
 	}
 	var b *config.Bundle
 	if err == nil {
@@ -543,14 +545,14 @@ func (s *Server) loadProject(id string, root projectRoot, ps protocol.ProjectSet
 	prev, had := s.projects[id]
 	s.mu.RUnlock()
 	if err != nil {
-		ent := projectEntry{origin: root.origin, root: root.dir, err: err, errSince: time.Now(), base: base}
+		ent := projectEntry{origin: root.origin, root: root.dir, err: err, errSince: s.opts.now(), base: base}
 		if had && prev.err != nil && prev.err.Error() == err.Error() {
 			ent.errSince, ent.reported = prev.errSince, prev.reported
 		}
 		var fail *errorReport
-		if !ent.reported && time.Since(ent.errSince) >= s.configGrace() {
+		if !ent.reported && s.opts.now().Sub(ent.errSince) >= s.configGrace() {
 			msg := "project config invalid: " + err.Error()
-			if strings.Contains(err.Error(), "not found in type") {
+			if config.IsUnknownFieldErr(err) {
 				msg += fmt.Sprintf(" (persisted for %s; unknown field: the running binary may be older than the config — rebuild/restart, e.g. scripts/local.sh down && scripts/local.sh up)", s.configGrace())
 			}
 			fail = &errorReport{Kind: reportProcess, Project: id, Op: "project_config", Message: msg}
@@ -569,24 +571,25 @@ func (s *Server) loadProject(id string, root projectRoot, ps protocol.ProjectSet
 }
 
 func (s *Server) checkBundle(b *config.Bundle, id string) error {
-	if problems := engine.Lint(b); len(problems) > 0 {
-		return fmt.Errorf("template problems: %s", strings.Join(problems, "; "))
+	if err := engine.CheckBundle(b, id); err != nil {
+		return err
 	}
-	if b.Project.ID != id {
-		return fmt.Errorf("project id %q must match directory name %q", b.Project.ID, id)
+	return s.checkHosts(b)
+}
+
+func (s *Server) checkHosts(b *config.Bundle) error {
+	known := func(w string) bool { _, ok := s.cfg.Workers[w]; return ok }
+	if err := config.CheckHosts(b.Project.Hosts, known); err != nil {
+		return fmt.Errorf("hosts: %w (server.yaml workers)", err)
 	}
 	for _, h := range b.Project.Health {
-		for _, w := range h.Hosts {
-			if _, ok := s.cfg.Workers[w]; !ok && w != "*" {
-				return fmt.Errorf("health %s: unknown host %q (server.yaml workers)", h.Name, w)
-			}
+		if err := config.CheckHosts(h.Hosts, known); err != nil {
+			return fmt.Errorf("health %s: %w (server.yaml workers)", h.Name, err)
 		}
 	}
 	for _, h := range b.Project.HostSetup {
-		for _, w := range h.Hosts {
-			if _, ok := s.cfg.Workers[w]; !ok && w != "*" {
-				return fmt.Errorf("host_setup %s: unknown host %q (server.yaml workers)", h.Name, w)
-			}
+		if err := config.CheckHosts(h.Hosts, known); err != nil {
+			return fmt.Errorf("host_setup %s: %w (server.yaml workers)", h.Name, err)
 		}
 	}
 	return nil
@@ -760,6 +763,13 @@ func decode(r *http.Request, v any) error {
 	return json.NewDecoder(http.MaxBytesReader(nil, r.Body, 32<<20)).Decode(v)
 }
 
+func decodeOptional(r *http.Request, v any) error {
+	if err := decode(r, v); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
 func (s *Server) projectsFor(worker string, wanted []string) []string {
 	want := map[string]bool{}
 	for _, p := range wanted {
@@ -776,11 +786,13 @@ func (s *Server) projectsFor(worker string, wanted []string) []string {
 		}
 		out = append(out, id)
 	}
-	if s.afterProjectsFor != nil {
-		s.afterProjectsFor()
+	if s.opts.afterProjectsFor != nil {
+		s.opts.afterProjectsFor()
 	}
 	return out
 }
+
+func normOS(goos string) string { return strings.ToLower(strings.TrimSpace(goos)) }
 
 func (s *Server) hHeartbeat(w http.ResponseWriter, r *http.Request) {
 	id := workerID(r)
@@ -789,26 +801,38 @@ func (s *Server) hHeartbeat(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, err.Error())
 		return
 	}
+	hb.OS = normOS(hb.OS)
 	if err := s.store.Heartbeat(id, hb); err != nil {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	s.store.ReclaimActive(id, hb.ActiveRuns, leaseFor)
-	s.store.RenewLeases(id, hb.ActiveRuns, leaseFor)
-	s.store.RenewCycles(id, hb.AutopilotCycles, cycleLease)
-	s.store.RenewIngests(id, hb.ActiveIngests)
-	s.store.RenewCloses(id, hb.ActiveCloses)
+	for _, err := range []error{
+		s.store.ReclaimActive(id, hb.ActiveRuns, store.RunLease),
+		s.store.RenewLeases(id, hb.ActiveRuns, store.RunLease),
+		s.store.RenewCycles(id, hb.AutopilotCycles, store.CycleLease),
+		s.store.RenewIngests(id, hb.ActiveIngests),
+		s.store.RenewCloses(id, hb.ActiveCloses),
+	} {
+		if err != nil {
+			httpErr(w, 500, err.Error())
+			return
+		}
+	}
 	s.hist.add(id, hb.Stats)
-	resp := protocol.HeartbeatResponse{Projects: map[string]string{}}
+	resp := protocol.HeartbeatResponse{Worker: id, Projects: map[string]string{}}
 	ws, err := s.store.WorkerSettings(id)
-	if err == nil && ws.Version != "" {
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
+	if ws.Version != "" {
 		resp.Settings = &ws
 	}
 	resp.Update = s.updateFor(id, hb, ws)
 	mine := s.projectsFor(id, hb.Projects)
 	for _, p := range mine {
-		if u := hb.Usage[p]; u != nil {
-			s.store.SetUsage(p, u)
+		if err := s.store.SetUsage(p, hb.Usage[p]); err != nil {
+			s.log.Warn("usage reading not stored", "project", p, "worker", id, "err", err)
 		}
 	}
 	s.notePings(id, mine, hb.Pings)
@@ -819,15 +843,21 @@ func (s *Server) hHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Projects[p] = b.Version
 	}
-	owned := s.ownedProjects(id, mine)
+	owned, err := s.ownedProjects(id, mine)
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
 	for _, p := range owned {
 		b, ok := s.bundle(p)
 		if !ok {
 			continue
 		}
-		if b.Project.Intake.Enabled && b.Project.Tracker.Type != "none" {
+		if b.Project.Intake.Enabled && b.Project.HasTracker() {
 			resp.Intake = append(resp.Intake, p)
-			if ts, err := s.store.OpenQueueTargets(p); err == nil && len(ts) > 0 {
+			if ts, err := s.store.OpenQueueTargets(p); err != nil {
+				s.log.Warn("heartbeat: open queues", "project", p, "err", err)
+			} else if len(ts) > 0 {
 				if resp.Queues == nil {
 					resp.Queues = map[string][]protocol.QueueTarget{}
 				}
@@ -838,50 +868,59 @@ func (s *Server) hHeartbeat(w http.ResponseWriter, r *http.Request) {
 			resp.Ingest = true
 		}
 	}
-	resp.Close, _ = s.store.HasPendingCloses(owned)
-	s.heartbeatQuota(mine, s.now(), &resp)
+	now := s.opts.now()
+	s.heartbeatQuota(mine, now, &resp)
 	s.heartbeatAutopilot(owned, &resp)
-	s.heartbeatPings(id, owned, &resp, time.Now())
-	resp.Cancel, _ = s.store.CancelledActive(hb.ActiveRuns)
-	if lost, err := s.store.LostActive(id, hb.ActiveRuns); err == nil {
-		resp.Cancel = append(resp.Cancel, lost...)
+	s.heartbeatPings(id, owned, &resp, now)
+	var lost []string
+	if resp.Close, err = s.store.HasPendingCloses(owned); err == nil {
+		if resp.Cancel, err = s.store.CancelledActive(hb.ActiveRuns); err == nil {
+			lost, err = s.store.LostActive(id, hb.ActiveRuns)
+		}
 	}
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
+	resp.Cancel = append(resp.Cancel, lost...)
 	writeJSON(w, resp)
 }
 
-func (s *Server) ownedProjects(id string, mine []string) []string {
-	workers, _ := s.store.Workers(protocol.WorkerOnlineWindow)
+func (s *Server) ownedProjects(id string, mine []string) ([]string, error) {
+	workers, err := s.store.Workers()
+	if err != nil {
+		return nil, err
+	}
 	var out []string
 	for _, p := range mine {
-		for _, wk := range workers {
-			if wk.Online && serves(s.projectsFor(wk.ID, wk.Projects), p) {
-				if wk.ID == id {
-					out = append(out, p)
-				}
-				break
-			}
+		if s.owner(workers, p) == id {
+			out = append(out, p)
 		}
 	}
-	return out
+	return out, nil
 }
 
-func serves(list []string, p string) bool {
-	for _, x := range list {
-		if x == p {
-			return true
+func (s *Server) owner(workers []protocol.Worker, project string) string {
+	for _, wk := range workers {
+		if wk.Online && slices.Contains(s.projectsFor(wk.ID, wk.Projects), project) {
+			return wk.ID
 		}
 	}
-	return false
+	return ""
+}
+
+func (s *Server) assigned(worker, project string) (*config.Bundle, bool) {
+	b, ok := s.bundle(project)
+	return b, ok && b.Project.AllowsHost(worker)
 }
 
 func (s *Server) hBundle(w http.ResponseWriter, r *http.Request) {
-	p := r.PathValue("project")
-	b, ok := s.bundle(p)
-	if !ok || !serves(s.projectsFor(workerID(r), nil), p) {
+	b, ok := s.assigned(workerID(r), r.PathValue("project"))
+	if !ok {
 		httpErr(w, 403, "project not assigned to this worker")
 		return
 	}
-	writeJSON(w, map[string]any{"version": b.Version, "files": b.Files})
+	writeJSON(w, protocol.BundleResponse{Version: b.Version, Files: b.Files})
 }
 
 func (s *Server) hIntake(w http.ResponseWriter, r *http.Request) {
@@ -890,14 +929,14 @@ func (s *Server) hIntake(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, err.Error())
 		return
 	}
-	b, ok := s.bundle(req.Project)
-	if !ok || !serves(s.projectsFor(workerID(r), nil), req.Project) {
+	b, ok := s.assigned(workerID(r), req.Project)
+	if !ok {
 		httpErr(w, 403, "project not assigned to this worker")
 		return
 	}
-	status := protocol.StatusPending
+	status := model.StatusPending
 	if b.Project.Intake.AutoStart {
-		status = protocol.StatusQueued
+		status = model.StatusQueued
 	}
 	created := 0
 	queued, err := s.store.QueuedTaskKeys(req.Project)
@@ -909,18 +948,17 @@ func (s *Server) hIntake(w http.ResponseWriter, r *http.Request) {
 		if queued[t.Key] {
 			continue
 		}
-		tj, _ := json.Marshal(t)
-		run, _, err := s.store.CreateRunIfUnseen(req.Project, t.Key, t.Title, t.URL, engine.RouteRepo(&b.Project, t), status, tj)
+		run, err := s.store.CreateRunIfUnseen(store.NewRun{Project: req.Project, Task: t, Repo: b.Project.RouteRepo(t), Status: status})
 		if err != nil {
 			httpErr(w, 500, err.Error())
 			return
 		}
 		if run != nil {
 			created++
-			s.store.AddEvents(run.ID, []protocol.Event{{Kind: "info", Message: "discovered by intake on " + workerID(r)}})
+			s.event(run.ID, protocol.EventInfo, "discovered by intake on "+workerID(r))
 		}
 	}
-	writeJSON(w, map[string]int{"created": created})
+	writeJSON(w, protocol.IntakeResponse{Created: created})
 }
 
 func (s *Server) hLease(w http.ResponseWriter, r *http.Request) {
@@ -930,6 +968,7 @@ func (s *Server) hLease(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, err.Error())
 		return
 	}
+	req.OS = normOS(req.OS)
 	allowed := map[string]bool{}
 	for _, p := range s.projectsFor(id, nil) {
 		allowed[p] = true
@@ -944,30 +983,21 @@ func (s *Server) hLease(w http.ResponseWriter, r *http.Request) {
 		projects = append(projects, p)
 		limits[p] = b.Project.Intake.MaxConcurrent
 	}
-	wait := 20 * time.Second
-	if s.leaseWait > 0 {
-		wait = s.leaseWait
-	}
-	deadline := time.Now().Add(wait)
+	deadline := time.Now().Add(s.opts.leaseWait)
 	for {
-		open := projects
-		if held := s.quotaStates(projects, s.now(), true, false); len(held) > 0 {
-			open = nil
-			for _, p := range projects {
-				if st := held[p]; st == nil || !st.Blocked {
-					open = append(open, p)
-				}
-			}
-		}
-		run, err := s.store.LeaseYielding(id, req.OS, open, leaseFor, stickyFor, limits, s.leaseYield(id))
+		run, err := s.store.Lease(id, req.OS, s.leaseOpen(projects, s.opts.now()), store.RunLease, store.RunSticky, limits, s.leaseYield(id))
 		if err != nil {
 			httpErr(w, 500, err.Error())
 			return
 		}
 		if run != nil {
-			task, _ := s.store.TaskJSON(run.ID)
-			s.store.AddEvents(run.ID, []protocol.Event{{Kind: "info", Message: "leased by worker " + id}})
-			writeJSON(w, protocol.LeaseResponse{Run: run, Task: task})
+			task, err := s.store.RunTask(run.ID)
+			if err != nil {
+				httpErr(w, 500, err.Error())
+				return
+			}
+			s.event(run.ID, protocol.EventInfo, "leased by worker "+id)
+			writeJSON(w, protocol.LeaseResponse{Run: run, Task: &task})
 			return
 		}
 		if time.Now().After(deadline) {
@@ -984,7 +1014,7 @@ func (s *Server) hLease(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) leaseYield(caller string) store.Yield {
 	y := store.Yield{Grace: yieldGrace}
-	workers, err := s.store.Workers(protocol.WorkerOnlineWindow)
+	workers, err := s.store.Workers()
 	if err != nil {
 		return y
 	}
@@ -1024,7 +1054,6 @@ func (s *Server) leaseYield(caller string) store.Yield {
 		if wk.ID == caller || !wk.Online || len(wk.ActiveRuns) >= wk.Capacity || len(wk.ActiveRuns) >= mine {
 			continue
 		}
-		goos := strings.ToLower(wk.OS)
 		for _, p := range s.projectsFor(wk.ID, wk.Projects) {
 			if y.Projects == nil {
 				y.Projects = map[string]map[string]bool{}
@@ -1032,7 +1061,7 @@ func (s *Server) leaseYield(caller string) store.Yield {
 			if y.Projects[p] == nil {
 				y.Projects[p] = map[string]bool{}
 			}
-			y.Projects[p][goos] = true
+			y.Projects[p][wk.OS] = true
 		}
 	}
 	return y
@@ -1044,15 +1073,15 @@ func (s *Server) hRunUpdate(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, err.Error())
 		return
 	}
-	if !protocol.WorkerReportable(u.Status) {
+	if !model.WorkerReportable(u.Status) {
 		httpErr(w, 400, fmt.Sprintf("invalid status %q: worker may only report running or a terminal status", u.Status))
 		return
 	}
 	id := r.PathValue("id")
 	var prevKey string
-	if s.push != nil && u.Status == protocol.StatusRunning && (u.WaitingFor == "approval" || u.WaitingFor == "input") {
+	if s.push != nil && u.Status == model.StatusRunning && protocol.WaitsForPerson(u.WaitingFor) {
 		if prev, err := s.store.GetRun(id); err == nil {
-			prevKey = approvalKey(prev)
+			prevKey = prev.PendingKey()
 		}
 	}
 	if err := s.store.UpdateRun(id, workerID(r), u); errors.Is(err, store.ErrNotFound) {
@@ -1064,8 +1093,10 @@ func (s *Server) hRunUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(204)
 	s.pushAfterUpdate(id, u, prevKey)
-	if protocol.Terminal(u.Status) {
-		s.store.ClearCancel(id)
+	if model.Terminal(u.Status) {
+		if err := s.store.ClearCancel(id); err != nil {
+			s.log.Warn("clear cancel", "run", id, "err", err)
+		}
 		s.reportRunFailure(id, workerID(r), u)
 		s.advanceRunQueues(id)
 	}
@@ -1078,7 +1109,19 @@ func (s *Server) hAddEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, err := s.store.GetRun(r.PathValue("id"))
-	if err != nil || (run.WorkerID != workerID(r) && !s.store.ClosingBy(run.ID, workerID(r))) {
+	if err != nil {
+		statusErr(w, err, "")
+		return
+	}
+	closing := false
+	if run.WorkerID != workerID(r) {
+		closing, err = s.store.ClosingBy(run.ID, workerID(r))
+		if err != nil {
+			httpErr(w, 500, err.Error())
+			return
+		}
+	}
+	if run.WorkerID != workerID(r) && !closing {
 		httpErr(w, 403, "run not leased by this worker")
 		return
 	}
@@ -1117,12 +1160,17 @@ func (s *Server) hProjects(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	pings := s.pingStatuses(time.Now())
-	quotas := s.quotaStates(s.projectIDs(), s.now(), false, false)
+	now := s.opts.now()
+	pings := s.pingStatuses(now)
+	quotas := s.quotaStates(s.projectIDs(), func(sub string) *quota.State {
+		q := s.subscriptionQuota(sub, now)
+		q.Spent = nil
+		return &q
+	})
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := []protocol.ProjectInfo{}
-	for _, id := range sortedKeys(s.projects) {
+	for _, id := range slices.Sorted(maps.Keys(s.projects)) {
 		e := s.projects[id]
 		pi := protocol.ProjectInfo{ID: id, Source: e.origin, Conflict: e.conflict, SubscriptionWarning: e.feeWarning}
 		if e.err != nil {
@@ -1134,35 +1182,29 @@ func (s *Server) hProjects(w http.ResponseWriter, r *http.Request) {
 			pi.Ingest = p.Ingest.Enabled
 			pi.Autopilot = p.Autopilot.Enabled
 			pi.ExternalWrites = p.ExternalWrites.Summary()
-			pi.CloseTransition = p.Tracker.Transitions["closed"]
+			pi.CloseTransition = p.Tracker.Transitions[config.TransitionClosed]
 			for _, rc := range p.Repos {
 				pi.Repos = append(pi.Repos, rc.Name)
 			}
-			pi.MCPServers = sortedKeys(p.AI.MCPServers)
+			pi.MCPServers = slices.Sorted(maps.Keys(p.AI.MCPServers))
 			if wf := b.Workflows[p.Workflow]; wf != nil {
 				pi.Workflow = wf.Steps
 			}
-			pi.Effective = protocol.ProjectFields(&b.Project)
+			pi.Effective = projectFields(&b.Project)
 		}
 		if e.base != nil {
-			pi.Base = protocol.ProjectFields(&e.base.Project)
+			pi.Base = projectFields(&e.base.Project)
 		}
 		pi.Settings = settings[id]
 		pi.Ping = pings[id]
 		pi.Quota = quotas[id]
-		pi.Counts, _ = s.store.StatusCounts(id)
+		if pi.Counts, err = s.store.StatusCounts(id); err != nil {
+			httpErr(w, 500, err.Error())
+			return
+		}
 		out = append(out, pi)
 	}
 	writeJSON(w, out)
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	k := make([]string, 0, len(m))
-	for x := range m {
-		k = append(k, x)
-	}
-	sort.Strings(k)
-	return k
 }
 
 func (s *Server) hWorkers(w http.ResponseWriter, r *http.Request) {
@@ -1175,7 +1217,7 @@ func (s *Server) hWorkers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) workerList() ([]protocol.Worker, error) {
-	ws, err := s.store.Workers(protocol.WorkerOnlineWindow)
+	ws, err := s.store.Workers()
 	if err != nil {
 		return nil, err
 	}
@@ -1185,40 +1227,38 @@ func (s *Server) workerList() ([]protocol.Worker, error) {
 		ws[i].History = s.hist.get(ws[i].ID)
 		s.decorateUpdate(&ws[i])
 	}
-	for _, id := range sortedKeys(s.cfg.Workers) {
+	for _, id := range slices.Sorted(maps.Keys(s.cfg.Workers)) {
 		if !seen[id] {
-			st, _ := s.store.WorkerSettings(id)
+			st, err := s.store.WorkerSettings(id)
+			if err != nil {
+				return nil, err
+			}
 			nw := protocol.Worker{ID: id, Settings: st, Projects: []string{}, ActiveRuns: []string{}}
 			s.decorateUpdate(&nw)
 			ws = append(ws, nw)
 		}
 	}
-	if ws == nil {
-		ws = []protocol.Worker{}
-	}
+	ws = textutil.NonNil(ws)
 	return ws, nil
 }
 
 func (s *Server) hListRuns(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	q := r.URL.Query()
-	runs, err := s.store.ListRunsBy(q.Get("project"), q.Get("status"), q.Get("source"), limit)
+	runs, err := s.store.ListRuns(q.Get("project"), q.Get("status"), q.Get("source"), limit)
 	if err != nil {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	if runs == nil {
-		runs = []*protocol.Run{}
-	}
-	s.withQueueRefs(runs...)
-	s.withOSAvailability(runs...)
+	runs = textutil.NonNil(runs)
+	s.runListView(runs...)
 	writeJSON(w, runs)
 }
 
 func (s *Server) withOSAvailability(runs ...*protocol.Run) {
 	need := false
 	for _, r := range runs {
-		if r.Status == protocol.StatusQueued && r.RequiresOS != "" {
+		if r.Status == model.StatusQueued && r.RequiresOS != "" {
 			need = true
 			break
 		}
@@ -1226,25 +1266,25 @@ func (s *Server) withOSAvailability(runs ...*protocol.Run) {
 	if !need {
 		return
 	}
-	ws, err := s.store.Workers(protocol.WorkerOnlineWindow)
+	ws, err := s.store.Workers()
 	if err != nil {
+		s.log.Error("runs: os availability", "err", err)
 		return
 	}
 	avail := map[string]map[string]bool{}
 	for _, wk := range ws {
-		goos := strings.ToLower(wk.OS)
-		if !wk.Online || goos == "" {
+		if !wk.Online || wk.OS == "" {
 			continue
 		}
-		if avail[goos] == nil {
-			avail[goos] = map[string]bool{}
+		if avail[wk.OS] == nil {
+			avail[wk.OS] = map[string]bool{}
 		}
 		for _, p := range s.projectsFor(wk.ID, wk.Projects) {
-			avail[goos][p] = true
+			avail[wk.OS][p] = true
 		}
 	}
 	for _, r := range runs {
-		if r.Status == protocol.StatusQueued && r.RequiresOS != "" {
+		if r.Status == model.StatusQueued && r.RequiresOS != "" {
 			r.OSUnavailable = !avail[r.RequiresOS][r.Project]
 		}
 	}
@@ -1257,7 +1297,7 @@ func (s *Server) hRequeueOS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !model.ValidGOOS(req.RequiresOS) {
-		httpErr(w, 400, fmt.Sprintf("invalid requires_os %q (darwin or linux)", req.RequiresOS))
+		httpErr(w, 400, fmt.Sprintf("invalid requires_os %q (%s or %s)", req.RequiresOS, model.OSDarwin, model.OSLinux))
 		return
 	}
 	requeue := req.Requeue == nil || *req.Requeue
@@ -1291,72 +1331,42 @@ func (s *Server) hCreateRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	status := protocol.StatusPending
+	status := model.StatusPending
 	if req.Start {
-		status = protocol.StatusQueued
+		status = model.StatusQueued
 	}
-	s.store.MarkSeen(req.Project, req.TaskKey)
-	tj, _ := json.Marshal(map[string]string{"key": req.TaskKey})
-	run, err := s.store.CreateRun(req.Project, req.TaskKey, "", "", req.Repo, status, tj)
+	run, err := s.store.CreateRun(store.NewRun{Project: req.Project, Task: model.Task{Key: req.TaskKey}, Repo: req.Repo, Status: status})
+	if errors.Is(err, store.ErrActiveRun) {
+		httpErr(w, 409, err.Error())
+		return
+	}
 	if err != nil {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	if run == nil {
-		httpErr(w, 409, "an active run for this task already exists")
-		return
-	}
-	s.store.AddEvents(run.ID, []protocol.Event{{Kind: "info", Message: "created manually"}})
+	s.event(run.ID, protocol.EventInfo, "created manually")
 	writeJSON(w, run)
 }
 
 func (s *Server) hGetRun(w http.ResponseWriter, r *http.Request) {
 	run, err := s.store.GetRun(r.PathValue("id"))
 	if err != nil {
-		httpErr(w, 404, err.Error())
+		statusErr(w, err, "")
 		return
 	}
 	s.withQueueRefs(run)
 	s.withOSAvailability(run)
-	c, _ := s.store.Control(run.ID)
-	resp := map[string]any{"run": run, "control": c}
-	key := approvalKey(run)
-	if d, ok := c.Decisions[key]; ok && key != "" {
-		key = ""
-		resp["decision_pending"] = map[string]any{"key": d.Key, "approved": d.Approved, "changes": d.Changes, "at": d.At}
+	c, err := s.store.Control(run.ID)
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
 	}
-	resp["approval_key"] = key
+	resp := protocol.RunDetail{Run: run, Control: c, ApprovalKey: run.PendingKey()}
+	if d, ok := c.Decisions[resp.ApprovalKey]; ok && resp.ApprovalKey != "" {
+		resp.ApprovalKey = ""
+		resp.DecisionPending = &protocol.DecisionPending{Key: d.Key, Approved: d.Approved, Changes: d.Changes, At: d.At}
+	}
 	writeJSON(w, resp)
-}
-
-func approvalKey(run *protocol.Run) string {
-	if run.WaitingFor != "approval" && run.WaitingFor != "input" {
-		return ""
-	}
-	var st struct {
-		Visits map[string]int `json:"visits"`
-		Ask    *struct {
-			Key string `json:"key"`
-		} `json:"ask"`
-	}
-	json.Unmarshal(run.State, &st)
-	if st.Ask != nil && st.Ask.Key != "" {
-		return st.Ask.Key
-	}
-	return fmt.Sprintf("%s#%d", run.CurrentStep, st.Visits[run.CurrentStep])
-}
-
-func acceptsChanges(run *protocol.Run) bool {
-	if run.WaitingFor != "approval" {
-		return false
-	}
-	var st struct {
-		Review *struct {
-			Changes bool `json:"changes"`
-		} `json:"review"`
-	}
-	json.Unmarshal(run.State, &st)
-	return st.Review != nil && st.Review.Changes
 }
 
 func (s *Server) hEvents(w http.ResponseWriter, r *http.Request) {
@@ -1366,14 +1376,16 @@ func (s *Server) hEvents(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	if evs == nil {
-		evs = []protocol.Event{}
-	}
-	writeJSON(w, evs)
+	writeJSON(w, textutil.NonNil(evs))
 }
 
-func (s *Server) adminEvent(id, msg string) {
-	s.store.AddEvents(id, []protocol.Event{{Kind: "info", Message: msg}})
+func (s *Server) event(runID, kind, msg string) {
+	if runID == "" {
+		return
+	}
+	if err := s.store.AddEvents(runID, []protocol.Event{{Kind: kind, Message: msg}}); err != nil {
+		s.log.Warn("add run event", "run", runID, "err", err)
+	}
 }
 
 func statusErr(w http.ResponseWriter, err error, conflictMsg string) {
@@ -1382,7 +1394,7 @@ func statusErr(w http.ResponseWriter, err error, conflictMsg string) {
 		httpErr(w, 404, "run not found")
 	case errors.Is(err, store.ErrConflict):
 		httpErr(w, 409, conflictMsg)
-	case strings.Contains(err.Error(), "UNIQUE"):
+	case errors.Is(err, store.ErrActiveRun):
 		httpErr(w, 409, err.Error())
 	default:
 		httpErr(w, 500, err.Error())
@@ -1391,19 +1403,19 @@ func statusErr(w http.ResponseWriter, err error, conflictMsg string) {
 
 func (s *Server) hStart(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.store.SetStatus(id, []string{protocol.StatusPending}, protocol.StatusQueued, "", ""); err != nil {
+	if err := s.store.SetStatus(id, []string{model.StatusPending}, model.StatusQueued, ""); err != nil {
 		statusErr(w, err, "run is not pending")
 		return
 	}
-	s.adminEvent(id, "started from dashboard")
+	s.event(id, protocol.EventInfo, "started from dashboard")
 	w.WriteHeader(204)
 }
 
 func (s *Server) hCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	idle := []string{protocol.StatusPending, protocol.StatusQueued}
+	idle := []string{model.StatusPending, model.StatusQueued}
 	for attempt := 0; ; attempt++ {
-		err := s.store.SetStatus(id, idle, protocol.StatusCancelled, "", "cancelled")
+		err := s.store.SetStatus(id, idle, model.StatusCancelled, "cancelled")
 		if err == nil {
 			break
 		}
@@ -1416,14 +1428,14 @@ func (s *Server) hCancel(w http.ResponseWriter, r *http.Request) {
 			statusErr(w, err, "")
 			return
 		}
-		if run.Status == protocol.StatusRunning {
+		if run.Status == model.StatusRunning {
 			if err := s.store.Cancel(id); err != nil {
 				httpErr(w, 500, err.Error())
 				return
 			}
 			break
 		}
-		if protocol.Terminal(run.Status) {
+		if model.Terminal(run.Status) {
 			httpErr(w, 409, "run already finished")
 			return
 		}
@@ -1432,20 +1444,23 @@ func (s *Server) hCancel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.adminEvent(id, "cancel requested")
+	s.event(id, protocol.EventInfo, "cancel requested")
 	w.WriteHeader(204)
 }
 
 func (s *Server) hRetry(w http.ResponseWriter, r *http.Request) {
 	var req protocol.RetryRequest
-	decode(r, &req)
+	if err := decodeOptional(r, &req); err != nil {
+		httpErr(w, 400, err.Error())
+		return
+	}
 	run, err := s.store.GetRun(r.PathValue("id"))
 	if err != nil {
 		statusErr(w, err, "")
 		return
 	}
 	switch err := s.retryOne(run, req.FromStep, ""); {
-	case errors.Is(err, errRunActive), errors.Is(err, errCloseInProgress):
+	case errors.Is(err, errRunActive), errors.Is(err, store.ErrCloseInProgress):
 		httpErr(w, 409, err.Error())
 	case err != nil:
 		statusErr(w, err, "run still active")
@@ -1454,46 +1469,38 @@ func (s *Server) hRetry(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var (
-	errRunActive       = errors.New("run still active")
-	errCloseInProgress = errors.New("close in progress")
-)
+var errRunActive = errors.New("run still active")
 
 func (s *Server) retryOne(run *protocol.Run, fromStep, note string) error {
-	if !protocol.Terminal(run.Status) {
+	if !model.Terminal(run.Status) {
 		return errRunActive
 	}
-	from := fromStep
-	if from == "" {
-		from = run.CurrentStep
-	}
-	if from == "end" {
-		from = ""
-	}
-	cleared, err := s.store.RetryRun(run.ID, nonEmpty(from, "@start"))
-	if errors.Is(err, store.ErrCloseInProgress) {
-		return errCloseInProgress
-	}
+	asked := cmp.Or(fromStep, run.CurrentStep)
+	from := protocol.RetryFrom(asked)
+	cleared, err := s.store.RetryRun(run.ID, from)
 	if errors.Is(err, store.ErrConflict) {
 		return errRunActive
 	}
 	if err != nil {
 		return err
 	}
-	msg := "retry from " + nonEmpty(from, "start")
+	msg := "retry from " + from
+	if from == protocol.StepStart {
+		msg = "retry from start"
+	}
 	if note != "" {
 		msg += " (" + note + ")"
 	}
-	s.adminEvent(run.ID, msg)
+	s.event(run.ID, protocol.EventInfo, msg)
 	if cleared > 0 {
-		s.adminEvent(run.ID, fmt.Sprintf("previous decisions cleared (%d)", cleared))
+		s.event(run.ID, protocol.EventInfo, fmt.Sprintf("previous decisions cleared (%d)", cleared))
 	}
 	return nil
 }
 
 func (s *Server) hRetryFailed(w http.ResponseWriter, r *http.Request) {
 	var req protocol.RetryFailedRequest
-	if err := decode(r, &req); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeOptional(r, &req); err != nil {
 		httpErr(w, 400, err.Error())
 		return
 	}
@@ -1513,7 +1520,7 @@ func (s *Server) hRetryFailed(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			seen[id] = true
-			run, err := s.store.GetRun(id)
+			run, err := s.store.RunSummary(id)
 			if err != nil {
 				skip(id, "run not found")
 				continue
@@ -1529,20 +1536,24 @@ func (s *Server) hRetryFailed(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, run := range runs {
 		switch {
-		case !protocol.Terminal(run.Status):
+		case !model.Terminal(run.Status):
 			skip(run.ID, errRunActive.Error())
 			continue
-		case run.Status != protocol.StatusFailed:
+		case run.Status != model.StatusFailed:
 			skip(run.ID, "run not failed ("+run.Status+")")
 			continue
 		case run.ClosedAt != nil:
 			skip(run.ID, "run closed")
 			continue
+		case req.DryRun:
+			resp.Retried = append(resp.Retried, run.ID)
+			resp.Runs = append(resp.Runs, run)
+			continue
 		}
 		switch err := s.retryOne(run, "", "bulk"); {
 		case errors.Is(err, store.ErrNotFound):
 			skip(run.ID, "run not found")
-		case err != nil && strings.Contains(err.Error(), "UNIQUE"):
+		case errors.Is(err, store.ErrActiveRun):
 			skip(run.ID, "another run for the task is active")
 		case err != nil:
 			skip(run.ID, err.Error())
@@ -1550,14 +1561,8 @@ func (s *Server) hRetryFailed(w http.ResponseWriter, r *http.Request) {
 			resp.Retried = append(resp.Retried, run.ID)
 		}
 	}
+	s.runListView(resp.Runs...)
 	writeJSON(w, resp)
-}
-
-func nonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 func (s *Server) hDecision(w http.ResponseWriter, r *http.Request) {
@@ -1576,11 +1581,11 @@ func (s *Server) hDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := s.store.GetRun(r.PathValue("id"))
 	if err != nil {
-		httpErr(w, 404, err.Error())
+		statusErr(w, err, "")
 		return
 	}
-	want := approvalKey(run)
-	if want == "" || run.Status != protocol.StatusRunning {
+	want := run.PendingKey()
+	if want == "" || run.Status != model.StatusRunning {
 		httpErr(w, 409, "run is not waiting for approval or answers")
 		return
 	}
@@ -1588,7 +1593,7 @@ func (s *Server) hDecision(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 409, fmt.Sprintf("decision key %q is stale; run is waiting for %q", d.Key, want))
 		return
 	}
-	if d.Changes && !acceptsChanges(run) {
+	if d.Changes && !run.AcceptsChanges() {
 		httpErr(w, 409, "this gate does not accept change requests")
 		return
 	}
@@ -1609,7 +1614,7 @@ func (s *Server) hDecision(w http.ResponseWriter, r *http.Request) {
 	case !d.Approved:
 		verb = "rejected"
 	}
-	s.adminEvent(run.ID, fmt.Sprintf("%s %s: %s", d.Key, verb, d.Comment))
+	s.event(run.ID, protocol.EventInfo, fmt.Sprintf("%s %s: %s", d.Key, verb, d.Comment))
 	w.WriteHeader(204)
 }
 
@@ -1621,7 +1626,7 @@ func (s *Server) hSetRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := s.store.GetRun(r.PathValue("id"))
 	if err != nil {
-		httpErr(w, 404, err.Error())
+		statusErr(w, err, "")
 		return
 	}
 	b, ok := s.bundle(run.Project)
@@ -1633,7 +1638,7 @@ func (s *Server) hSetRepo(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "unknown repo")
 		return
 	}
-	if run.Status != protocol.StatusPending && run.Status != protocol.StatusQueued {
+	if run.Status != model.StatusPending && run.Status != model.StatusQueued {
 		httpErr(w, 409, "cannot change repo: run is "+run.Status+" (only pending/queued runs)")
 		return
 	}
@@ -1648,7 +1653,7 @@ func (s *Server) hSetRepo(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	s.adminEvent(run.ID, "repo set to "+req.Repo)
+	s.event(run.ID, protocol.EventInfo, "repo set to "+req.Repo)
 	w.WriteHeader(204)
 }
 
@@ -1687,7 +1692,7 @@ func (s *Server) hCreateIngest(w http.ResponseWriter, r *http.Request) {
 	if auto {
 		title = ingestTitle(req.Briefing)
 	}
-	in, err := s.store.CreateInboxIngest(req.Project, title, req.Briefing, req.Labels, auto)
+	in, err := s.store.CreateIngest(store.NewIngest{Project: req.Project, Title: title, Briefing: req.Briefing, Labels: req.Labels, TitleAuto: auto})
 	if err != nil {
 		httpErr(w, 500, err.Error())
 		return
@@ -1701,16 +1706,19 @@ func (s *Server) hListIngest(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	if list == nil {
-		list = []*protocol.Ingest{}
-	}
+	list = textutil.NonNil(list)
 	for _, in := range list {
 		if in.Source != protocol.SourceErrorReport {
 			continue
 		}
-		if rep, err := s.store.ErrorReportByIngest(in.ID); err == nil {
-			in.ReportCount, in.ReportProjects = rep.Count, rep.Projects
+		rep, err := s.store.ErrorReportByIngest(in.ID)
+		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				s.log.Error("ingests: error report", "ingest", in.ID, "err", err)
+			}
+			continue
 		}
+		in.ReportCount, in.ReportProjects = rep.Count, rep.Projects
 	}
 	writeJSON(w, list)
 }
@@ -1727,7 +1735,7 @@ func (s *Server) hRetryIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch in.Status {
-	case "failed":
+	case protocol.IngestFailed:
 		err := s.store.RetryIngest(id)
 		switch {
 		case err == nil:
@@ -1739,7 +1747,7 @@ func (s *Server) hRetryIngest(w http.ResponseWriter, r *http.Request) {
 		default:
 			httpErr(w, 500, err.Error())
 		}
-	case "run_failed":
+	case protocol.IngestRunFailed:
 		s.retryIngestRun(w, id)
 	default:
 		httpErr(w, 409, "ingest not retryable")
@@ -1747,7 +1755,7 @@ func (s *Server) hRetryIngest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) retryIngestRun(w http.ResponseWriter, id string) {
-	in, tj, err := s.store.BeginIngestRunRetry(id)
+	in, t, err := s.store.BeginIngestRunRetry(id)
 	if errors.Is(err, store.ErrNotRetryable) || errors.Is(err, store.ErrNotFound) {
 		httpErr(w, 409, "ingest not retryable")
 		return
@@ -1757,18 +1765,17 @@ func (s *Server) retryIngestRun(w http.ResponseWriter, id string) {
 		return
 	}
 	fail := func(code int, msg string) {
-		if err := s.store.MarkIngestRunFailed(id, string(tj), msg); err != nil {
+		if err := s.store.MarkIngestRunFailed(id, t, msg); err != nil {
 			s.log.Warn("ingest: mark run failed", "ingest", id, "err", err)
 		}
 		s.log.Warn("ingest: retry run failed", "ingest", id, "project", in.Project, "err", msg)
 		httpErr(w, code, msg)
 	}
-	var t model.Task
-	if len(tj) == 0 || json.Unmarshal(tj, &t) != nil || t.Key == "" {
+	if t.Key == "" {
 		fail(409, "stored task missing or invalid")
 		return
 	}
-	runID, err := s.startIngestRun(in, &t, true)
+	runID, err := s.relinkIngestRun(in, &t)
 	switch {
 	case errors.Is(err, errProjectNotLoaded):
 		fail(409, err.Error())
@@ -1783,65 +1790,92 @@ func (s *Server) retryIngestRun(w http.ResponseWriter, id string) {
 
 var errProjectNotLoaded = errors.New("project not loaded")
 
-func (s *Server) startIngestRun(in *protocol.Ingest, t *model.Task, force bool) (string, error) {
-	isReport := in.Source == protocol.SourceErrorReport
-	autopilot := in.Source == protocol.SourceAutopilot
-	runID := ""
+func (s *Server) startIngestRun(in *protocol.Ingest, t *model.Task) error {
 	b, ok := s.bundle(in.Project)
-	if !ok && force {
+	if !ok || !(b.Project.Ingest.StartRun || t.IsInternal() || in.Source == protocol.SourceErrorReport || in.Source == protocol.SourceAutopilot) {
+		return nil
+	}
+	run, err := s.createIngestRun(b, in, t)
+	if run != nil {
+		s.linkIngestRun(in.ID, run.ID)
+	}
+	return err
+}
+
+func (s *Server) relinkIngestRun(in *protocol.Ingest, t *model.Task) (string, error) {
+	b, ok := s.bundle(in.Project)
+	if !ok {
 		return "", errProjectNotLoaded
 	}
-	if ok && (force || b.Project.Ingest.StartRun || t.Internal || isReport || autopilot) {
-		status := protocol.StatusPending
-		if b.Project.Intake.AutoStart || isReport {
-			status = protocol.StatusQueued
-		}
-		s.store.MarkSeen(in.Project, t.Key)
-		t.Origin = model.OriginIngest
-		if isReport {
-			t.Origin = model.OriginErrorReport
-		} else if autopilot {
-			t.Origin = model.OriginAutopilot
-		}
-		tj, _ := json.Marshal(t)
-		repo := in.Repo
-		if repo == "" {
-			repo = engine.RouteRepo(&b.Project, *t)
-		}
-		run, err := s.store.CreateRun(in.Project, t.Key, t.Title, t.URL, repo, status, tj)
-		if err != nil {
-			return "", fmt.Errorf("create run failed: %w", err)
-		}
-		if run != nil {
-			runID = run.ID
-			if autopilot {
-				s.store.SetRunSource(run.ID, "autopilot")
-				s.adminEvent(run.ID, "🤖 created by autopilot (ingest "+in.ID+")")
-			} else {
-				s.adminEvent(run.ID, "created from ingest "+in.ID)
+	run, err := s.createIngestRun(b, in, t)
+	if err != nil {
+		return "", err
+	}
+	if run == nil {
+		if run, err = s.store.ActiveRunForTask(in.Project, t.Key); err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				s.log.Error("ingest: active run", "ingest", in.ID, "task", t.Key, "err", err)
 			}
-		} else if force {
-			if active, err := s.store.ActiveRunForTask(in.Project, t.Key); err == nil {
-				runID = active.ID
-				s.adminEvent(runID, "linked to ingest "+in.ID)
-			}
+			return "", nil
 		}
+		s.event(run.ID, protocol.EventInfo, "linked to ingest "+in.ID)
 	}
-	if autopilot {
-		s.store.LinkFinding(in.ID, t.Key, runID)
+	s.linkIngestRun(in.ID, run.ID)
+	return run.ID, nil
+}
+
+func (s *Server) createIngestRun(b *config.Bundle, in *protocol.Ingest, t *model.Task) (*protocol.Run, error) {
+	isReport := in.Source == protocol.SourceErrorReport
+	status := model.StatusPending
+	if b.Project.Intake.AutoStart || isReport {
+		status = model.StatusQueued
 	}
-	if runID != "" {
-		if err := s.store.SetIngestRun(in.ID, runID); err != nil {
-			s.log.Warn("ingest: set run failed", "ingest", in.ID, "run", runID, "err", err)
-		}
+	t.Origin = originFor(in.Source)
+	repo := in.Repo
+	if repo == "" {
+		repo = b.Project.RouteRepo(*t)
 	}
-	return runID, nil
+	source := ""
+	if in.Source == protocol.SourceAutopilot {
+		source = protocol.SourceAutopilot
+	}
+	run, err := s.store.CreateRun(store.NewRun{Project: in.Project, Task: *t, Repo: repo, Status: status, Source: source})
+	if errors.Is(err, store.ErrActiveRun) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("create run failed: %w", err)
+	}
+	if source == protocol.SourceAutopilot {
+		s.event(run.ID, protocol.EventInfo, "🤖 created by autopilot (ingest "+in.ID+")")
+	} else {
+		s.event(run.ID, protocol.EventInfo, "created from ingest "+in.ID)
+	}
+	return run, nil
+}
+
+func originFor(source string) string {
+	if source == protocol.SourceErrorReport || source == protocol.SourceAutopilot {
+		return source
+	}
+	return model.OriginIngest
+}
+
+func (s *Server) linkIngestRun(ingestID, runID string) {
+	if err := s.store.SetIngestRun(ingestID, runID); err != nil {
+		s.log.Warn("ingest: set run failed", "ingest", ingestID, "run", runID, "err", err)
+	}
 }
 
 func (s *Server) hClaimIngest(w http.ResponseWriter, r *http.Request) {
 	id := workerID(r)
 	var projects []string
-	for _, p := range s.ownedProjects(id, s.projectsFor(id, nil)) {
+	owned, err := s.ownedProjects(id, s.projectsFor(id, nil))
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
+	for _, p := range owned {
 		if b, ok := s.bundle(p); ok && b.Project.UsesIngest() {
 			projects = append(projects, p)
 		}
@@ -1851,10 +1885,7 @@ func (s *Server) hClaimIngest(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	if list == nil {
-		list = []*protocol.Ingest{}
-	}
-	writeJSON(w, list)
+	writeJSON(w, textutil.NonNil(list))
 }
 
 func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
@@ -1873,17 +1904,18 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wid := workerID(r)
-	if in.WorkerID == wid && slices.Contains(s.projectsFor(wid, nil), in.Project) && sameIngestResult(in, res) {
+	_, ok := s.assigned(wid, in.Project)
+	if ok && in.WorkerID == wid && sameIngestResult(in, res) {
 		w.WriteHeader(204)
 		return
 	}
-	if in.WorkerID != wid || in.Status != "processing" || !slices.Contains(s.projectsFor(wid, nil), in.Project) {
+	if !ok || in.WorkerID != wid || in.Status != protocol.IngestProcessing {
 		httpErr(w, 409, "ingest not claimed by this worker")
 		return
 	}
 	if res.Error != "" || res.Task == nil {
-		msg := nonEmpty(res.Error, "worker returned no task")
-		if err := s.store.FinishIngest(in.ID, wid, "", "", "", msg); errors.Is(err, store.ErrNotFound) {
+		msg := cmp.Or(res.Error, "worker returned no task")
+		if err := s.store.FailIngest(in.ID, wid, msg); errors.Is(err, store.ErrNotFound) {
 			httpErr(w, 409, err.Error())
 			return
 		} else if err != nil {
@@ -1902,7 +1934,7 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 	if in.TitleAuto && strings.TrimSpace(t.Title) != "" && t.Title != in.Title {
 		title = t.Title
 	}
-	if err := s.store.FinishIngestTitled(in.ID, wid, t.Key, t.URL, title); errors.Is(err, store.ErrNotFound) {
+	if err := s.store.FinishIngest(in.ID, wid, t.Key, t.URL, title); errors.Is(err, store.ErrNotFound) {
 		httpErr(w, 409, "ingest not claimed by this worker")
 		return
 	} else if err != nil {
@@ -1915,12 +1947,13 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 	s.addIngestCalls(in, wid, res.Calls)
 	isReport := in.Source == protocol.SourceErrorReport
 	if isReport {
-		s.store.SetErrorReportTask(in.ID, t.Key, t.URL)
+		if err := s.store.SetErrorReportTask(in.ID, t.Key, t.URL); err != nil {
+			s.log.Warn("error report: link task", "ingest", in.ID, "task", t.Key, "err", err)
+		}
 	}
-	if _, err := s.startIngestRun(in, t, false); err != nil {
+	if err := s.startIngestRun(in, t); err != nil {
 		s.log.Warn("ingest: create run failed", "ingest", in.ID, "project", in.Project, "task", t.Key, "err", err)
-		tj, _ := json.Marshal(t)
-		if err := s.store.MarkIngestRunFailed(in.ID, string(tj), err.Error()); err != nil {
+		if err := s.store.MarkIngestRunFailed(in.ID, *t, err.Error()); err != nil {
 			s.log.Warn("ingest: mark run failed", "ingest", in.ID, "err", err)
 		}
 		if !isReport {
@@ -1933,9 +1966,9 @@ func (s *Server) hIngestResult(w http.ResponseWriter, r *http.Request) {
 func sameIngestResult(in *protocol.Ingest, res protocol.IngestResult) bool {
 	failed := res.Error != "" || res.Task == nil
 	switch in.Status {
-	case "done", "run_failed":
+	case protocol.IngestDone, protocol.IngestRunFailed:
 		return !failed && in.TaskKey != "" && in.TaskKey == res.Task.Key
-	case "failed":
+	case protocol.IngestFailed:
 		return failed
 	}
 	return false
@@ -1952,7 +1985,7 @@ func (s *Server) hRenewIngest(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	if !slices.Contains(s.projectsFor(wid, nil), in.Project) {
+	if _, ok := s.assigned(wid, in.Project); !ok {
 		httpErr(w, 409, "ingest not claimed by this worker")
 		return
 	}
@@ -1967,7 +2000,7 @@ func (s *Server) hRenewIngest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) addIngestCalls(in *protocol.Ingest, wid string, calls []protocol.UsageRecord) {
-	if err := s.store.AddIngestCalls(in.Project, wid, calls); err != nil {
+	if err := s.store.AddCalls("", in.Project, wid, calls); err != nil {
 		s.log.Warn("ingest: store usage", "ingest", in.ID, "err", err)
 	}
 }
@@ -1977,9 +2010,7 @@ var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 func attachmentName(name, mime string) string {
 	name = filepath.Base(strings.TrimSpace(name))
 	name = strings.Trim(unsafeName.ReplaceAllString(name, "-"), "-.")
-	if r := []rune(name); len(r) > 80 {
-		name = string(r[:80])
-	}
+	name = name[:min(len(name), 80)]
 	ext := attachments.Ext(mime)
 	if name == "" {
 		return "image." + ext
@@ -2000,7 +2031,7 @@ func (s *Server) hUploadAttachment(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			httpErr(w, http.StatusRequestEntityTooLarge, "image larger than 10 MB")
+			httpErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("image larger than %d MB", attachments.MaxSize>>20))
 			return
 		}
 		httpErr(w, 400, err.Error())
@@ -2008,7 +2039,7 @@ func (s *Server) hUploadAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	mime := http.DetectContentType(data)
 	if _, ok := attachments.Allowed[mime]; !ok || len(data) == 0 {
-		httpErr(w, http.StatusUnsupportedMediaType, "unsupported type ("+mime+"); use png, jpeg, gif or webp")
+		httpErr(w, http.StatusUnsupportedMediaType, "unsupported type ("+mime+"); use "+strings.Join(slices.Sorted(maps.Values(attachments.Allowed)), ", "))
 		return
 	}
 	a, err := s.store.CreateAttachment(project, attachmentName(r.URL.Query().Get("name"), mime), mime, data)
@@ -2042,7 +2073,11 @@ func (s *Server) hGetAttachment(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) hWorkerAttachment(w http.ResponseWriter, r *http.Request) {
 	a, data, err := s.store.GetAttachment(r.PathValue("id"))
-	if err != nil || !serves(s.projectsFor(workerID(r), nil), a.Project) {
+	if err != nil {
+		httpErr(w, 404, "attachment not found")
+		return
+	}
+	if _, ok := s.assigned(workerID(r), a.Project); !ok {
 		httpErr(w, 404, "attachment not found")
 		return
 	}

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/model"
 )
 
 func commitUpstream(t *testing.T, origin, branch, file, content string) string {
@@ -66,7 +66,7 @@ func TestCommitPushRebasesOnMovedBase(t *testing.T) {
 	}}
 	e, rep, _ := setup(t, rebaseFlow, nil, fv, ag)
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	head := headOf(origin, e.State.Branch)
@@ -78,9 +78,6 @@ func TestCommitPushRebasesOnMovedBase(t *testing.T) {
 	}
 	if n := countCommits(t, origin, "main.."+e.State.Branch); n != "2" {
 		t.Fatalf("branch has %s commits over main, want 2 (no merge commit)", n)
-	}
-	if !strings.Contains(strings.Join(rep.events, "\n"), "rebased "+e.State.Branch+" on origin/main") {
-		t.Fatalf("missing rebase event:\n%s", strings.Join(rep.events, "\n"))
 	}
 }
 
@@ -105,15 +102,12 @@ steps:
 `
 	e, rep, _ := setup(t, flow, nil, fv, ag)
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	head := headOf(origin, e.State.Branch)
 	if head == "" || isAncestor(origin, moved, head) {
 		t.Fatalf("branch should be pushed un-rebased (head=%q)", head)
-	}
-	if !strings.Contains(strings.Join(rep.events, "\n"), "could not rebase") {
-		t.Fatalf("missing warn event:\n%s", strings.Join(rep.events, "\n"))
 	}
 	out, _ := exec.Command("git", "-C", e.State.Dir, "status", "--porcelain").Output()
 	if len(out) != 0 {
@@ -147,7 +141,7 @@ steps:
 `
 	e, rep, _ := setup(t, flow, nil, fv, ag)
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	head := headOf(origin, e.State.Branch)

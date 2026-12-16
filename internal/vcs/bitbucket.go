@@ -3,7 +3,6 @@ package vcs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,29 +12,27 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/httpapi"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/secrets"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const defaultBitbucketAPI = "https://api.bitbucket.org/2.0"
 
 type Bitbucket struct {
 	workspace, slug string
-	baseBranch      string
 	webHost         string
 	token           string
 	gitUser         string
-	api             *apiClient
+	api             *httpapi.Client
 }
 
 var _ Provider = (*Bitbucket)(nil)
 
-func NewBitbucket(cfg config.RepoConfig, sec *secrets.Resolver) (*Bitbucket, error) {
+func newBitbucket(cfg config.RepoConfig, sec *secrets.Resolver) (*Bitbucket, error) {
 	if cfg.Owner == "" || cfg.Repo == "" {
 		return nil, fmt.Errorf("bitbucket repo %s: owner (workspace) and repo are required", cfg.Name)
-	}
-	if sec == nil {
-		sec = secrets.NewStatic("", nil)
 	}
 	token, err := sec.Resolve(cfg.Token)
 	if err != nil {
@@ -71,22 +68,18 @@ func NewBitbucket(cfg config.RepoConfig, sec *secrets.Resolver) (*Bitbucket, err
 	if h, ok := strings.CutPrefix(webHost, "api."); ok {
 		webHost = h
 	}
-	baseBranch := cfg.BaseBranch
-	if baseBranch == "" {
-		baseBranch = "main"
-	}
-	b := &Bitbucket{
-		workspace: cfg.Owner, slug: cfg.Repo, baseBranch: baseBranch,
-		webHost: webHost, token: token, gitUser: gitUser,
-	}
-	b.api = newAPIClient(base, func(r *http.Request) {
+	auth := func(r *http.Request) {
 		if username != "" {
 			r.SetBasicAuth(username, token)
 		} else {
 			r.Header.Set("Authorization", "Bearer "+token)
 		}
-	})
-	return b, nil
+	}
+	return &Bitbucket{
+		workspace: cfg.Owner, slug: cfg.Repo,
+		webHost: webHost, token: token, gitUser: gitUser,
+		api: httpapi.New(base, httpapi.Options{Auth: auth, ETagCache: true}),
+	}, nil
 }
 
 func (b *Bitbucket) CloneURL() string {
@@ -99,14 +92,14 @@ func (b *Bitbucket) repoPath(format string, a ...any) string {
 	return fmt.Sprintf("/repositories/%s/%s", url.PathEscape(b.workspace), url.PathEscape(b.slug)) + fmt.Sprintf(format, a...)
 }
 
-func bbPages[T any](ctx context.Context, c *apiClient, first string, maxPages int, each func([]T)) error {
+func bbPages[T any](ctx context.Context, c *httpapi.Client, first string, maxPages int, each func([]T)) error {
 	next := first
 	for page := 0; next != "" && page < maxPages; page++ {
 		var v struct {
 			Values []T    `json:"values"`
 			Next   string `json:"next"`
 		}
-		if _, err := c.do(ctx, http.MethodGet, next, nil, &v); err != nil {
+		if _, err := c.Do(ctx, http.MethodGet, next, nil, &v); err != nil {
 			return err
 		}
 		each(v.Values)
@@ -167,12 +160,12 @@ type bbPR struct {
 }
 
 func (p *bbPR) toModel() *model.PullRequest {
-	state := "open"
+	state := model.PROpen
 	switch p.State {
 	case "MERGED":
-		state = "merged"
+		state = model.PRMerged
 	case "DECLINED", "SUPERSEDED":
-		state = "closed"
+		state = model.PRClosed
 	}
 	return &model.PullRequest{
 		ID: strconv.Itoa(p.ID), Number: p.ID, URL: p.Links.HTML.Href, Title: p.Title,
@@ -191,7 +184,7 @@ func (b *Bitbucket) FindOpenPR(ctx context.Context, branch string) (*model.PullR
 	var resp struct {
 		Values []bbPR `json:"values"`
 	}
-	if _, err := b.api.do(ctx, http.MethodGet, b.repoPath("/pullrequests?%s", q.Encode()), nil, &resp); err != nil {
+	if _, err := b.api.Do(ctx, http.MethodGet, b.repoPath("/pullrequests?%s", q.Encode()), nil, &resp); err != nil {
 		return nil, err
 	}
 	for i := range resp.Values {
@@ -203,22 +196,17 @@ func (b *Bitbucket) FindOpenPR(ctx context.Context, branch string) (*model.PullR
 }
 
 func (b *Bitbucket) OpenPR(ctx context.Context, opts model.PROptions) (*model.PullRequest, error) {
-	base := opts.Base
-	if base == "" {
-		base = b.baseBranch
-	}
 	in := map[string]any{
 		"title":               opts.Title,
 		"description":         opts.Body,
 		"source":              map[string]any{"branch": map[string]string{"name": opts.Branch}},
-		"destination":         map[string]any{"branch": map[string]string{"name": base}},
+		"destination":         map[string]any{"branch": map[string]string{"name": opts.Base}},
 		"close_source_branch": true,
 		"draft":               opts.Draft,
 	}
 	var pr bbPR
-	if _, err := b.api.do(ctx, http.MethodPost, b.repoPath("/pullrequests"), in, &pr); err != nil {
-		var ae *APIError
-		if errors.As(err, &ae) && ae.Status == http.StatusBadRequest {
+	if _, err := b.api.Do(ctx, http.MethodPost, b.repoPath("/pullrequests"), in, &pr); err != nil {
+		if httpapi.IsStatus(err, http.StatusBadRequest) {
 			if existing, ferr := b.FindOpenPR(ctx, opts.Branch); ferr == nil && existing != nil {
 				return existing, nil
 			}
@@ -228,38 +216,24 @@ func (b *Bitbucket) OpenPR(ctx context.Context, opts model.PROptions) (*model.Pu
 	return pr.toModel(), nil
 }
 
-func (b *Bitbucket) getPR(ctx context.Context, id string) (*bbPR, error) {
-	n, err := strconv.Atoi(strings.TrimPrefix(id, "#"))
-	if err != nil {
-		return nil, fmt.Errorf("bitbucket: invalid PR id %q", id)
-	}
+func (b *Bitbucket) getPR(ctx context.Context, id int) (*bbPR, error) {
 	var pr bbPR
-	if _, err := b.api.do(ctx, http.MethodGet, b.repoPath("/pullrequests/%d", n), nil, &pr); err != nil {
+	if _, err := b.api.Do(ctx, http.MethodGet, b.repoPath("/pullrequests/%d", id), nil, &pr); err != nil {
 		return nil, err
 	}
 	return &pr, nil
 }
 
 func (b *Bitbucket) GetPR(ctx context.Context, id string) (*model.PullRequest, error) {
-	pr, err := b.getPR(ctx, id)
+	n, err := parsePRID("bitbucket", id)
+	if err != nil {
+		return nil, err
+	}
+	pr, err := b.getPR(ctx, n)
 	if err != nil {
 		return nil, err
 	}
 	return pr.toModel(), nil
-}
-
-func (b *Bitbucket) prID(pr *model.PullRequest) (int, error) {
-	if pr == nil {
-		return 0, fmt.Errorf("bitbucket: nil pull request")
-	}
-	if pr.Number > 0 {
-		return pr.Number, nil
-	}
-	n, err := strconv.Atoi(pr.ID)
-	if err != nil {
-		return 0, fmt.Errorf("bitbucket: invalid PR id %q", pr.ID)
-	}
-	return n, nil
 }
 
 type bbStatus struct {
@@ -271,7 +245,7 @@ type bbStatus struct {
 }
 
 func (b *Bitbucket) Checks(ctx context.Context, pr *model.PullRequest) (model.CheckStatus, error) {
-	id, err := b.prID(pr)
+	id, err := prNumber("bitbucket", pr)
 	if err != nil {
 		return model.CheckStatus{}, err
 	}
@@ -293,15 +267,15 @@ func (b *Bitbucket) Checks(ctx context.Context, pr *model.PullRequest) (model.Ch
 			c := model.Check{Name: name, URL: s.URL}
 			switch s.State {
 			case "INPROGRESS":
-				c.Status = "in_progress"
+				c.Status = model.CheckInProgress
 			case "SUCCESSFUL":
-				c.Status, c.Conclusion = "completed", "success"
+				c.Status, c.Conclusion = model.CheckCompleted, model.ConclusionSuccess
 			case "STOPPED":
-				c.Status, c.Conclusion = "completed", "cancelled"
-				c.Summary = truncate(s.Description, maxSummary)
+				c.Status, c.Conclusion = model.CheckCompleted, model.ConclusionCancelled
+				c.Summary = textutil.Truncate(s.Description, maxSummary)
 			default:
-				c.Status, c.Conclusion = "completed", "failure"
-				c.Summary = truncate(s.Description, maxSummary)
+				c.Status, c.Conclusion = model.CheckCompleted, model.ConclusionFailure
+				c.Summary = textutil.Truncate(s.Description, maxSummary)
 			}
 			checks = append(checks, c)
 		}
@@ -313,11 +287,11 @@ func (b *Bitbucket) Checks(ctx context.Context, pr *model.PullRequest) (model.Ch
 }
 
 func (b *Bitbucket) Reviews(ctx context.Context, pr *model.PullRequest) ([]model.Review, error) {
-	id, err := b.prID(pr)
+	id, err := prNumber("bitbucket", pr)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := b.getPR(ctx, strconv.Itoa(id))
+	raw, err := b.getPR(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -326,9 +300,9 @@ func (b *Bitbucket) Reviews(ctx context.Context, pr *model.PullRequest) ([]model
 		state := ""
 		switch {
 		case p.Approved || (p.State != nil && *p.State == "approved"):
-			state = "APPROVED"
+			state = model.ReviewApproved
 		case p.State != nil && *p.State == "changes_requested":
-			state = "CHANGES_REQUESTED"
+			state = model.ReviewChangesRequested
 		default:
 			continue
 		}
@@ -369,7 +343,7 @@ func (c *bbComment) resolved() bool {
 }
 
 func (b *Bitbucket) Comments(ctx context.Context, pr *model.PullRequest) ([]model.Comment, error) {
-	id, err := b.prID(pr)
+	id, err := prNumber("bitbucket", pr)
 	if err != nil {
 		return nil, err
 	}
@@ -429,17 +403,17 @@ func (b *Bitbucket) Comments(ctx context.Context, pr *model.PullRequest) ([]mode
 }
 
 func (b *Bitbucket) Comment(ctx context.Context, pr *model.PullRequest, body string) error {
-	id, err := b.prID(pr)
+	id, err := prNumber("bitbucket", pr)
 	if err != nil {
 		return err
 	}
 	in := map[string]any{"content": map[string]string{"raw": body}}
-	_, err = b.api.do(ctx, http.MethodPost, b.repoPath("/pullrequests/%d/comments", id), in, nil)
+	_, err = b.api.Do(ctx, http.MethodPost, b.repoPath("/pullrequests/%d/comments", id), in, nil)
 	return err
 }
 
 func (b *Bitbucket) Reply(ctx context.Context, pr *model.PullRequest, c model.Comment, body string, resolve bool) error {
-	id, err := b.prID(pr)
+	id, err := prNumber("bitbucket", pr)
 	if err != nil {
 		return err
 	}
@@ -448,7 +422,7 @@ func (b *Bitbucket) Reply(ctx context.Context, pr *model.PullRequest, c model.Co
 		return fmt.Errorf("bitbucket: invalid comment id %q", c.ID)
 	}
 	in := map[string]any{"content": map[string]string{"raw": body}, "parent": map[string]int{"id": parent}}
-	if _, err := b.api.do(ctx, http.MethodPost, b.repoPath("/pullrequests/%d/comments", id), in, nil); err != nil {
+	if _, err := b.api.Do(ctx, http.MethodPost, b.repoPath("/pullrequests/%d/comments", id), in, nil); err != nil {
 		return err
 	}
 	if resolve {
@@ -456,49 +430,48 @@ func (b *Bitbucket) Reply(ctx context.Context, pr *model.PullRequest, c model.Co
 		if target == "" {
 			target = c.ID
 		}
-		if tid, err := strconv.Atoi(target); err == nil {
-			_, _ = b.api.do(ctx, http.MethodPost, b.repoPath("/pullrequests/%d/comments/%d/resolve", id, tid), nil, nil)
+		tid, err := strconv.Atoi(target)
+		if err != nil {
+			return notResolved(fmt.Errorf("bitbucket: invalid thread id %q", target))
+		}
+		if _, err := b.api.Do(ctx, http.MethodPost, b.repoPath("/pullrequests/%d/comments/%d/resolve", id, tid), nil, nil); err != nil {
+			return notResolved(err)
 		}
 	}
 	return nil
 }
 
+var bbStrategies = map[string]string{MergeSquash: "squash", MergeCommit: "merge_commit", MergeRebase: "fast_forward"}
+
 func (b *Bitbucket) Merge(ctx context.Context, pr *model.PullRequest, method string) error {
-	id, err := b.prID(pr)
+	id, err := prNumber("bitbucket", pr)
 	if err != nil {
 		return err
 	}
-	var strategy string
-	switch method {
-	case "", "squash":
-		strategy = "squash"
-	case "merge":
-		strategy = "merge_commit"
-	case "rebase":
-		strategy = "fast_forward"
-	default:
-		return fmt.Errorf("bitbucket: unknown merge method %q (squash|merge|rebase)", method)
+	method, err = mergeMethod("bitbucket", method)
+	if err != nil {
+		return err
 	}
-	in := map[string]any{"merge_strategy": strategy, "close_source_branch": true}
-	_, err = b.api.do(ctx, http.MethodPost, b.repoPath("/pullrequests/%d/merge", id), in, nil)
-	return err
+	in := map[string]any{"merge_strategy": bbStrategies[method], "close_source_branch": true}
+	_, err = b.api.Do(ctx, http.MethodPost, b.repoPath("/pullrequests/%d/merge", id), in, nil)
+	return mergeError(err)
 }
 
 func (b *Bitbucket) SetPRBase(ctx context.Context, pr *model.PullRequest, base string) error {
-	id, err := b.prID(pr)
+	id, err := prNumber("bitbucket", pr)
 	if err != nil {
 		return err
 	}
 	in := map[string]any{"title": pr.Title, "destination": map[string]any{"branch": map[string]any{"name": base}}}
-	_, err = b.api.do(ctx, http.MethodPut, b.repoPath("/pullrequests/%d", id), in, nil)
+	_, err = b.api.Do(ctx, http.MethodPut, b.repoPath("/pullrequests/%d", id), in, nil)
 	return err
 }
 
 func (b *Bitbucket) ClosePR(ctx context.Context, pr *model.PullRequest) error {
-	id, err := b.prID(pr)
+	id, err := prNumber("bitbucket", pr)
 	if err != nil {
 		return err
 	}
-	_, err = b.api.do(ctx, http.MethodPost, b.repoPath("/pullrequests/%d/decline", id), nil, nil)
+	_, err = b.api.Do(ctx, http.MethodPost, b.repoPath("/pullrequests/%d/decline", id), nil, nil)
 	return err
 }

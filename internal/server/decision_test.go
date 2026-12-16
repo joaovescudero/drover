@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/client"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/store"
 )
@@ -33,16 +34,16 @@ func TestGetRunDecisionPending(t *testing.T) {
 	defer ts.Close()
 	ctx := context.Background()
 
-	run, err := s.store.CreateRun("acme", "ACME-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "ACME-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil || run == nil {
 		t.Fatalf("create run: %v", err)
 	}
-	if l, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil); err != nil || l == nil || l.ID != run.ID {
+	if l, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil, store.Yield{}); err != nil || l == nil || l.ID != run.ID {
 		t.Fatalf("lease: %v %v", l, err)
 	}
 	update := func(waiting string) {
 		t.Helper()
-		if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "refine",
+		if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "refine",
 			WaitingFor: waiting, State: []byte(`{"visits":{"refine":1},"ask":{"key":"ask#1","message":"?","questions":["q1"]}}`)}); err != nil {
 			t.Fatal(err)
 		}
@@ -131,19 +132,19 @@ func TestDecisionValidation(t *testing.T) {
 	}
 	update := func(runID, step, waiting, state string) {
 		t.Helper()
-		if err := s.store.UpdateRun(runID, "w1", protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: step,
+		if err := s.store.UpdateRun(runID, "w1", protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: step,
 			WaitingFor: waiting, State: []byte(state)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	run, err := s.store.CreateRun("acme", "ACME-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "ACME-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil || run == nil {
 		t.Fatalf("create run: %v", err)
 	}
 	expectNotWaiting(run.ID, "queued")
 
-	if l, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil); err != nil || l == nil || l.ID != run.ID {
+	if l, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil, store.Yield{}); err != nil || l == nil || l.ID != run.ID {
 		t.Fatalf("lease: %v %v", l, err)
 	}
 	update(run.ID, "gate", "", `{"visits":{"gate":1}}`)
@@ -193,7 +194,7 @@ func TestDecisionValidation(t *testing.T) {
 	}
 
 	update(run.ID, "gate", "approval", `{"visits":{"gate":2}}`)
-	if err := s.store.SetStatus(run.ID, store.AnyStatus, protocol.StatusFailed, "boom", "test"); err != nil {
+	if err := s.store.SetStatus(run.ID, anyStatus, model.StatusFailed, "test"); err != nil {
 		t.Fatal(err)
 	}
 	before := len(decisions(run.ID))
@@ -204,11 +205,11 @@ func TestDecisionValidation(t *testing.T) {
 		t.Fatalf("failed run stored a decision: %d -> %d", before, n)
 	}
 
-	cancelled, err := s.store.CreateRun("acme", "ACME-2", "t", "", "", protocol.StatusQueued, nil)
+	cancelled, err := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "ACME-2", Title: "t"}, Status: model.StatusQueued})
 	if err != nil || cancelled == nil {
 		t.Fatalf("create run: %v", err)
 	}
-	if err := s.store.SetStatus(cancelled.ID, store.AnyStatus, protocol.StatusCancelled, "", "test"); err != nil {
+	if err := s.store.SetStatus(cancelled.ID, anyStatus, model.StatusCancelled, "test"); err != nil {
 		t.Fatal(err)
 	}
 	expectNotWaiting(cancelled.ID, "cancelled")
@@ -234,16 +235,16 @@ func TestDecisionRequestChanges(t *testing.T) {
 	admin := client.New(ts.URL, adminTok)
 	worker := client.New(ts.URL, wTok)
 
-	run, err := s.store.CreateRun("acme", "ACME-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "ACME-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil || run == nil {
 		t.Fatalf("create run: %v", err)
 	}
-	if l, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil); err != nil || l == nil {
+	if l, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil, store.Yield{}); err != nil || l == nil {
 		t.Fatalf("lease: %v %v", l, err)
 	}
 	wait := func(visit string) {
 		t.Helper()
-		if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "spec",
+		if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "spec",
 			WaitingFor: "approval", State: []byte(`{"visits":{"spec":` + visit + `},"review":{"key":"spec#` + visit + `","changes":true}}`)}); err != nil {
 			t.Fatal(err)
 		}
@@ -258,7 +259,7 @@ func TestDecisionRequestChanges(t *testing.T) {
 		{"approval", `{"visits":{"spec":1},"review":{"key":"spec#1","changes":false}}`},
 		{"approval", `{"visits":{"spec":1}}`},
 	} {
-		if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "spec",
+		if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "spec",
 			WaitingFor: st.waiting, State: []byte(st.state)}); err != nil {
 			t.Fatal(err)
 		}
