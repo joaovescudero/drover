@@ -67,8 +67,11 @@ func TestIngestResultGeneratedTitle(t *testing.T) {
 	if len(runs) != 1 || runs[0].TaskTitle != "Generated title" || runs[0].ID != in.RunID {
 		t.Fatalf("runs = %+v", runs)
 	}
-	if code, _ := e.post("w1", auto.ID, res); code != 409 {
+	if code, _ := e.post("w1", auto.ID, res); code != 204 {
 		t.Fatalf("resend: %d", code)
+	}
+	if runs := e.runs("acme"); len(runs) != 1 {
+		t.Fatalf("runs after resend = %+v", runs)
 	}
 
 	typed, _ := e.s.store.CreateInboxIngest("acme", "Typed", "b", nil, false)

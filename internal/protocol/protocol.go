@@ -312,13 +312,14 @@ const (
 )
 
 type ProcessError struct {
-	Kind    string    `json:"kind"`
-	Project string    `json:"project,omitempty"`
-	Op      string    `json:"op"`
-	Message string    `json:"message"`
-	Count   int       `json:"count"`
-	FirstAt time.Time `json:"first_at"`
-	LastAt  time.Time `json:"last_at"`
+	Kind     string    `json:"kind"`
+	Project  string    `json:"project,omitempty"`
+	Op       string    `json:"op"`
+	IngestID string    `json:"ingest_id,omitempty"`
+	Message  string    `json:"message"`
+	Count    int       `json:"count"`
+	FirstAt  time.Time `json:"first_at"`
+	LastAt   time.Time `json:"last_at"`
 }
 
 type Control struct {

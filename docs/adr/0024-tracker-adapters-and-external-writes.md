@@ -32,6 +32,10 @@ Issue creation and reads:
 - Creation is best-effort once the issue exists: failures of
   `Jira.uploadAttachments` and partial `gh` failures only warn, so a retry
   never creates a duplicate issue.
+- Issues are never deleted. A duplicate created for an ingest whose claim was
+  lost is commented and closed instead
+  ([ADR 10](0010-worker-api-and-job-delivery.md)); `task_comments` and
+  `task_status` still apply to it.
 - GitHub's REST API cannot upload images, so `GitHubIssues.createWithGH` uses
   `gh issue create --attach` (detected at run time) and treats a printed URL as
   success even on a non-zero exit.
