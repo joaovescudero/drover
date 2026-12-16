@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 const (
@@ -27,8 +29,8 @@ const (
 )
 
 const (
-	EnvSandbox    = "sandbox"
-	EnvProduction = "production"
+	EnvSandbox    = protocol.DeviceEnvSandbox
+	EnvProduction = protocol.DeviceEnvProduction
 )
 
 const (
