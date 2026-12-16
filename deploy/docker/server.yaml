@@ -33,12 +33,10 @@ projects_source:
 admin_token: osenv:DROVER_ADMIN_TOKEN
 
 # worker id -> token. The id is what project.yaml `hosts:` refers to.
-# One env var per worker (in .env / Dokploy Environment). Alternative:
+# One env var per worker (in .env or the platform's environment). Alternative:
 # file:/config/workers/<id>.token (./workers, readable by uid 10001).
 workers:
   mac: osenv:DROVER_WORKER_MAC_TOKEN
-  ai-machine: osenv:DROVER_WORKER_AI_MACHINE_TOKEN
-  vultr-1: osenv:DROVER_WORKER_VULTR_1_TOKEN
 
 # Worker binaries baked into the image (Dockerfile); workers update themselves
 # from them. Default /usr/local/share/drover/workers; "" turns it off.

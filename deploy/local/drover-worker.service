@@ -1,4 +1,4 @@
-# systemd user unit for a Linux worker host (e.g. ai-machine).
+# systemd user unit for a Linux worker host.
 #
 #   mkdir -p ~/bin ~/.config/systemd/user
 #   cp bin/drover-linux-amd64 ~/bin/drover        # or make build
