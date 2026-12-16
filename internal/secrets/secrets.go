@@ -116,17 +116,42 @@ func (r *Resolver) Redact(s string) string {
 			vals = append(vals, v)
 		}
 	}
-	slices.SortFunc(vals, func(a, b string) int {
-		if c := cmp.Compare(len(b), len(a)); c != 0 {
-			return c
-		}
-		return strings.Compare(a, b)
-	})
+	slices.Sort(vals)
 	vals = slices.Compact(vals)
+	type span struct{ start, end int }
+	var spans []span
 	for _, v := range vals {
-		s = strings.ReplaceAll(s, v, "***")
+		for i := 0; ; {
+			j := strings.Index(s[i:], v)
+			if j < 0 {
+				break
+			}
+			spans = append(spans, span{i + j, i + j + len(v)})
+			i += j + 1
+		}
 	}
-	return s
+	if len(spans) == 0 {
+		return s
+	}
+	slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a.start, b.start) })
+	var b strings.Builder
+	b.Grow(len(s))
+	prev := 0
+	cur := spans[0]
+	for _, sp := range spans[1:] {
+		if sp.start < cur.end {
+			cur.end = max(cur.end, sp.end)
+			continue
+		}
+		b.WriteString(s[prev:cur.start])
+		b.WriteString("***")
+		prev = cur.end
+		cur = sp
+	}
+	b.WriteString(s[prev:cur.start])
+	b.WriteString("***")
+	b.WriteString(s[cur.end:])
+	return b.String()
 }
 
 var (
