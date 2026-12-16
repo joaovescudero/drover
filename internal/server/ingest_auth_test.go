@@ -456,8 +456,8 @@ func TestWorkerIngestProcessError(t *testing.T) {
 	var reports []errorReport
 	e.s.onReport = func(r errorReport) { reports = append(reports, r) }
 	b, _ := json.Marshal([]protocol.ProcessError{
-		{Kind: "ingest", Project: "acme", Op: "orphan_task", IngestID: "in-9", Message: "ingest in-9: orphan T-1", Count: 1},
-		{Kind: "process", Project: "acme", Op: "heartbeat", Message: "down", Count: 5},
+		{Kind: protocol.ProcessErrorIngest, Project: "acme", Op: "orphan_task", IngestID: "in-9", Message: "ingest in-9: orphan T-1", Count: 1},
+		{Kind: protocol.ProcessErrorProcess, Project: "acme", Op: "heartbeat", Message: "down", Count: 5},
 	})
 	req, _ := http.NewRequest("POST", e.ts.URL+"/api/worker/errors", bytes.NewReader(b))
 	req.Header.Set("Authorization", "Bearer "+e.toks["w1"])

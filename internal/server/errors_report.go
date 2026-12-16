@@ -234,7 +234,7 @@ func (s *Server) reportRunFailure(runID, worker string, u protocol.RunUpdate) {
 
 func (s *Server) reportProcessError(worker string, pe protocol.ProcessError) {
 	kind := reportProcess
-	if pe.Kind == reportIngest {
+	if pe.Kind == protocol.ProcessErrorIngest {
 		kind = reportIngest
 	}
 	s.report(errorReport{Kind: kind, Project: pe.Project, IngestID: pe.IngestID, Worker: worker, Op: pe.Op, Message: pe.Message,
