@@ -1286,6 +1286,18 @@ func (s *Store) RenewIngests(workerID string, ids []string) error {
 	return err
 }
 
+func (s *Store) RenewIngestClaim(id, workerID string) error {
+	res, err := s.db.Exec(`UPDATE ingests SET updated_at=? WHERE id=? AND worker_id=? AND status='processing'`,
+		time.Now().UnixMilli(), id, workerID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("ingest %s not claimed by %s: %w", id, workerID, ErrNotFound)
+	}
+	return nil
+}
+
 func (s *Store) FinishIngest(id, workerID, taskKey, taskURL, runID, errMsg string) error {
 	return s.finishIngest(id, workerID, taskKey, taskURL, runID, errMsg, "")
 }
