@@ -10,8 +10,8 @@ services:
     build:
       context: ${DROVER_REPO:-../..}
       args:
-        VERSION: ${VERSION:-v0.2.0} # x-release-please-version
-    image: drover:${VERSION:-v0.2.0} # x-release-please-version
+        VERSION: ${VERSION:-v0.2.1} # x-release-please-version
+    image: drover:${VERSION:-v0.2.1} # x-release-please-version
     restart: unless-stopped
     env_file:
       - path: ${DROVER_REPO:-../..}/deploy/docker/.env   # plain VPS: cp .env.example .env
