@@ -40,8 +40,12 @@ Worker side:
 
 - `HeartbeatRequest.AutopilotCycles`, `ActiveIngests` and `ActiveCloses` renew
   those claims on every heartbeat. A worker that stops heartbeating loses them.
-- `Worker.postResult` retries only temporary failures (transport errors, 5xx,
-  429) with linear backoff. Each attempt uses a context not derived from the
+- `retryResult` in `internal/worker/result.go` is the one retry loop for
+  results: it retries only temporary failures (transport errors, 5xx, 429)
+  with linear backoff and stops at once on success, 409 and any other 4xx.
+  `resultBackoff` resolves the backoff unit.
+- `Worker.postResult` uses `retryResult` with `resultAttempts`; the caller's
+  context stops the waits. Each attempt uses a context not derived from the
   caller's, so a stopping worker still reports.
 - While it retries, the job stays in the `ingesting`/`closing` set so the
   heartbeat keeps renewing its claim. `processIngest` puts every ingest of a
@@ -62,8 +66,9 @@ Worker side:
   task key. The ingest itself is not marked failed.
 - Events are sent before the result.
 - `reporter.Update` holds terminal updates back; `reporter.finalize` sends them
-  once, with the failure classification and a redacted message, retrying up to
-  `finalizeAttempts` times and ignoring shutdown.
+  once, with the failure classification and a redacted message, through
+  `retryResult` with `finalizeAttempts` and a background context, so shutdown
+  does not stop it.
 - `startRun` never starts a second execution of a run already active on this
   host.
 - On shutdown, runs are left `running`, so their lease expires and the server
