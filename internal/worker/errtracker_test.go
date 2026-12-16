@@ -120,6 +120,47 @@ func TestErrTrackerFlushAfterReconnect(t *testing.T) {
 	}
 }
 
+func TestErrTrackerFlushKeepsReportsOn404(t *testing.T) {
+	var mu sync.Mutex
+	status := http.StatusNotFound
+	var got []protocol.ProcessError
+	posts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		posts++
+		if status != http.StatusNoContent {
+			w.WriteHeader(status)
+			return
+		}
+		var list []protocol.ProcessError
+		json.NewDecoder(r.Body).Decode(&list)
+		got = append(got, list...)
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	api := client.New(srv.URL, strings.Repeat("t", 20))
+	tr := newErrTracker(quietLog(), nil)
+	tr.fail("bundle", "acme", "invalid bundle")
+	tr.fail("bundle", "beta", "invalid bundle")
+	for i := 0; i < 3; i++ {
+		tr.flush(context.Background(), api)
+	}
+	mu.Lock()
+	if posts != 3 || len(got) != 0 {
+		t.Fatalf("posts=%d got=%+v", posts, got)
+	}
+	status = http.StatusNoContent
+	mu.Unlock()
+	tr.flush(context.Background(), api)
+	tr.flush(context.Background(), api)
+	mu.Lock()
+	defer mu.Unlock()
+	if posts != 4 || len(got) != 2 || got[0].Project != "acme" || got[1].Project != "beta" {
+		t.Fatalf("posts=%d sent=%+v", posts, got)
+	}
+}
+
 func TestRedaction(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "secrets"), 0o700)
