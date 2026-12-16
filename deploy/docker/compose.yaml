@@ -27,7 +27,7 @@ services:
       - "${BIND_ADDR:-127.0.0.1}:${PORT:-7420}:7420"
     volumes:
       - drover-data:/data
-      - ./server.yaml:/config/server.yaml:ro
+      - ${SERVER_CONFIG:-./server.yaml}:/config/server.yaml:ro   # your own server.yaml (Dokploy: a File Mount)
       - ./workers:/config/workers:ro
       - ${PROJECTS_DIR:-../../projects}:/projects:ro
       # web dashboard: a drover-ui checkout's web/ folder (set web_dir: /web in server.yaml)
@@ -61,5 +61,7 @@ services:
 
 volumes:
   drover-data:
+    # DATA_VOLUME: use an existing volume (e.g. one from an earlier deploy) as is
+    name: ${DATA_VOLUME:-${COMPOSE_PROJECT_NAME:-drover}_drover-data}
   caddy-data:
   caddy-config:

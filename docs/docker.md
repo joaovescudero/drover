@@ -77,8 +77,14 @@ The same `compose.yaml` runs on Dokploy (Traefik does the HTTPS):
    `projects/<id>/` there (re-read within 15s, no redeploy; an id that exists
    in both uses the host's). A push to the configs repo reaches the server
    on its own (see [Projects from an external source](project-sources.md#projects-from-an-external-source)).
+   **Own `server.yaml`** (your configs repo, workers, error reports): add it
+   under **Advanced → Mounts → File Mount** (e.g. mount path `server.yaml`) and
+   set `SERVER_CONFIG` in the Environment to its absolute path on the host,
+   `/etc/dokploy/compose/<app name>/files/server.yaml`. The
+   `osenv:` names it uses must be in the Environment. Changing it: redeploy.
 5. Deploy. Data lives in the `drover-data` volume, which survives
-   redeploys. Do not increase replicas (SQLite).
+   redeploys. To keep the data of an earlier deploy whose volume has another
+   name, set `DATA_VOLUME` to that volume's full name (`docker volume ls`). Do not increase replicas (SQLite).
 6. **Deploy only releases**: in the service's autodeploy settings, trigger on
    **tag** instead of push. Each release tag (`vX.Y.Z`, see
    [CONTRIBUTING](../CONTRIBUTING.md#commit-messages-and-releases)) builds and
