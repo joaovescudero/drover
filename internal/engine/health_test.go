@@ -94,9 +94,20 @@ func TestHealthRepairWaitsForStepsInUse(t *testing.T) {
 	}
 }
 
-func runHealthBlocked(t *testing.T, ctx context.Context, wait time.Duration) (e *Engine, flag string, name string, done chan error) {
+func waitForEvent(t *testing.T, rep *memReporter, substr string, timeout time.Duration) {
 	t.Helper()
-	e, _, _ = setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
+	deadline := time.Now().Add(timeout)
+	for !strings.Contains(strings.Join(rep.snapshot(), "\n"), substr) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no event containing %q after %s:\n%s", substr, timeout, strings.Join(rep.snapshot(), "\n"))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func runHealthBlocked(t *testing.T, ctx context.Context, wait time.Duration) (e *Engine, rep *memReporter, flag string, name string, done chan error) {
+	t.Helper()
+	e, rep, _ = setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	flag = filepath.Join(t.TempDir(), "repaired")
 	name = "net-" + t.Name()
 	e.Project.Health = []config.HealthCheck{{
@@ -116,14 +127,14 @@ func runHealthBlocked(t *testing.T, ctx context.Context, wait time.Duration) (e 
 		}
 		done <- err
 	}()
-	return e, flag, name, done
+	return e, rep, flag, name, done
 }
 
 func TestHealthRepairWaitRespectsCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, flag, _, done := runHealthBlocked(t, ctx, time.Hour)
-	time.Sleep(200 * time.Millisecond)
+	_, rep, flag, name, done := runHealthBlocked(t, ctx, time.Hour)
+	waitForEvent(t, rep, "health "+name+" failing", 10*time.Second)
 	cancel()
 	select {
 	case err := <-done:
@@ -140,7 +151,7 @@ func TestHealthRepairWaitRespectsCancel(t *testing.T) {
 
 func TestHealthRepairWaitHonoursWait(t *testing.T) {
 	start := time.Now()
-	e, flag, _, done := runHealthBlocked(t, context.Background(), 200*time.Millisecond)
+	e, _, flag, _, done := runHealthBlocked(t, context.Background(), 200*time.Millisecond)
 	select {
 	case err := <-done:
 		if err == nil || !isEnvFailure(err) || !IsStepFailure(err) {
@@ -165,9 +176,9 @@ func TestHealthRepairWaitHonoursWait(t *testing.T) {
 
 func TestHealthWaitingRepairDoesNotBlockReaders(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	_, _, name, done := runHealthBlocked(t, ctx, time.Hour)
+	_, firstRep, _, name, done := runHealthBlocked(t, ctx, time.Hour)
 	defer func() { cancel(); <-done }()
-	time.Sleep(200 * time.Millisecond)
+	waitForEvent(t, firstRep, "health "+name+" failing", 10*time.Second)
 	other, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	other.Project.Health = []config.HealthCheck{{Name: name, Check: "true", Steps: []string{"verify"}}}
 	res := make(chan error, 1)
