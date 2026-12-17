@@ -1,6 +1,8 @@
 # Worker: runs on each host. Connects outbound to the control plane only.
+# `drover pair <server-url> <code>` writes this file and worker.token for you
+# (code from `drover workers pair <id>` on the admin side); edit it afterwards.
 server: http://control-plane.tailnet:7420
-token: file:~/.drover/worker.token   # must match server.yaml workers.<id>
+token: file:~/.drover/worker.token   # paired token, or the one in server.yaml workers.<id>
 name: acme-mac
 data_dir: ~/.drover
 # Optional: serve only these projects even if the server allows more.

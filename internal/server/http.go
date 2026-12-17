@@ -56,6 +56,10 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("DELETE /api/projects/{id}/settings", s.adminAuth(s.hProjectSettings))
 	mux.Handle("POST /api/projects/{id}/ping", s.adminAuth(s.hPing))
 	mux.Handle("GET /api/workers", s.adminAuth(s.hWorkers))
+	mux.Handle("POST /api/workers/pairings", s.adminAuth(s.hCreatePairing))
+	mux.Handle("GET /api/workers/pairings", s.adminAuth(s.hPairings))
+	mux.Handle("DELETE /api/workers/{a}/{b}", s.adminAuth(s.hWorkerDelete))
+	mux.HandleFunc("POST /api/pair", s.hPair)
 	mux.Handle("PUT /api/workers/{id}/settings", s.adminAuth(s.hWorkerSettings))
 	mux.Handle("DELETE /api/workers/{id}/settings", s.adminAuth(s.hWorkerSettings))
 	mux.Handle("POST /api/workers/{id}/update", s.adminAuth(s.hForceUpdate))
@@ -122,6 +126,9 @@ func (s *Server) workerAuth(h http.HandlerFunc) http.Handler {
 			if subtle.ConstantTimeCompare([]byte(tok), []byte(t)) == 1 {
 				id = wid
 			}
+		}
+		if id == "" {
+			id = s.paired.lookup(tok)
 		}
 		if id == "" {
 			httpErr(w, http.StatusUnauthorized, "unauthorized")

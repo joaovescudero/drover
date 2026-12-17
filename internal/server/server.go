@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -56,6 +57,9 @@ type Server struct {
 	lastLAExpire    time.Time
 
 	push *pusher
+
+	paired    pairedTokens
+	pairLimit *rateLimiter
 }
 
 type options struct {
@@ -94,7 +98,7 @@ func New(cfg *Config, log *slog.Logger) (*Server, error) {
 	}
 	opts := defaultOptions()
 	s := &Server{cfg: cfg, log: log, admin: admin, workers: workers, creds: secrets.NewStatic("server", creds), opts: opts,
-		projects: map[string]projectEntry{}, push: pusher, hub: newHub(), stopping: make(chan struct{}), offlineChecked: opts.now(), src: src,
+		projects: map[string]projectEntry{}, push: pusher, pairLimit: newRateLimiter(pairRateLimit, pairRateWindow), hub: newHub(), stopping: make(chan struct{}), offlineChecked: opts.now(), src: src,
 		conflicts: newGraceReports[string](), feeReports: newGraceReports[reportKey](), configErrs: newGraceReports[reportKey]()}
 	st, err := store.Open(filepath.Join(cfg.DataDir, "drover.db"), store.Options{Now: func() time.Time { return s.opts.now() }, OnChange: s.hub.Notify})
 	if err != nil {
@@ -106,6 +110,10 @@ func New(cfg *Config, log *slog.Logger) (*Server, error) {
 		binDir = *cfg.WorkerBinariesDir
 	}
 	s.bins = loadBinaries(binDir, log)
+	if err := s.loadPairedTokens(); err != nil {
+		st.Close()
+		return nil, fmt.Errorf("load paired worker tokens: %w", err)
+	}
 	s.bootSource()
 	pending := s.loadProjects()
 	s.setupErrorReports()
@@ -173,6 +181,7 @@ func (s *Server) loop(ctx context.Context) {
 			now := s.opts.now()
 			s.markWorkersOffline(now)
 			s.pruneChanges()
+			s.gcPairings(now)
 			s.sweepDevices(now)
 			s.expireLiveActivities(now)
 			if ps, err := s.store.ExpireCycles(); err != nil {

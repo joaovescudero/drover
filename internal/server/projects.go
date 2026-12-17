@@ -77,33 +77,38 @@ func (s *Server) hProjectSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) saveProjectSettings(w http.ResponseWriter, id string, ps protocol.ProjectSettings) (protocol.ProjectSettings, bool) {
+	out, code, err := s.applyProjectSettings(id, ps)
+	if err != nil {
+		httpErr(w, code, err.Error())
+		return ps, false
+	}
+	return out, true
+}
+
+func (s *Server) applyProjectSettings(id string, ps protocol.ProjectSettings) (protocol.ProjectSettings, int, error) {
 	s.mu.RLock()
 	ent, ok := s.projects[id]
 	s.mu.RUnlock()
 	if !ok {
-		httpErr(w, 404, "unknown project "+id)
-		return ps, false
+		return ps, 404, errors.New("unknown project " + id)
 	}
 	if ent.base == nil {
 		msg := "project config is invalid on disk; fix project.yaml first"
 		if ent.err != nil {
 			msg += ": " + ent.err.Error()
 		}
-		httpErr(w, 409, msg)
-		return ps, false
+		return ps, 409, errors.New(msg)
 	}
 	if err := s.checkProjectSettings(ent.base, id, &ps); err != nil {
-		httpErr(w, 400, err.Error())
-		return ps, false
+		return ps, 400, err
 	}
 	out, err := s.store.SetProjectSettings(id, ps)
 	if err != nil {
-		httpErr(w, 500, err.Error())
-		return ps, false
+		return ps, 500, err
 	}
 	s.log.Info("project settings saved", "project", id, "version", out.Version)
 	s.reloadProject(id)
-	return out, true
+	return out, 0, nil
 }
 
 type projectEntry struct {
@@ -375,18 +380,18 @@ func (s *Server) checkBundle(b *config.Bundle, id string) error {
 }
 
 func (s *Server) checkHosts(b *config.Bundle) error {
-	known := func(w string) bool { _, ok := s.cfg.Workers[w]; return ok }
+	known := s.knownWorker
 	if err := config.CheckHosts(b.Project.Hosts, known); err != nil {
-		return fmt.Errorf("hosts: %w (server.yaml workers)", err)
+		return fmt.Errorf("hosts: %w (server.yaml workers or paired workers)", err)
 	}
 	for _, h := range b.Project.Health {
 		if err := config.CheckHosts(h.Hosts, known); err != nil {
-			return fmt.Errorf("health %s: %w (server.yaml workers)", h.Name, err)
+			return fmt.Errorf("health %s: %w (server.yaml workers or paired workers)", h.Name, err)
 		}
 	}
 	for _, h := range b.Project.HostSetup {
 		if err := config.CheckHosts(h.Hosts, known); err != nil {
-			return fmt.Errorf("host_setup %s: %w (server.yaml workers)", h.Name, err)
+			return fmt.Errorf("host_setup %s: %w (server.yaml workers or paired workers)", h.Name, err)
 		}
 	}
 	return nil

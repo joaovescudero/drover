@@ -84,7 +84,11 @@ type Worker struct {
 	AutoUpdate    bool           `json:"auto_update"`
 	ServerVersion string         `json:"server_version,omitempty"`
 	ServerSHA256  string         `json:"server_sha256,omitempty"`
+	Source        string         `json:"source,omitempty"`
+	Revoked       bool           `json:"revoked,omitempty"`
 }
+
+const WorkerSourcePaired = "paired"
 
 const (
 	WorkerUpdated  = "up_to_date"
@@ -853,6 +857,52 @@ const (
 	StreamRun      = "run"
 	StreamQueue    = "queue"
 	StreamWorker   = "worker"
+	StreamPairing  = "pairing"
 )
 
 func StepErrorPrefix(stepID string) string { return "step " + stepID + ": " }
+
+type PairingRequest struct {
+	WorkerID string   `json:"worker_id"`
+	Projects []string `json:"projects"`
+	TTL      string   `json:"ttl,omitempty"`
+}
+
+type PairingResponse struct {
+	ID        string    `json:"id"`
+	Code      string    `json:"code"`
+	WorkerID  string    `json:"worker_id"`
+	Projects  []string  `json:"projects"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+const (
+	PairingPending   = "pending"
+	PairingUsed      = "used"
+	PairingExpired   = "expired"
+	PairingCancelled = "cancelled"
+)
+
+type PairingInfo struct {
+	ID        string     `json:"id"`
+	WorkerID  string     `json:"worker_id"`
+	Projects  []string   `json:"projects"`
+	Status    string     `json:"status"`
+	Attempts  int        `json:"attempts"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	CreatedAt time.Time  `json:"created_at"`
+	UsedAt    *time.Time `json:"used_at,omitempty"`
+}
+
+type PairRedeemRequest struct {
+	Code     string `json:"code"`
+	Hostname string `json:"hostname"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+}
+
+type PairRedeemResponse struct {
+	WorkerID string   `json:"worker_id"`
+	Token    string   `json:"token"`
+	Projects []string `json:"projects"`
+}

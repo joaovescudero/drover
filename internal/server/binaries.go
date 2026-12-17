@@ -162,7 +162,7 @@ func (s *Server) decorateUpdate(w *protocol.Worker) {
 
 func (s *Server) hForceUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := s.cfg.Workers[id]; !ok {
+	if !s.knownWorker(id) {
 		httpErr(w, 404, "unknown worker "+id)
 		return
 	}

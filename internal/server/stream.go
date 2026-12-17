@@ -78,9 +78,10 @@ func parseCursor(s string) (streamCursor, bool) {
 }
 
 var streamEventFor = map[string]string{
-	store.ChangeRun:    protocol.StreamRun,
-	store.ChangeQueue:  protocol.StreamQueue,
-	store.ChangeWorker: protocol.StreamWorker,
+	store.ChangeRun:     protocol.StreamRun,
+	store.ChangeQueue:   protocol.StreamQueue,
+	store.ChangeWorker:  protocol.StreamWorker,
+	store.ChangePairing: protocol.StreamPairing,
 }
 
 func sseMessage(event string, cur *streamCursor, data []byte) []byte {
@@ -374,6 +375,15 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 			if w, ok := workers[k.id]; ok {
 				payload[k] = w
 			}
+		case store.ChangePairing:
+			p, err := s.store.Pairing(k.id)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			payload[k] = p
 		}
 	}
 	s.runListView(runs...)

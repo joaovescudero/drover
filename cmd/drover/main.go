@@ -23,6 +23,11 @@ Roles:
                                        log the project's AI provider in on this host
                                        (separate Claude subscription per project; with -c,
                                        where the worker looks: data_dir, ai.config_dir)
+  pair    <server-url> <code> [-c ~/.drover/worker.yaml] [--force]
+                                       connect this host as a new worker with a pairing code
+                                       (from drover workers pair): writes worker.yaml and
+                                       worker.token (0600) next to it; never overwrites them
+                                       without --force
   token                                generate a random token
   version                              print the binary version (also --version, -v)
 
@@ -43,7 +48,14 @@ CLI (env DROVER_URL, DROVER_TOKEN):
   workers <id> [--set key=value...|--reset|--json|--apply file.json]
 ` + wrapHelp("show a worker, override worker.yaml from the server ("+
 	strings.Join(config.Keys(protocol.WorkerSettings{}), ", ")+"; projects=a,b|all|yaml; value \"yaml\" drops one override), "+
-	"reset all overrides, print settings as JSON or replace them from a file (skills and mcp_servers are edited this way)") + `  workers update <id>                  update the worker's binary now (from this server),
+	"reset all overrides, print settings as JSON or replace them from a file (skills and mcp_servers are edited this way)") + `  workers pair <id> [--projects a,b] [--ttl 10m]
+                                       create a single-use pairing code (XXXX-XXXX, default
+                                       10m, max 1h) for a new worker; prints the drover pair
+                                       command to run on the new host
+  workers pairings [cancel <pairing-id>]
+                                       list pending pairing codes, or cancel one
+  workers revoke <id>                  revoke a paired worker's token (next request: 401)
+  workers update <id>                  update the worker's binary now (from this server),
                                        interrupting executing runs (they resume after the
                                        restart); works with auto_update off too
   runs [-p project] [-s status]        list runs
@@ -128,6 +140,8 @@ func main() {
 		err = validate(args)
 	case "login":
 		err = login(args)
+	case "pair":
+		err = pairMain(args)
 	case "token":
 		b := make([]byte, 24)
 		rand.Read(b)

@@ -515,6 +515,8 @@ type Bundle struct {
 
 var idRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,40}$`)
 
+func ValidID(id string) bool { return idRe.MatchString(id) }
+
 var warnedSettingsFile atomic.Bool
 
 func LoadBundle(fsys fs.FS) (*Bundle, error) {

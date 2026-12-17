@@ -5,7 +5,7 @@
 ```bash
 make build                       # bin/drover
 bin/drover version        # checks the binary's version
-bin/drover token          # generate: admin + 1 per worker
+bin/drover token          # generate the admin token
 ```
 
 **Control plane** (one machine reachable by the workers — use Tailscale or a
@@ -13,7 +13,7 @@ TLS proxy in front):
 
 ```bash
 mkdir -p /srv/drover && cp -r examples/projects examples/server.yaml /srv/drover/
-# edit projects/*/project.yaml (Jira sites, repos, hosts) and server.yaml (worker tokens)
+# edit projects/*/project.yaml (Jira sites, repos, hosts) and server.yaml
 export DROVER_ADMIN_TOKEN=...
 bin/drover validate /srv/drover/projects
 bin/drover server -c /srv/drover/server.yaml
@@ -26,12 +26,42 @@ The server alone is API-only. For the web dashboard, clone
 Docker, mount that folder at `/web` (see `deploy/docker/compose.yaml`) and set
 `web_dir: /web`.
 
-**Each worker host**:
+**Each worker host**: pair it with a single-use code. On a machine with the
+admin token:
+
+```bash
+export DROVER_URL=http://control-plane.tailnet:7420 DROVER_TOKEN=<admin>
+bin/drover workers pair acme-mac --projects acme      # prints XXXX-XXXX and the command below
+```
+
+On the new host (no restart of the control plane):
+
+```bash
+bin/drover pair http://control-plane.tailnet:7420 XXXX-XXXX
+# writes ~/.drover/worker.yaml and ~/.drover/worker.token (0600); -c picks another path,
+# --force overwrites existing files
+```
+
+The code expires in 10 minutes (`--ttl`, up to 1h), works once and dies after
+5 wrong attempts on the server. If a project has `hosts:`, the new worker is
+added to its `hosts` override. `drover workers pairings` lists pending codes and
+`drover workers revoke <id>` cuts a paired worker off. The token travels in the
+response, so use a tailnet or HTTPS. `/api/pair` allows 10 requests per minute
+per client IP; behind a reverse proxy every client shares the proxy's IP. See
+[ADR 0030](adr/0030-worker-pairing-e2e-credential-transfer-and-remote-claude-login.md).
+
+Manual alternative (needs a control plane restart): generate a token with
+`bin/drover token`, add it to `server.yaml` under `workers: <id>: file:...`,
+restart the server and, on the worker host:
 
 ```bash
 cp examples/worker.yaml ~/.drover/worker.yaml       # server, name, projects
 echo '<worker token>' > ~/.drover/worker.token && chmod 600 ~/.drover/worker.token
+```
 
+Then, on either path:
+
+```bash
 # project secrets (only on this host)
 cat > ~/.drover/secrets/acme.env <<'EOF'
 JIRA_EMAIL=you@company.com

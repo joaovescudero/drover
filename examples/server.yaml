@@ -37,6 +37,9 @@ admin_token: osenv:DROVER_ADMIN_TOKEN   # dashboard + CLI
 
 # worker id -> token. The id is what project.yaml `hosts:` refers to.
 # Each worker must have its own token, different from admin_token.
+# Optional: `drover workers pair <id>` connects a worker without listing it
+# here or restarting (paired workers live in the database). An id here wins
+# over a paired one.
 workers:
   acme-mac: file:/etc/drover/workers/acme-mac.token
   globex-host: file:/etc/drover/workers/globex-host.token
