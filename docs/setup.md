@@ -69,6 +69,7 @@ JIRA_TOKEN=...            # https://id.atlassian.com/manage-profile/security/api
 GITHUB_TOKEN=ghp_...      # PAT with access to the repos
 EOF
 chmod 600 ~/.drover/secrets/acme.env
+#   or copy it, end-to-end encrypted, from a worker that already has it (see below)
 
 # login for THIS company's Claude subscription (stays isolated in <data>/projects/acme/claude)
 # -c uses the worker's data_dir and the project's ai.config_dir/ai.binary; without it, ~/.drover
@@ -78,6 +79,27 @@ bin/drover login acme -c ~/.drover/worker.yaml
 
 bin/drover worker -c ~/.drover/worker.yaml
 ```
+
+To copy a project's secrets from another worker instead of writing the file by
+hand (both workers must be assigned to their project):
+
+```bash
+# on the new host (destination): prints the transfer id and a fingerprint XXXX-XXXX-XXXX, then waits
+bin/drover secrets request acme --from old-host/acme -c ~/.drover/worker.yaml
+# on old-host (source): list the requests, check that the fingerprint matches EXACTLY, answer y
+bin/drover secrets pending -c ~/.drover/worker.yaml
+bin/drover secrets send <transfer-id> -c ~/.drover/worker.yaml
+```
+
+The file arrives byte for byte, mode 0600; the control plane only relays
+ciphertext. `--only K1,K2` copies some keys, `--from host/other-project` seeds
+a different project (also on the same host), and an existing `.env` needs
+`--force` (replace) or `--merge` (update only the received keys). `KEY=!cmd`
+lines are copied as text and never run during the transfer. Compare the whole
+fingerprint: it is what stops a compromised control plane from reading the
+secrets. Requests expire after 10 minutes. A running worker uses the new file
+after its next project config reload or a restart. See
+[ADR 0030](adr/0030-worker-pairing-e2e-credential-transfer-and-remote-claude-login.md).
 
 Globex uses `BITBUCKET_EMAIL` + `BITBUCKET_TOKEN` (Atlassian API token with
 repository and pull request scopes); Initech uses `GITHUB_TOKEN`.

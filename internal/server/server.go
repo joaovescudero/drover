@@ -182,6 +182,7 @@ func (s *Server) loop(ctx context.Context) {
 			s.markWorkersOffline(now)
 			s.pruneChanges()
 			s.gcPairings(now)
+			s.gcSecretTransfers(now)
 			s.sweepDevices(now)
 			s.expireLiveActivities(now)
 			if ps, err := s.store.ExpireCycles(); err != nil {

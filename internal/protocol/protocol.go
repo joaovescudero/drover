@@ -850,14 +850,15 @@ type PingQueued struct {
 }
 
 const (
-	StreamHello    = "hello"
-	StreamReset    = "reset"
-	StreamProjects = "projects"
-	StreamEvent    = "event"
-	StreamRun      = "run"
-	StreamQueue    = "queue"
-	StreamWorker   = "worker"
-	StreamPairing  = "pairing"
+	StreamHello          = "hello"
+	StreamReset          = "reset"
+	StreamProjects       = "projects"
+	StreamEvent          = "event"
+	StreamRun            = "run"
+	StreamQueue          = "queue"
+	StreamWorker         = "worker"
+	StreamPairing        = "pairing"
+	StreamSecretTransfer = "secret_transfer"
 )
 
 func StepErrorPrefix(stepID string) string { return "step " + stepID + ": " }
@@ -905,4 +906,47 @@ type PairRedeemResponse struct {
 	WorkerID string   `json:"worker_id"`
 	Token    string   `json:"token"`
 	Projects []string `json:"projects"`
+}
+
+type SecretTransferRequest struct {
+	SrcWorker  string   `json:"src_worker"`
+	SrcProject string   `json:"src_project"`
+	DstProject string   `json:"dst_project"`
+	Keys       []string `json:"keys"`
+	Pubkey     string   `json:"pubkey"`
+}
+
+const (
+	SecretTransferPending   = "pending"
+	SecretTransferSent      = "sent"
+	SecretTransferDelivered = "delivered"
+	SecretTransferExpired   = "expired"
+	SecretTransferRejected  = "rejected"
+	SecretTransferCancelled = "cancelled"
+)
+
+type SecretTransfer struct {
+	ID         string    `json:"id"`
+	SrcWorker  string    `json:"src_worker"`
+	SrcProject string    `json:"src_project"`
+	DstWorker  string    `json:"dst_worker"`
+	DstProject string    `json:"dst_project"`
+	Keys       []string  `json:"keys"`
+	Pubkey     string    `json:"pubkey,omitempty"`
+	Ciphertext string    `json:"ciphertext,omitempty"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+func (t SecretTransfer) Final() bool {
+	return t.Status != SecretTransferPending && t.Status != SecretTransferSent
+}
+
+type SecretTransferPayload struct {
+	Ciphertext string `json:"ciphertext"`
+}
+
+type SecretTransferAck struct {
+	OK bool `json:"ok"`
 }

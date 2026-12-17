@@ -73,7 +73,7 @@ type activeRun struct {
 }
 
 func New(cfg *Config, log *slog.Logger) (*Worker, error) {
-	api, err := cfg.client()
+	api, err := cfg.APIClient()
 	if err != nil {
 		return nil, err
 	}

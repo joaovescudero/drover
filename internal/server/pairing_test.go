@@ -21,6 +21,7 @@ import (
 	"github.com/joaovescudero/drover/internal/client"
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 	"github.com/joaovescudero/drover/internal/worker"
 )
 
@@ -435,11 +436,11 @@ func TestPairingCodeFormat(t *testing.T) {
 		}
 		seen[c] = true
 		for _, r := range c {
-			if !strings.ContainsRune(pairCodeAlphabet, r) {
+			if !strings.ContainsRune(textutil.Crockford, r) {
 				t.Fatalf("code %q has %q", c, r)
 			}
 		}
-		if normalizeCode(strings.ToLower(displayCode(c))) != c {
+		if normalizeCode(strings.ToLower(textutil.GroupCode(c))) != c {
 			t.Fatalf("normalize %q", c)
 		}
 	}

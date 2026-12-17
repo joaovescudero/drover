@@ -44,3 +44,17 @@ func TestFirstLine(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestGroupCode(t *testing.T) {
+	for in, want := range map[string]string{
+		"ABCD2345":     "ABCD-2345",
+		"ABCD2345WXYZ": "ABCD-2345-WXYZ",
+		"ABC":          "ABC",
+		"":             "",
+		"ABCDE":        "ABCDE",
+	} {
+		if got := GroupCode(in); got != want {
+			t.Errorf("GroupCode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

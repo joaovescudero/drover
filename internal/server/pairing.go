@@ -24,7 +24,6 @@ import (
 )
 
 const (
-	pairCodeAlphabet  = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 	pairCodeLen       = 8
 	pairDefaultTTL    = 10 * time.Minute
 	pairMinTTL        = time.Minute
@@ -159,16 +158,9 @@ func newPairingCode() (string, error) {
 	}
 	out := make([]byte, pairCodeLen)
 	for i, v := range b {
-		out[i] = pairCodeAlphabet[int(v)%len(pairCodeAlphabet)]
+		out[i] = textutil.Crockford[int(v)%len(textutil.Crockford)]
 	}
 	return string(out), nil
-}
-
-func displayCode(code string) string {
-	if len(code) != pairCodeLen {
-		return code
-	}
-	return code[:4] + "-" + code[4:]
 }
 
 func normalizeCode(s string) string {
@@ -293,7 +285,7 @@ func (s *Server) hCreatePairing(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("worker pairing created", "pairing", info.ID, "worker", info.WorkerID, "projects", info.Projects, "expires_at", info.ExpiresAt)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		json.NewEncoder(w).Encode(protocol.PairingResponse{ID: info.ID, Code: displayCode(code), WorkerID: info.WorkerID,
+		json.NewEncoder(w).Encode(protocol.PairingResponse{ID: info.ID, Code: textutil.GroupCode(code), WorkerID: info.WorkerID,
 			Projects: info.Projects, ExpiresAt: info.ExpiresAt})
 		return
 	}
