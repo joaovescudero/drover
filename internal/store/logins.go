@@ -29,6 +29,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS remote_logins_active ON remote_logins(worker_i
   WHERE status IN ('pending','starting','awaiting_code','verifying');
 `}
 
+const createLoginAttempts = 3
+
 type ActiveLoginError struct{ ID string }
 
 func (e *ActiveLoginError) Error() string { return "a remote login is already active: " + e.ID }
@@ -71,6 +73,22 @@ func (s *Store) activeLogin(db queryer, worker, project string) (string, error) 
 }
 
 func (s *Store) CreateLogin(worker, project, mode string) (protocol.RemoteLogin, error) {
+	for attempt := 1; ; attempt++ {
+		l, err := s.insertLogin(worker, project, mode)
+		if !isUnique(err) || attempt == createLoginAttempts {
+			return l, err
+		}
+		id, lerr := s.activeLogin(s.db, worker, project)
+		if lerr != nil {
+			return l, lerr
+		}
+		if id != "" {
+			return l, &ActiveLoginError{ID: id}
+		}
+	}
+}
+
+func (s *Store) insertLogin(worker, project, mode string) (protocol.RemoteLogin, error) {
 	now := s.now().UnixMilli()
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -93,9 +111,6 @@ func (s *Store) CreateLogin(worker, project, mode string) (protocol.RemoteLogin,
 	id := newSecretTransferID()
 	if _, err := tx.Exec(`INSERT INTO remote_logins (id, worker_id, project, mode, status, expires_at, created_at, updated_at)
 		VALUES (?,?,?,?,?,?,?,?)`, id, worker, project, mode, protocol.LoginPending, now+protocol.LoginTimeout.Milliseconds(), now, now); err != nil {
-		if isUnique(err) {
-			return protocol.RemoteLogin{}, &ActiveLoginError{}
-		}
 		return protocol.RemoteLogin{}, err
 	}
 	if err := s.recordChange(tx, ChangeRemoteLogin, id); err != nil {

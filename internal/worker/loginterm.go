@@ -13,6 +13,7 @@ const loginOutputMax = 256 << 10
 var (
 	claudeURLRe    = regexp.MustCompile(`https://claude\.ai/\S+`)
 	anyURLRe       = regexp.MustCompile(`https://[^\s]+`)
+	endedURLRe     = regexp.MustCompile(`(https://\S+)\s`)
 	oauthTokenRe   = regexp.MustCompile(`sk-ant-oat01-[A-Za-z0-9_-]+`)
 	codeRejectedRe = regexp.MustCompile(`(?i)oauth error|wasn't accepted|full code|invalid code|press enter to retry`)
 	loginOKRe      = regexp.MustCompile(`(?i)login successful|logged in successfully|successfully logged in`)
@@ -97,7 +98,9 @@ func loginURL(text string, links []string) string {
 			cands = append(cands, l)
 		}
 	}
-	cands = append(cands, anyURLRe.FindAllString(text, -1)...)
+	for _, m := range endedURLRe.FindAllStringSubmatch(text, -1) {
+		cands = append(cands, m[1])
+	}
 	for _, c := range cands {
 		if u := claudeURLRe.FindString(c); u == c {
 			return c
@@ -109,6 +112,14 @@ func loginURL(text string, links []string) string {
 		}
 	}
 	return ""
+}
+
+func oauthToken(text string, complete bool) string {
+	loc := oauthTokenRe.FindStringIndex(text)
+	if loc == nil || (loc[1] == len(text) && !complete) {
+		return ""
+	}
+	return text[loc[0]:loc[1]]
 }
 
 type termBuffer struct {

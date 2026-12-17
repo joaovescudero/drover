@@ -46,7 +46,11 @@ if [ "$1" = "/login" ]; then
 fi
 if [ -f "$FAKE_LOGIN_DIR/nourl" ]; then sleep 30; exit 0; fi
 printf '\033]11;?\007\033[2GBrowser\033[10Gdidn'"'"'t\033[17Gopen?\r\n'
-printf '\033]8;id=x;` + fakeAuthURL + `\007` + fakeAuthURL + `\033]8;;\007\r\n'
+if [ -f "$FAKE_LOGIN_DIR/split" ]; then
+  printf 'https://claude.ai/oauth/auth'; sleep 1; printf 'orize?code=true&state=fake\r\n'
+else
+  printf '\033]8;id=x;` + fakeAuthURL + `\007` + fakeAuthURL + `\033]8;;\007\r\n'
+fi
 printf '\033[2GPaste\033[8Gcode\033[13Ghere\033[18Gif\033[21Gprompted\r\n\033[2G> '
 read -r code
 if [ "$code" = "` + fakeGoodCode + `" ]; then
@@ -56,7 +60,12 @@ if [ "$code" = "` + fakeGoodCode + `" ]; then
     echo "$cmd" > "$FAKE_LOGIN_DIR/exit"
     exit 0
   fi
-  printf '\033[2G\342\234\223 Long-lived authentication token created:\r\n\r\n\033[2G` + fakeToken + `\r\n'
+  printf '\033[2G\342\234\223 Long-lived authentication token created:\r\n\r\n\033[2G'
+  if [ -f "$FAKE_LOGIN_DIR/split" ]; then
+    printf 'sk-ant-oat01-TEST'; sleep 1; printf 'TOKEN_abc-123\r\n'
+  else
+    printf '` + fakeToken + `\r\n'
+  fi
   exit 0
 fi
 printf '\033[4GOAuth error: That code wasn'"'"'t accepted.\r\n\033[2GPress\033[8GEnter\033[14Gto\033[17Gretry\r\n'
@@ -364,5 +373,22 @@ func TestRemoteLoginInteractive(t *testing.T) {
 	}
 	if _, err := os.Stat(secrets.File(e.data, "acme")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf(".env written by /login: %v", err)
+	}
+}
+
+func TestRemoteLoginSplitOutput(t *testing.T) {
+	e := newLoginE2E(t, nil)
+	writeTestFile(t, filepath.Join(e.fake, "split"), "", 0o600)
+	l := e.start(t, "acme", "")
+	if l.URL != fakeAuthURL {
+		t.Fatalf("url cut short: %q", l.URL)
+	}
+	e.admin.SendLoginCode(context.Background(), l.ID, fakeGoodCode)
+	l = e.waitStatus(t, l.ID, protocol.LoginSucceeded, protocol.LoginFailed)
+	if l.Status != protocol.LoginSucceeded {
+		t.Fatalf("result %+v\n%s", l, e.wkLog.String())
+	}
+	if data, _ := os.ReadFile(secrets.File(e.data, "acme")); string(data) != "CLAUDE_OAUTH_TOKEN="+fakeToken+"\n" {
+		t.Fatalf(".env:\n%s", data)
 	}
 }

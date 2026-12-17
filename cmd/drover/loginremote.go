@@ -43,8 +43,18 @@ func loginRemoteMain(project, worker, mode string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	defer keepTerminal(os.Stdin)()
 	return remoteLogin(ctx, c, remoteLoginOpts{project: project, worker: worker, mode: mode, out: os.Stdout,
 		readCode: terminalCode(os.Stdin, os.Stdout), every: remoteLoginPoll})
+}
+
+func keepTerminal(in *os.File) (restore func()) {
+	fd := int(in.Fd())
+	state, err := term.GetState(fd)
+	if err != nil {
+		return func() {}
+	}
+	return func() { term.Restore(fd, state) }
 }
 
 func terminalCode(in *os.File, out io.Writer) func() (string, error) {

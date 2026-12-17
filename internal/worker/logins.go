@@ -323,14 +323,14 @@ func (s *loginSession) awaitCode(ctx context.Context) string {
 	}
 }
 
-func (s *loginSession) watch(ctx context.Context, mark int, check func(text string) bool) (bool, string) {
+func (s *loginSession) watch(ctx context.Context, mark int, check func(text string, exited bool) bool) (bool, string) {
 	p := s.proc
 	tick := time.NewTicker(loginCredsCheck)
 	defer tick.Stop()
 	exited := false
 	for {
 		text, _ := p.out.text(mark)
-		if check(text) {
+		if check(text, exited) {
 			return true, ""
 		}
 		if codeRejectedRe.MatchString(text) {
@@ -354,8 +354,8 @@ func (s *loginSession) watch(ctx context.Context, mark int, check func(text stri
 }
 
 func (s *loginSession) finishSetupToken(ctx context.Context, b *config.Bundle, mark int) (bool, string, string) {
-	found, msg := s.watch(ctx, mark, func(text string) bool {
-		s.token = oauthTokenRe.FindString(text)
+	found, msg := s.watch(ctx, mark, func(text string, exited bool) bool {
+		s.token = oauthToken(text, exited)
 		return s.token != ""
 	})
 	if !found {
@@ -406,7 +406,7 @@ func credsStamp(path string) string {
 
 func (s *loginSession) finishLogin(ctx context.Context, mark int, creds string) (bool, string, string) {
 	before := credsStamp(creds)
-	ok, msg := s.watch(ctx, mark, func(text string) bool {
+	ok, msg := s.watch(ctx, mark, func(text string, _ bool) bool {
 		if loginOKRe.MatchString(text) {
 			return true
 		}

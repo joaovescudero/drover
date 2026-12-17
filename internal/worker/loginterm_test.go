@@ -39,7 +39,7 @@ func TestLoginURL(t *testing.T) {
 	if got := loginURL(trust+"visit https://claude.ai/oauth/authorize?x=1 now", nil); got != "https://claude.ai/oauth/authorize?x=1" {
 		t.Errorf("text url %q", got)
 	}
-	if got := loginURL("go to https://auth.example.com/oauth/authorize?y", nil); got != "https://auth.example.com/oauth/authorize?y" {
+	if got := loginURL("go to https://auth.example.com/oauth/authorize?y\n", nil); got != "https://auth.example.com/oauth/authorize?y" {
 		t.Errorf("fallback %q", got)
 	}
 	if got := loginURL("", []string{"http://claude.ai/x", "https://bad link"}); got != "" {
@@ -78,5 +78,20 @@ func TestTermBufferKeepsTail(t *testing.T) {
 	b.wipe()
 	if text, _ := b.text(0); text != "" || b.mark() != len(data) {
 		t.Fatalf("after wipe %q %d", text, b.mark())
+	}
+}
+
+func TestPartialOutputNotAccepted(t *testing.T) {
+	cut, links := termText([]byte("\x1b]8;id=x;https://claude.ai/oauth/au\x07"))
+	if got := loginURL(cut+"https://claude.ai/oauth/auth", nil); got != "" || len(links) != 1 {
+		t.Errorf("unterminated url accepted: %q", got)
+	}
+	if got := oauthToken("sk-ant-oat01-abc", false); got != "" {
+		t.Errorf("unterminated token accepted: %q", got)
+	}
+	for text, complete := range map[string]bool{"sk-ant-oat01-abc\n": false, "sk-ant-oat01-abc": true} {
+		if got := oauthToken(text, complete); got != "sk-ant-oat01-abc" {
+			t.Errorf("%q complete=%v: %q", text, complete, got)
+		}
 	}
 }
