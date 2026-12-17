@@ -83,6 +83,7 @@ var streamEventFor = map[string]string{
 	store.ChangeWorker:         protocol.StreamWorker,
 	store.ChangePairing:        protocol.StreamPairing,
 	store.ChangeSecretTransfer: protocol.StreamSecretTransfer,
+	store.ChangeRemoteLogin:    protocol.StreamRemoteLogin,
 }
 
 func sseMessage(event string, cur *streamCursor, data []byte) []byte {
@@ -394,6 +395,15 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 				return nil, err
 			}
 			payload[k] = publicTransfer(t)
+		case store.ChangeRemoteLogin:
+			l, err := s.store.Login(k.id)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			payload[k] = l
 		}
 	}
 	s.runListView(runs...)

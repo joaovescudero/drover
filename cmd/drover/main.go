@@ -23,6 +23,12 @@ Roles:
                                        log the project's AI provider in on this host
                                        (separate Claude subscription per project; with -c,
                                        where the worker looks: data_dir, ai.config_dir)
+  login   <project> --remote --worker <id> [--mode setup_token|login]
+                                       log the project in on a worker through the control
+                                       plane (env DROVER_URL, DROVER_TOKEN): prints the
+                                       authorization URL, asks for the code; setup_token
+                                       (default) stores CLAUDE_OAUTH_TOKEN in the project's
+                                       .env on the worker, login fills its CLAUDE_CONFIG_DIR
   pair    <server-url> <code> [-c ~/.drover/worker.yaml] [--force]
                                        connect this host as a new worker with a pairing code
                                        (from drover workers pair): writes worker.yaml and
@@ -66,6 +72,7 @@ CLI (env DROVER_URL, DROVER_TOKEN):
   workers pairings [cancel <pairing-id>]
                                        list pending pairing codes, or cancel one
   workers revoke <id>                  revoke a paired worker's token (next request: 401)
+  logins [-w worker] [-p project]      list remote Claude logins (drover login --remote)
   workers update <id>                  update the worker's binary now (from this server),
                                        interrupting executing runs (they resume after the
                                        restart); works with auto_update off too

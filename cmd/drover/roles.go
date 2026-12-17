@@ -114,11 +114,22 @@ func login(args []string) error {
 	dataDir := fs.String("data-dir", "", "worker data dir (default: worker.yaml's with -c, else "+worker.DefaultDataDir+")")
 	setupToken := fs.Bool("setup-token", false, "run `claude setup-token` (long-lived token for headless hosts) instead of interactive login")
 	bin := fs.String("binary", "", "claude binary (default: the project's ai.binary, else "+agent.DefaultBinary+")")
-	if len(args) < 1 {
-		return fmt.Errorf("usage: login <project> [-c worker.yaml]")
+	remote := fs.Bool("remote", false, "log in on a worker through the control plane (DROVER_URL, DROVER_TOKEN); needs --worker")
+	wk := fs.String("worker", "", "with --remote: the worker that runs claude")
+	mode := fs.String("mode", "", "with --remote: setup_token (default, long-lived token in the project's .env) or login")
+	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("usage: login <project> [-c worker.yaml] | login <project> --remote --worker <id> [--mode setup_token|login]")
 	}
 	project := args[0]
 	fs.Parse(args[1:])
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if err := checkLoginFlags(set, *remote, *wk); err != nil {
+		return err
+	}
+	if *remote {
+		return loginRemoteMain(project, *wk, *mode)
+	}
 	dir := worker.DefaultDataDir
 	var ai config.AIConfig
 	if *cfgPath != "" {
@@ -152,4 +163,26 @@ func login(args []string) error {
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	fmt.Printf("Logging %s in with CLAUDE_CONFIG_DIR=%s\n", project, cfgDir)
 	return c.Run()
+}
+
+func checkLoginFlags(set map[string]bool, remote bool, worker string) error {
+	if !remote {
+		if set["worker"] || set["mode"] {
+			return fmt.Errorf("--worker and --mode need --remote")
+		}
+		return nil
+	}
+	var bad []string
+	for _, f := range []string{"c", "data-dir", "binary", "setup-token"} {
+		if set[f] {
+			bad = append(bad, "-"+f)
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("--remote cannot be combined with %s (the worker uses its own config; use --mode setup_token)", strings.Join(bad, ", "))
+	}
+	if worker == "" {
+		return fmt.Errorf("--remote needs --worker <id>")
+	}
+	return nil
 }

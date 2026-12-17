@@ -32,6 +32,24 @@ drover pair http://cp:7420 XXXX-XXXX [-c ~/.drover/worker.yaml] [--force]   # on
 `drover pair` needs no admin token; it writes `worker.yaml` and `worker.token`
 (0600) and refuses to overwrite them without `--force`, before using the code.
 
+Claude login of a project on a worker, from the admin's machine:
+
+```bash
+drover login acme --remote --worker new-host [--mode setup_token|login]
+drover logins [-w new-host] [-p acme]                    # recent remote logins and their status
+```
+
+It prints the authorization URL once the worker has started `claude`, reads
+the code (`Paste the code: `, without echo on a terminal, else one line of
+stdin), and waits for the result: `✓ logged in` (plus a warning when the
+project does not use `ai.oauth_token: secret:CLAUDE_OAUTH_TOKEN`) or
+`✗ <status>: <error>` with a non-zero exit. Ctrl-C cancels the login and the
+worker kills `claude`. `--remote` cannot be combined with `-c`, `--data-dir`,
+`--binary` or `--setup-token`. The admin API: `POST
+/api/workers/{id}/projects/{project}/login` `{mode}`, `GET /api/logins[/{id}]`,
+`POST /api/logins/{id}/code` `{code}`, `DELETE /api/logins/{id}`; change-feed
+events `remote_login`.
+
 Secrets (on worker hosts, with the worker's token from `-c`, default
 `~/.drover/worker.yaml`; no admin token):
 

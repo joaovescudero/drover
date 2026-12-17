@@ -65,6 +65,8 @@ type Worker struct {
 	upd                     *updater
 	stopLoops               context.CancelFunc
 	leaseCancel             context.CancelFunc
+	logins                  map[string]bool
+	loginLim                loginLimits
 }
 
 type activeRun struct {
@@ -100,6 +102,7 @@ func newWorker(cfg *Config, api *client.Client, log *slog.Logger) *Worker {
 		secrets: map[string]*secrets.Resolver{}, bundles: map[string]*config.Bundle{}, active: map[string]*activeRun{}, intake: map[string]context.CancelFunc{},
 		slots: newSlotSem(cfg.AgentSlots), stats: &hoststats.Sampler{DiskPath: cfg.DataDir}, usage: map[string]*model.Usage{},
 		probes: map[string]time.Time{}, pinging: map[string]bool{}, pingResults: map[string]protocol.PingResult{},
+		logins: map[string]bool{}, loginLim: defaultLoginLimits(),
 		ingests: leasedJobs{name: "ingest", path: "/api/worker/ingest"},
 		closes:  leasedJobs{name: "close", path: "/api/worker/closes"},
 		cycles:  leasedJobs{name: "autopilot", path: "/api/worker/autopilot"}}
@@ -242,6 +245,7 @@ func (w *Worker) heartbeatLoop(ctx context.Context) {
 				w.triggerClose(ctx)
 			}
 			w.syncAutopilot(ctx, resp.Autopilot)
+			w.syncLogins(ctx, resp.Logins)
 			w.syncUsageProbes(ctx, resp.UsageProbe)
 			w.syncUsagePings(ctx, resp.UsagePing)
 			for _, id := range resp.Cancel {
