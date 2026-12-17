@@ -28,6 +28,17 @@ Roles:
                                        (from drover workers pair): writes worker.yaml and
                                        worker.token (0600) next to it; never overwrites them
                                        without --force
+  secrets request <dst-project> --from <src-worker>/<src-project> [--only K1,K2] [--force|--merge]
+          [-c ~/.drover/worker.yaml]   copy a project's .env from another worker (or another
+                                       project on this host), end-to-end encrypted: prints a
+                                       fingerprint XXXX-XXXX-XXXX and waits for the source;
+                                       an existing .env needs --force (replace) or --merge
+                                       (update only the received keys)
+  secrets pending [-c worker.yaml]     list transfer requests waiting for this worker to send
+  secrets send <transfer-id> [--yes] [-c worker.yaml]
+                                       show the fingerprint, ask to confirm it matches the
+                                       destination's, encrypt and send the .env (or the
+                                       --only keys); answering no rejects the request
   token                                generate a random token
   version                              print the binary version (also --version, -v)
 
@@ -142,6 +153,8 @@ func main() {
 		err = login(args)
 	case "pair":
 		err = pairMain(args)
+	case "secrets":
+		err = secretsMain(args)
 	case "token":
 		b := make([]byte, 24)
 		rand.Read(b)

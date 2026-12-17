@@ -1,6 +1,6 @@
 # 30. Worker pairing, E2E credential transfer and remote Claude login
 
-- Status: accepted (pairing); credential transfer and remote login pending
+- Status: accepted (pairing, credential transfer); remote login pending
 - Date: 2026-12-17
 
 ## Context
@@ -74,7 +74,121 @@ grows with each part.
 
 ### Credential transfer
 
-Pending (#62).
+Copies the `.env` of a (worker, project) to another (worker, project): the same
+project on another host, or another project, also on the same host. It
+complements [ADR 0027](0027-per-project-secret-isolation.md): secrets still
+live only in `<data>/secrets/<project>.env` on workers, and the control plane
+relays an end-to-end encrypted blob it cannot read.
+
+Flow, always started by the destination:
+
+1. `drover secrets request <dst-project> --from <src-worker>/<src-project>
+   [--only K1,K2] [--force|--merge]` checks locally that `--force` and
+   `--merge` are not both set and that the destination file does not exist
+   (unless one of them is set), before any API call. It generates an ephemeral
+   X25519 key (`crypto/ecdh`), keeps the private key only in memory, and sends
+   `POST /api/worker/secret-transfers {src_worker, src_project, dst_project,
+   keys, pubkey}`. The authenticated worker becomes `dst_worker`. It prints the
+   transfer id and the fingerprint and polls `GET .../{id}` every 2 s. Ctrl-C
+   or an error while waiting sends `DELETE .../{id}` (best effort).
+2. `drover secrets pending` lists the pending requests whose `src_worker` is
+   this worker.
+3. `drover secrets send <id> [--yes]` prints source, destination, keys and the
+   fingerprint computed locally from the `id` and `pubkey` the server returns,
+   and asks `Send? [y/N]`; without a terminal it needs `--yes`. No calls
+   `POST .../{id}/reject`. Yes reads the source `.env` as bytes (a missing file
+   is a local error that does not change the status), keeps only the raw
+   lines of the `--only` keys in file order (a missing key fails with the list
+   of every missing key, nothing is sent), encrypts and sends
+   `POST .../{id}/payload {ciphertext}`.
+4. The destination decrypts, checks that the received keys are a subset of the
+   requested ones (when filtered), writes the file and acknowledges with
+   `POST .../{id}/ack {ok: true}`. A decryption or validation failure writes
+   nothing, sends `{ok: false}` and fails with `decryption failed: payload was
+   tampered with or not meant for this request`.
+
+Writing: `<data>/secrets/` is created 0700 if missing and the file is written
+atomically (temp file in the same directory, 0600, fsync, rename), also with
+`--merge`, because `secrets.Load` refuses files readable by group/others.
+Without `--only` the payload is the file's bytes, unchanged (CRLF, comments,
+no trailing newline). `--force` replaces the file; `--merge` replaces the line
+of each received key, or appends it, and keeps the other lines and comments.
+The transfer parser (`secrets.Parse`) uses the key rules of `secrets.Load`
+(trim, `export `, `#`, lines without `=` ignored, the last duplicate wins) but
+**never runs** `KEY=!cmd` values: they travel as text and run only when the
+destination worker loads the file. A running worker picks the new file up on
+its next project reload or restart.
+
+Crypto (standard library only):
+
+- The source generates its own ephemeral X25519 key, `shared =
+  ECDH(src_priv, dst_pub)`, `key = HKDF-SHA256(shared, salt = src_pub ||
+  dst_pub, info = "drover secret-transfer v1", 32 bytes)`, AES-256-GCM with a
+  random 12-byte nonce.
+- `AAD = "drover-st-v1\0" + id + "\0" + src_worker + "\0" + src_project +
+  "\0" + dst_worker + "\0" + dst_project + "\0" + join(sorted(keys), ",")`.
+  A payload replayed into another request, or with changed metadata or key
+  filter, fails to decrypt. The destination uses the values it asked for.
+- Envelope, base64 in `ciphertext`: `0x01 || src_pub(32) || nonce(12) ||
+  sealed`. The source's public key travels inside it; there is no column for it.
+
+Fingerprint against a man in the middle: the server relays the destination's
+public key, so a malicious server could swap it for its own and decrypt.
+Both sides show `SHA-256("drover-st-fp-v1\0" || id || "\0" || pubkey)`,
+whose first 60 bits become 12 Crockford Base32 symbols (the pairing alphabet,
+by bit extraction, not `mod`), shown as `XXXX-XXXX-XXXX`. The destination
+computes it from its own key, the source from the key it received; only
+clients compute it, the server never sends one. The user must compare the
+whole code before answering yes. Everything the fingerprint depends on is
+visible to the server, so it can grind keys offline: with 6 digits (~20 bits)
+a matching fake key takes milliseconds; with 60 bits it takes ~1.2e18
+attempts, out of reach within the 10-minute TTL.
+
+States and storage: `secret_transfers` keeps `id` (random, from the server),
+`src_worker`, `src_project`, `dst_worker`, `dst_project`, `keys_filter`
+(JSON list), `pubkey`, `ciphertext`, `status`, `created_at`, `updated_at`,
+`expires_at`. Status: `pending → sent → delivered`, or `rejected` (the source
+said no, or the destination's ack failed), `cancelled` (destination or admin)
+and `expired`. Transitions are guarded `UPDATE ... WHERE status=...`, so two
+`send`s of the same request give one winner and a 409. `ciphertext` is
+`NULL` in every state but `sent`. The TTL is 10 minutes from creation and is
+enforced only by the server clock; the 15 s server loop marks overdue requests
+`expired` (clearing the ciphertext) and deletes finished ones after 24 hours.
+
+Authorization (`workerAuth`, the worker comes from its token):
+
+| Route | Who | Effect |
+|---|---|---|
+| `POST /api/worker/secret-transfers` | any worker, becomes `dst_worker` | create |
+| `GET /api/worker/secret-transfers` | worker | pending requests where it is `src_worker`, no ciphertext |
+| `GET /api/worker/secret-transfers/{id}` | `src_worker` or `dst_worker` | `pubkey` for both; `ciphertext` only for `dst_worker` in `sent` |
+| `POST .../{id}/payload` | `src_worker` | `pending → sent`, else 409 |
+| `POST .../{id}/reject` | `src_worker` | `pending → rejected` |
+| `POST .../{id}/ack` | `dst_worker` | `sent → delivered` (ok) or `rejected` |
+| `DELETE .../{id}` | `dst_worker` | `pending`/`sent → cancelled` |
+
+- Each side must be assigned to its project (`hosts`; a project without
+  `hosts` accepts every worker): the creator to `dst_project` and
+  `src_worker` to `src_project`, and `src_worker` must be known and not
+  revoked. Otherwise 403. Assignment is checked again on every `{id}` call,
+  so a worker removed from the project loses access to the request.
+- A third worker, or an id that does not exist, gets 403 (not 404), so ids are
+  not revealed.
+- The same worker **and** project on both sides is 400. `pubkey` must be 32
+  bytes (400); keys must be unique env names `[A-Za-z_][A-Za-z0-9_]*` (400);
+  the ciphertext is at most 256 KiB (413); a destination has at most 10
+  pending requests (429).
+- Admin: `GET /api/secret-transfers` lists requests without `pubkey` or
+  `ciphertext`; `DELETE /api/secret-transfers/{id}` cancels one (404 unknown,
+  409 already finished).
+
+Change feed and logs: `secret_transfer` events carry the same view as the
+admin list, never `pubkey` or `ciphertext`. Logs carry only the id, workers,
+projects and status: never the ciphertext, the public key, the filtered key
+names or any value ([ADR 0028](0028-credentials-out-of-urls-logs-and-errors.md)).
+
+The pairing code and the fingerprint share `textutil.Crockford` and
+`textutil.GroupCode` (groups of 4 joined by `-`).
 
 ### Remote login
 
@@ -88,3 +202,13 @@ Pending (#63).
   pairing code or a paired token.
 - Pairing state lives in the store, so a paired worker survives restarts; the
   rate limiter does not, which only resets the budget.
+- A project's `.env` can be copied to a new host, or seeded from another
+  project, without the control plane ever holding a secret: the database,
+  logs, change feed and requests carry only metadata, the destination's public
+  key and, until delivery, an AES-GCM ciphertext.
+- Protection against a malicious control plane rests on a human comparing the
+  12-character fingerprint on both hosts; `send --yes` skips the prompt, so the
+  user must have compared the codes before using it.
+- Requests live 10 minutes and are started by the destination only; there is
+  no push from the source or the admin, and only the `.env` file is copied
+  (not the Claude config dir or other files).

@@ -48,6 +48,11 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("POST /api/worker/queues/{id}/snapshot", s.workerAuth(s.hQueueSnapshot))
 	mux.Handle("POST /api/worker/runs/{id}/queue", s.workerAuth(s.hQueuePropose))
 	mux.Handle("GET /api/worker/binary/{os}/{arch}", s.workerAuth(s.hWorkerBinary))
+	mux.Handle("POST /api/worker/secret-transfers", s.workerAuth(s.hCreateSecretTransfer))
+	mux.Handle("GET /api/worker/secret-transfers", s.workerAuth(s.hPendingSecretTransfers))
+	mux.Handle("GET /api/worker/secret-transfers/{id}", s.workerAuth(s.hGetSecretTransfer))
+	mux.Handle("POST /api/worker/secret-transfers/{id}/{action}", s.workerAuth(s.hSecretTransferAction))
+	mux.Handle("DELETE /api/worker/secret-transfers/{id}", s.workerAuth(s.hCancelSecretTransfer))
 
 	mux.Handle("GET /api/projects", s.adminAuth(s.hProjects))
 	mux.Handle("GET /api/projects/source", s.adminAuth(s.hProjectsSource))
@@ -63,6 +68,8 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("PUT /api/workers/{id}/settings", s.adminAuth(s.hWorkerSettings))
 	mux.Handle("DELETE /api/workers/{id}/settings", s.adminAuth(s.hWorkerSettings))
 	mux.Handle("POST /api/workers/{id}/update", s.adminAuth(s.hForceUpdate))
+	mux.Handle("GET /api/secret-transfers", s.adminAuth(s.hSecretTransfers))
+	mux.Handle("DELETE /api/secret-transfers/{id}", s.adminAuth(s.hAdminCancelSecretTransfer))
 	mux.Handle("GET /api/usage", s.adminAuth(s.hUsage))
 	mux.Handle("GET /api/stream", s.adminAuth(s.hStream))
 	mux.Handle("GET /api/runs", s.adminAuth(s.hListRuns))
@@ -172,3 +179,5 @@ func statusErr(w http.ResponseWriter, err error) {
 		httpErr(w, 500, err.Error())
 	}
 }
+
+func (s *Server) Handler() http.Handler { return s.routes() }

@@ -54,7 +54,7 @@ func LoadConfig(path string) (*Config, error) {
 	return &c, nil
 }
 
-func (c *Config) client() (*client.Client, error) {
+func (c *Config) APIClient() (*client.Client, error) {
 	tok, err := secrets.ResolveRef(c.Token)
 	if err != nil {
 		return nil, fmt.Errorf("worker token: %w", err)
@@ -66,7 +66,7 @@ func (c *Config) client() (*client.Client, error) {
 }
 
 func ProjectBundle(ctx context.Context, cfg *Config, project string) (*config.Bundle, error) {
-	api, err := cfg.client()
+	api, err := cfg.APIClient()
 	if err != nil {
 		return nil, err
 	}
