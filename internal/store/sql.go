@@ -119,3 +119,15 @@ func isUnique(err error) bool {
 	var e *sqlite.Error
 	return errors.As(err, &e) && e.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE
 }
+
+func updateReturningIDs(tx *sql.Tx, q string, args ...any) ([]string, error) {
+	return queryAll(tx, scanString, q+` RETURNING id`, args...)
+}
+
+func exec(db execer, q string, args ...any) (int64, error) {
+	res, err := db.Exec(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

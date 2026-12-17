@@ -13,19 +13,6 @@ import (
 	"github.com/joaovescudero/drover/internal/tracker"
 )
 
-// stepAsk asks the user questions and waits for answers from the
-// dashboard/CLI. Questions come from `questions` (list) and/or
-// `questions_from` (a previous step whose output has a `questions` list).
-//
-//	with:
-//	  questions_from: refine
-//	  questions: ["..."]
-//	  message: "Task needs clarification"
-//	  post_to_tracker: true    also comment the questions on the task
-//	  timeout: 72h             give up (fails the step) — default: wait forever
-//
-// Output: answered, proceed (user chose to continue with assumptions),
-// answers[], answers_md, comment.
 func (e *Engine) stepAsk(ctx context.Context, step config.Step, w *params) (map[string]any, error) {
 	postToTracker, timeout := bl(w, "post_to_tracker", false), dur(w, "timeout", 0)
 	if w.err != nil {
@@ -159,8 +146,8 @@ func (e *Engine) stepTaskUpdate(ctx context.Context, step config.Step, w *params
 	}
 	gate := desc != "" && e.specReviewGate(step)
 	key := protocol.GateKey(step.ID, st.Visits[step.ID])
-	if gate && e.resumed && st.Review != nil && st.Review.Key == key {
-		return e.reviewSpec(ctx, step, key, map[string]any{"title": st.Task.Title, "spec": st.Spec, "synced": sync})
+	if gate && w.resumed && st.Review != nil && st.Review.Key == key {
+		return e.reviewSpec(ctx, step, w, key, map[string]any{"title": st.Task.Title, "spec": st.Spec, "synced": sync})
 	}
 	original := st.originalText()
 	if desc != "" {
@@ -196,20 +183,11 @@ func (e *Engine) stepTaskUpdate(ctx context.Context, step config.Step, w *params
 	}
 	out := map[string]any{"title": st.Task.Title, "spec": st.Spec, "synced": sync}
 	if gate {
-		return e.reviewSpec(ctx, step, key, out)
+		return e.reviewSpec(ctx, step, w, key, out)
 	}
 	return out, nil
 }
 
-// stepConfluence searches Confluence for pages related to the task.
-//
-//	with:
-//	  query: "{{.Task.Title}}"   text search (default: task title)
-//	  cql: "..."                 raw CQL instead of query
-//	  limit: 5
-//	  max_chars: 4000            per page body
-//
-// Output: count, results[], md (ready to paste into a prompt).
 func (e *Engine) stepConfluence(ctx context.Context, step config.Step, w *params) (map[string]any, error) {
 	c, err := knowledge.NewConfluence(e.Bundle.Project.Knowledge.Confluence, e.Secrets)
 	if err != nil {

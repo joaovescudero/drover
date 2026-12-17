@@ -148,7 +148,7 @@ func window(u *model.Usage, seven bool, now time.Time) Window {
 
 func Evaluate(in Input) State {
 	now := in.Now
-	st := State{Subscription: in.Subscription, Source: SourceUnknown, Caps: in.Caps, Usage: in.Usage}
+	st := State{Subscription: in.Subscription, Source: SourceUnknown, Caps: in.Caps, Usage: in.Usage, Spent: in.Spent, SpentUnknown: in.SpentUnknown}
 	st.FiveHour = window(in.Usage, false, now)
 	st.SevenDay = window(in.Usage, true, now)
 	st.FiveHour.Max, st.SevenDay.Max = in.Caps.Max5hPct, in.Caps.Max7dPct

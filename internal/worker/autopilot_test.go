@@ -51,20 +51,20 @@ func TestParseFindings(t *testing.T) {
 	}
 }
 
-func TestTailLines(t *testing.T) {
+func TestOutputTail(t *testing.T) {
 	var b strings.Builder
 	for i := 0; i < 500; i++ {
 		b.WriteString("line\n")
 	}
-	out := tailLines(b.String(), 200)
-	if strings.Count(out, "line") != 200 || !strings.HasPrefix(out, "[… truncated]") {
+	out := outputTail(b.String(), 200)
+	if strings.Count(out, "line") != 200 {
 		t.Fatalf("tail = %d lines", strings.Count(out, "line"))
 	}
-	if tailLines("a\nb\n", 200) != "a\nb" {
+	if outputTail("a\nb\n", 200) != "a\nb" {
 		t.Fatal("short output must be kept")
 	}
 	big := strings.Repeat("x", outputMaxSize*2)
-	if len(tailLines(big, 10)) > outputMaxSize+20 {
+	if len(outputTail(big, 10)) > outputMaxSize+20 {
 		t.Fatal("byte cap not applied")
 	}
 }

@@ -77,6 +77,12 @@ func parseCursor(s string) (streamCursor, bool) {
 	return streamCursor{c, e}, true
 }
 
+var streamEventFor = map[string]string{
+	store.ChangeRun:    protocol.StreamRun,
+	store.ChangeQueue:  protocol.StreamQueue,
+	store.ChangeWorker: protocol.StreamWorker,
+}
+
 func sseMessage(event string, cur *streamCursor, data []byte) []byte {
 	var b strings.Builder
 	b.WriteString("event: ")
@@ -95,7 +101,7 @@ func sseMessage(event string, cur *streamCursor, data []byte) []byte {
 
 var (
 	streamPing  = []byte(": ping\n\n")
-	streamReset = sseMessage("reset", nil, []byte("{}"))
+	streamReset = sseMessage(protocol.StreamReset, nil, []byte("{}"))
 )
 
 type streamOut struct {
@@ -189,7 +195,7 @@ func (s *Server) hStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if raw == "" {
-		out.send(sseMessage("hello", &cur, []byte("{}")))
+		out.send(sseMessage(protocol.StreamHello, &cur, []byte("{}")))
 	}
 	ctx := r.Context()
 	tick := time.NewTicker(streamHeartbeat)
@@ -225,7 +231,7 @@ func (s *Server) hStream(w http.ResponseWriter, r *http.Request) {
 		case <-sig:
 			if g := s.projGen.Load(); g != projGen {
 				projGen = g
-				if !out.send(sseMessage("projects", nil, []byte("{}"))) {
+				if !out.send(sseMessage(protocol.StreamProjects, nil, []byte("{}"))) {
 					abort = true
 					return
 				}
@@ -301,7 +307,7 @@ func (s *Server) streamCatchUp(cur *streamCursor, runID string, out *streamOut) 
 					return err
 				}
 				cur.event = e.ID
-				if !out.send(sseMessage("event", cur, b)) {
+				if !out.send(sseMessage(protocol.StreamEvent, cur, b)) {
 					return errStreamSlow
 				}
 			}
@@ -381,7 +387,7 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, streamMsg{seq: last[k], kind: k.kind, data: b})
+		out = append(out, streamMsg{seq: last[k], kind: streamEventFor[k.kind], data: b})
 	}
 	return out, nil
 }

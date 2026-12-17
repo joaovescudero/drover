@@ -14,7 +14,7 @@ func TestAskStateSurvivesLoadState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := LoadState(raw)
+	loaded, err := loadState(raw)
 	if err != nil {
 		t.Fatal(err)
 	}

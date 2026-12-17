@@ -118,7 +118,7 @@ func newPushEnv(t *testing.T) *pushEnv {
 
 	a := s.push.apns
 	a.Client, a.ProductionURL, a.SandboxURL = f.Client(), f.URL+"/production", f.URL+"/sandbox"
-	s.opts.sleep = func(_ context.Context, d time.Duration) error {
+	a.Sleep = func(_ context.Context, d time.Duration) error {
 		e.mu.Lock()
 		e.waits = append(e.waits, d)
 		e.mu.Unlock()

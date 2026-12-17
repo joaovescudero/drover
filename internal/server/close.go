@@ -91,7 +91,11 @@ func (s *Server) runTask(run *protocol.Run) (model.Task, error) {
 	if err != nil {
 		return t, err
 	}
-	st := protocol.DecodeRunState(run.State).Task
+	rs, err := protocol.DecodeRunState(run.State)
+	if err != nil {
+		return t, err
+	}
+	st := rs.Task
 	t.Origin = cmp.Or(st.Origin, t.Origin)
 	t.Internal = t.Internal || st.Internal
 	return t, nil

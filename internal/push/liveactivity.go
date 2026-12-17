@@ -3,6 +3,8 @@ package push
 import (
 	"errors"
 	"time"
+
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const (
@@ -55,7 +57,7 @@ func LiveActivityPayload(ev LAEvent) ([]byte, error) {
 			StartedAt: ev.StartedAt.Unix(), Message: ev.Message},
 	}}
 	if len(ev.Message) > MaxLAMessage {
-		p.APS.ContentState.Message = cut(ev.Message, MaxLAMessage)
+		p.APS.ContentState.Message = textutil.Fit(ev.Message, MaxLAMessage)
 	}
 	if ev.Event == LAEventEnd && !ev.Dismissal.IsZero() {
 		p.APS.DismissalDate = ev.Dismissal.Unix()

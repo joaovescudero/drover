@@ -396,3 +396,8 @@ steps:
 		}
 	}
 }
+
+func advanceClock(s *Server, d time.Duration) {
+	prev := s.opts.now
+	s.opts.now = func() time.Time { return prev().Add(d) }
+}

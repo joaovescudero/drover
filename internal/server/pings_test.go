@@ -241,7 +241,7 @@ func TestPingSlotsDST(t *testing.T) {
 	c := &config.PingConfig{Enabled: true, Times: []string{"02:30", "06:00"}, TZ: "America/New_York"}
 	now := time.Date(2026, 3, 8, 6, 10, 0, 0, ny)
 	var keys []string
-	for _, s := range pingSlots(c, now) {
+	for _, s := range slotsBetween(c, now.Add(-24*time.Hour), now) {
 		keys = append(keys, s.key)
 	}
 	if !slices.Equal(keys, []string{"2026-03-07 06:00", "2026-03-08 06:00"}) {

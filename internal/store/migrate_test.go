@@ -33,7 +33,7 @@ func columnDefault(t *testing.T, db *sql.DB, table, col string) (string, bool) {
 
 func TestLegacyColumnsMigrate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
-	s, err := Open(path)
+	s, err := Open(path, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestLegacyColumnsMigrate(t *testing.T) {
 	}
 	s.Close()
 	for i := 0; i < 2; i++ {
-		s, err = Open(path)
+		s, err = Open(path, Options{})
 		if err != nil {
 			t.Fatalf("reopen #%d: %v", i, err)
 		}
@@ -92,7 +92,7 @@ func TestLegacyColumnMigrateError(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	s, err := Open(path)
+	s, err := Open(path, Options{})
 	if err == nil {
 		s.Close()
 		t.Fatal("Open succeeded on a failing migration")

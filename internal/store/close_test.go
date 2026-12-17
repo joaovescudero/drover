@@ -16,16 +16,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func openTest(t *testing.T) *Store {
-	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	return s
-}
-
 var anyStatus = slices.Concat(model.ActiveStatuses, model.TerminalStatuses)
 
 func failedRun(t *testing.T, s *Store, key, prURL string) *protocol.Run {
@@ -239,7 +229,7 @@ func TestRetryRunBlockedWhileClosing(t *testing.T) {
 			t.Fatal(jobs, err)
 		}
 		s.Decide(protocol.Decision{RunID: r.ID, Key: "review#1", Approved: true})
-		s.Cancel(r.ID)
+		s.db.Exec(`INSERT INTO cancels (run_id) VALUES (?)`, r.ID)
 		s.db.Exec(`UPDATE runs SET start_step='build' WHERE id=?`, r.ID)
 		if _, err := s.RetryRun(r.ID, "@start"); !errors.Is(err, ErrCloseInProgress) {
 			t.Fatalf("retry while closing: %v", err)
@@ -310,7 +300,7 @@ func TestCloseMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	s, err := Open(path)
+	s, err := Open(path, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

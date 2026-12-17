@@ -41,7 +41,7 @@ func printProject(tw *tabwriter.Writer, p *protocol.ProjectInfo) {
 	}
 	state := "none (project.yaml)"
 	if p.Settings.Version != "" {
-		state = "saved " + p.Settings.UpdatedAt.Local().Format(time.DateTime)
+		state = "saved " + localTime(p.Settings.UpdatedAt)
 	}
 	fmt.Fprintf(tw, "overrides\t%s\n", state)
 	if pg := p.Ping; pg != nil {
@@ -178,7 +178,6 @@ func pingCLI(ctx context.Context, c *client.Client, id string) error {
 }
 
 func pingLine(pg *protocol.PingStatus) string {
-	t := func(x time.Time) string { return x.Local().Format("2006-01-02 15:04") }
 	var parts []string
 	if pg.Enabled {
 		parts = append(parts, fmt.Sprintf("at %s %s", strings.Join(pg.Times, ","), pg.TZ))
@@ -186,7 +185,7 @@ func pingLine(pg *protocol.PingStatus) string {
 		parts = append(parts, "scheduled off")
 	}
 	if !pg.LastAt.IsZero() {
-		l := "last " + t(pg.LastAt) + " " + pg.LastResult
+		l := "last " + localMinute(pg.LastAt) + " " + pg.LastResult
 		if pg.LastDetail != "" && pg.LastResult != protocol.PingOK {
 			l += " (" + pg.LastDetail + ")"
 		}
@@ -196,10 +195,10 @@ func pingLine(pg *protocol.PingStatus) string {
 		parts = append(parts, "manual ping pending")
 	}
 	if !pg.Next.IsZero() {
-		parts = append(parts, "next "+t(pg.Next))
+		parts = append(parts, "next "+localMinute(pg.Next))
 	}
 	if !pg.FiveHourResetsAt.IsZero() {
-		parts = append(parts, "5h window resets "+t(pg.FiveHourResetsAt))
+		parts = append(parts, "5h window resets "+localMinute(pg.FiveHourResetsAt))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -265,7 +264,7 @@ func printSource(tw *tabwriter.Writer, st protocol.ProjectsSourceStatus) {
 		if t.IsZero() {
 			return "never"
 		}
-		return t.Local().Format(time.DateTime) + " (" + time.Since(t).Round(time.Second).String() + " ago)"
+		return localTime(t) + " (" + time.Since(t).Round(time.Second).String() + " ago)"
 	}
 	fmt.Fprintf(tw, "last sync\t%s, every %s\n", since(st.LastSyncAt), st.Interval)
 	fmt.Fprintf(tw, "last change\t%s\n", since(st.LastChangeAt))
@@ -279,13 +278,12 @@ func printSource(tw *tabwriter.Writer, st protocol.ProjectsSourceStatus) {
 }
 
 func quotaLines(q *quota.State) []string {
-	t := func(x time.Time) string { return x.Local().Format("2006-01-02 15:04") }
 	head := fmt.Sprintf("quota\tsubscription %s, source %s", q.Subscription, q.Source)
 	switch {
 	case q.Blocked && q.Until.IsZero():
 		head += ": BLOCKED, " + q.Detail
 	case q.Blocked:
-		head += ": BLOCKED, " + q.Detail + ", resumes " + t(q.Until)
+		head += ": BLOCKED, " + q.Detail + ", resumes " + localMinute(q.Until)
 	case q.Caps.Zero():
 		head += ": no cap (ai.quota)"
 	default:
@@ -303,7 +301,7 @@ func quotaLines(q *quota.State) []string {
 		}
 		l := fmt.Sprintf("  %s\t%s used, %s", name, use, max)
 		if !w.ResetsAt.IsZero() {
-			l += ", resets " + t(w.ResetsAt)
+			l += ", resets " + localMinute(w.ResetsAt)
 		}
 		if w.Status != "" && w.Status != model.UsageAllowed {
 			l += ", " + w.Status

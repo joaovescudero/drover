@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/joaovescudero/drover/internal/fsutil"
 )
 
 func mkfile(t *testing.T, path string) {
@@ -41,7 +43,7 @@ func TestDiscardRun(t *testing.T) {
 		!strings.HasPrefix(filepath.Base(trash), ".trash-r1-") {
 		t.Fatalf("trash = %q, run dir exists = %v", trash, exists(l.Run("r1")))
 	}
-	if err := RemoveTree(trash); err != nil || exists(trash) {
+	if err := fsutil.RemoveTree(trash); err != nil || exists(trash) {
 		t.Fatalf("RemoveTree: %v (exists %v)", err, exists(trash))
 	}
 	if !exists(l.Run("r2")) || !exists(filepath.Join(l.AutopilotCheckout("app"), "a.txt")) {

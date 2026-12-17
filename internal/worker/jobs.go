@@ -87,6 +87,19 @@ func (w *Worker) claim(ctx context.Context, j *leasedJobs, project string, out a
 	return got
 }
 
+func claimBatch[T any](ctx context.Context, w *Worker, j *leasedJobs, id func(T) string) []T {
+	var items []T
+	if !w.claim(ctx, j, "", &items) {
+		return nil
+	}
+	for _, it := range items {
+		if k := id(it); k != "" {
+			j.held.add(k)
+		}
+	}
+	return items
+}
+
 func (w *Worker) work(ctx context.Context, j *leasedJobs, id, project string, do func() (any, []any)) error {
 	j.held.add(id)
 	defer j.held.remove(id)

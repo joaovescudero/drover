@@ -16,6 +16,20 @@ func (e *LintError) Error() string {
 	return "template problems: " + strings.Join(e.Problems, "; ")
 }
 
+func ProjectIDs(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			ids = append(ids, e.Name())
+		}
+	}
+	return ids, nil
+}
+
 func LoadProject(dir, id string) (*config.Bundle, error) {
 	b, err := config.LoadBundle(os.DirFS(filepath.Join(dir, id)))
 	if err != nil {

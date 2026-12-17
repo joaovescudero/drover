@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/joaovescudero/drover/internal/config"
@@ -9,11 +8,7 @@ import (
 )
 
 func TestProjectSettingsCRUD(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	if ps, err := s.ProjectSettings("alpha"); err != nil || !ps.Empty() || ps.Version != "" {
 		t.Fatalf("none yet: %+v %v", ps, err)
 	}

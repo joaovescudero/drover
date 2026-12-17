@@ -20,12 +20,16 @@ type guarded struct {
 	rec config.Recorder
 }
 
-func (g *guarded) Comment(_ context.Context, pr *model.PullRequest, body string) error {
-	g.pol.Permit(config.WritePRComments, "PR comment on "+pr.URL, body, g.rec)
-	return nil
+func (g *guarded) Comment(ctx context.Context, pr *model.PullRequest, body string) error {
+	if !g.pol.Permit(config.WritePRComments, "PR comment on "+pr.URL, body, g.rec) {
+		return nil
+	}
+	return g.Provider.Comment(ctx, pr, body)
 }
 
-func (g *guarded) Reply(_ context.Context, pr *model.PullRequest, c model.Comment, body string, _ bool) error {
-	g.pol.Permit(config.WritePRComments, "reply to "+c.Author+" ("+c.ID+") on "+pr.URL, body, g.rec)
-	return nil
+func (g *guarded) Reply(ctx context.Context, pr *model.PullRequest, c model.Comment, body string, resolve bool) error {
+	if !g.pol.Permit(config.WritePRComments, "reply to "+c.Author+" ("+c.ID+") on "+pr.URL, body, g.rec) {
+		return nil
+	}
+	return g.Provider.Reply(ctx, pr, c, body, resolve)
 }

@@ -12,19 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/clock"
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/textutil"
 )
-
-func envf(format string, a ...any) error {
-	return &stepFailure{err: fmt.Errorf(format, a...), env: true}
-}
-
-func isEnvFailure(err error) bool {
-	var sf *stepFailure
-	return errors.As(err, &sf) && sf.env
-}
 
 var healthLocks sync.Map
 
@@ -75,9 +67,7 @@ func acquireHealthLock(ctx context.Context, deadline time.Time, try func() bool)
 		if left <= 0 {
 			return errHealthLockTimeout
 		}
-		if err := sleepCtx(ctx, min(healthLockPoll, left)); err != nil {
-			return err
-		}
+		clock.Sleep(ctx, min(healthLockPoll, left))
 	}
 	return nil
 }
@@ -139,8 +129,8 @@ func (e *Engine) ensureHealthy(ctx context.Context, stepID string, h config.Heal
 		if time.Now().After(deadline) {
 			return stillFailing()
 		}
-		if err := sleepCtx(ctx, healthRecheck); err != nil {
-			return err
+		if clock.Sleep(ctx, healthRecheck) != nil {
+			return ErrCancelled
 		}
 	}
 }

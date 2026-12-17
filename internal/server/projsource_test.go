@@ -252,7 +252,7 @@ func TestProjectsSourceGit(t *testing.T) {
 	if ps["alpha"].Source != "local" || !strings.Contains(ps["alpha"].Conflict, "using the local one") {
 		t.Fatalf("alpha: source=%s conflict=%q", ps["alpha"].Source, ps["alpha"].Conflict)
 	}
-	st := e.s.sourceStatus()
+	st := e.s.src.status()
 	if !st.Configured || st.Type != "git" || st.Ref != "main" || st.Version == "" || st.LastError != "" ||
 		strings.Join(st.Conflicts, ",") != "alpha" || strings.Join(st.Projects, ",") != "beta,gama" {
 		t.Fatalf("status: %+v", st)
@@ -277,16 +277,16 @@ func TestProjectsSourceGit(t *testing.T) {
 	if e.s.projGen.Load() == gen {
 		t.Fatal("no projects notification after a change")
 	}
-	if st2 := e.s.sourceStatus(); st2.Version == st.Version || st2.LastChangeAt.IsZero() {
+	if st2 := e.s.src.status(); st2.Version == st.Version || st2.LastChangeAt.IsZero() {
 		t.Fatalf("status after change: %+v", st2)
 	}
 
-	head := e.s.sourceStatus().Version
+	head := e.s.src.status().Version
 	r.commit(map[string]string{"projects": ""})
 	if err := e.s.syncSource(t.Context(), false); err == nil || !strings.Contains(err.Error(), `path "projects" not found`) {
 		t.Fatalf("missing path: %v", err)
 	}
-	if st := e.s.sourceStatus(); st.Version != head || st.LastError == "" {
+	if st := e.s.src.status(); st.Version != head || st.LastError == "" {
 		t.Fatalf("status after missing path: %+v", st)
 	}
 	if _, ok := e.s.bundle("beta"); !ok {
@@ -297,7 +297,7 @@ func TestProjectsSourceGit(t *testing.T) {
 	if err := e.s.syncSource(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
-	if st := e.s.sourceStatus(); st.LastError != "" || strings.Join(st.Projects, ",") != "beta" {
+	if st := e.s.src.status(); st.LastError != "" || strings.Join(st.Projects, ",") != "beta" {
 		t.Fatalf("status after fix: %+v", st)
 	}
 	os.RemoveAll(filepath.Join(e.root, "data", "projects-source", "git", ".git", "objects"))
@@ -323,7 +323,7 @@ func TestProjectsSourceGitBadRef(t *testing.T) {
 	if len(ps) != 1 || ps["alpha"].Source != "local" {
 		t.Fatalf("projects: %+v", ps)
 	}
-	st := e.s.sourceStatus()
+	st := e.s.src.status()
 	if st.LastError == "" || !strings.Contains(st.LastError, "git clone") || st.Version != "" {
 		t.Fatalf("status: %+v", st)
 	}
@@ -387,7 +387,7 @@ func TestProjectsSourceGitNoTokenLeak(t *testing.T) {
 			t.Errorf("git env missing %q", want)
 		}
 	}
-	st := e.s.sourceStatus()
+	st := e.s.src.status()
 	if st.LastError == "" {
 		t.Fatal("expected a failed first sync")
 	}
@@ -551,7 +551,7 @@ func TestProjectsSourceArchive(t *testing.T) {
 	if b, _ := e.s.bundle("beta"); b.Files[".env"] != "" {
 		t.Fatal(".env made it into the bundle")
 	}
-	st := e.s.sourceStatus()
+	st := e.s.src.status()
 	if st.Version != "v1" || strings.Contains(st.URL, "QUERYSECRET") || st.Ref != "" {
 		t.Fatalf("status: %+v", st)
 	}
@@ -569,7 +569,7 @@ func TestProjectsSourceArchive(t *testing.T) {
 	if err := e.s.syncSource(t.Context(), false); err == nil || !strings.Contains(err.Error(), "invalid archive") {
 		t.Fatalf("corrupted: %v", err)
 	}
-	if st := e.s.sourceStatus(); st.Version != "v2" || st.LastError == "" {
+	if st := e.s.src.status(); st.Version != "v2" || st.LastError == "" {
 		t.Fatalf("status after corrupted: %+v", st)
 	}
 	if b, _ := e.s.bundle("beta"); b.Workflows[b.Project.Workflow].Steps[0].ID != "gate2" {
@@ -612,7 +612,7 @@ func TestProjectsSourceArchiveZipNoAuth(t *testing.T) {
 	if ps["beta"].Source != "archive" || ps["gama"].Source != "archive" || host.lastAuth != "" {
 		t.Fatalf("projects: %+v auth=%q", ps, host.lastAuth)
 	}
-	if v := e.s.sourceStatus().Version; len(v) != 12 {
+	if v := e.s.src.status().Version; len(v) != 12 {
 		t.Fatalf("version without ETag should be a short sha256: %q", v)
 	}
 	gen := e.s.projGen.Load()
@@ -646,7 +646,7 @@ func TestProjectsSourceArchiveRedirect(t *testing.T) {
 		t.Fatalf("redirect target got the credential: %q", dl.lastAuth)
 	}
 	if _, ok := e.s.bundle("beta"); !ok {
-		t.Fatalf("not loaded through the redirect: %+v", e.s.sourceStatus())
+		t.Fatalf("not loaded through the redirect: %+v", e.s.src.status())
 	}
 }
 
@@ -715,7 +715,7 @@ func TestProjectsSourceDownloadLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st := e.s.sourceStatus(); !strings.Contains(st.LastError, "limit") {
+	if st := e.s.src.status(); !strings.Contains(st.LastError, "limit") {
 		t.Fatalf("status: %+v", st)
 	}
 }
@@ -1037,8 +1037,8 @@ func TestProjectsSourceBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 10*time.Second || e.s.src.booted || e.s.sourceStatus().LastError == "" {
-		t.Fatalf("boot took %s, booted=%v, status %+v", d, e.s.src.booted, e.s.sourceStatus())
+	if d := time.Since(start); d > 10*time.Second || e.s.src.booted || e.s.src.status().LastError == "" {
+		t.Fatalf("boot took %s, booted=%v, status %+v", d, e.s.src.booted, e.s.src.status())
 	}
 	base := filepath.Join(e.root, "data", "projects-source")
 	left := []string{"git-tmp-1/f", "archive/extract-1/f", "archive/download-1"}

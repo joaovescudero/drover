@@ -31,15 +31,7 @@ var funcs = template.FuncMap{
 	"contains": func(substr, s string) bool {
 		return strings.Contains(s, substr)
 	},
-	"trunc": func(n int, s string) string {
-		if n <= 0 {
-			return ""
-		}
-		if t := textutil.Truncate(s, n); t != s {
-			return strings.TrimSuffix(t, "…")
-		}
-		return s
-	},
+	"trunc": func(n int, s string) string { return textutil.Clip(s, n) },
 	"json": func(v any) string {
 		b, _ := json.MarshalIndent(v, "", "  ")
 		return string(b)

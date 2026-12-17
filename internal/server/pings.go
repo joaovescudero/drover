@@ -22,10 +22,6 @@ type pingSlot struct {
 	at  time.Time
 }
 
-func pingSlots(c *config.PingConfig, now time.Time) []pingSlot {
-	return slotsBetween(c, now.Add(-24*time.Hour), now)
-}
-
 func nextPing(c *config.PingConfig, now time.Time) time.Time {
 	var next time.Time
 	for _, s := range slotsBetween(c, now, now.Add(49*time.Hour)) {
@@ -77,9 +73,9 @@ func (s *Server) subscriptionMembers(sub string) []string {
 	return out
 }
 
-func (s *Server) subscriptionUsage(projects []string) *model.Usage {
+func (s *Server) subscriptionUsage(sub string) *model.Usage {
 	var all []*model.Usage
-	for _, p := range projects {
+	for _, p := range s.subscriptionMembers(sub) {
 		u, err := s.store.Usage(p)
 		if err != nil {
 			s.log.Error("read usage", "project", p, "err", err)
@@ -125,7 +121,7 @@ func (s *Server) heartbeatPings(worker string, owned []string, resp *protocol.He
 			continue
 		}
 		var due []pingSlot
-		for _, sl := range pingSlots(c, now) {
+		for _, sl := range slotsBetween(c, now.Add(-24*time.Hour), now) {
 			if now.Sub(sl.at) <= pingTolerance {
 				due = append(due, sl)
 			} else {
@@ -142,7 +138,7 @@ func (s *Server) heartbeatPings(worker string, owned []string, resp *protocol.He
 				continue
 			}
 			if c.SkipActive() {
-				if u := s.subscriptionUsage(s.subscriptionMembers(sub)); u.FiveHourOpen(now) {
+				if u := s.subscriptionUsage(sub); u.FiveHourOpen(now) {
 					if err := s.store.SetPingSlot(sub, sl.key, protocol.PingSkippedActive,
 						"5h window open until "+u.FiveHourResetsAt.In(sl.at.Location()).Format("15:04"), now); err != nil {
 						s.log.Warn("ping: record slot", "subscription", sub, "slot", sl.key, "err", err)
@@ -209,7 +205,7 @@ func (s *Server) pingStatuses(now time.Time) map[string]*protocol.PingStatus {
 		if st.Pending, err = s.store.PingRequested(id); err != nil {
 			s.log.Warn("ping: read pending", "project", id, "err", err)
 		}
-		if u := s.subscriptionUsage(s.subscriptionMembers(st.Subscription)); u.Fresh(now) {
+		if u := s.subscriptionUsage(st.Subscription); u.Fresh(now) {
 			st.FiveHourResetsAt, st.FiveHourStatus = u.FiveHourResetsAt, u.FiveHourStatus
 		}
 		out[id] = st
@@ -233,8 +229,8 @@ func (s *Server) hPing(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	owner := s.owner(workers, id)
-	if owner == "" {
+	worker := owner(s.onlineServing(workers), id)
+	if worker == "" {
 		httpErr(w, 409, "no worker online for this project")
 		return
 	}
@@ -242,6 +238,6 @@ func (s *Server) hPing(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	s.log.Info("subscription ping requested", "project", id, "worker", owner)
-	writeJSON(w, protocol.PingQueued{Queued: true, Worker: owner})
+	s.log.Info("subscription ping requested", "project", id, "worker", worker)
+	writeJSON(w, protocol.PingQueued{Queued: true, Worker: worker})
 }

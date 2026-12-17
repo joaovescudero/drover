@@ -125,19 +125,25 @@ type Note struct {
 
 func GateKey(step string, visit int) string { return fmt.Sprintf("%s#%d", step, visit) }
 
-func DecodeRunState(raw json.RawMessage) RunState {
+func DecodeRunState(raw json.RawMessage) (RunState, error) {
 	var st RunState
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &st)
+	if len(raw) == 0 {
+		return st, nil
 	}
-	return st
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return st, fmt.Errorf("run state: %w", err)
+	}
+	return st, nil
 }
 
 func (r *Run) PendingKey() string {
 	if !WaitsForPerson(r.WaitingFor) {
 		return ""
 	}
-	st := DecodeRunState(r.State)
+	st, err := DecodeRunState(r.State)
+	if err != nil {
+		return ""
+	}
 	if st.Ask != nil && st.Ask.Key != "" {
 		return st.Ask.Key
 	}
@@ -148,8 +154,8 @@ func (r *Run) AcceptsChanges() bool {
 	if r.WaitingFor != WaitingApproval {
 		return false
 	}
-	st := DecodeRunState(r.State)
-	return st.Review != nil && st.Review.Changes
+	st, err := DecodeRunState(r.State)
+	return err == nil && st.Review != nil && st.Review.Changes
 }
 
 func AppendRunNotes(raw []byte, notes []Note) ([]byte, error) {

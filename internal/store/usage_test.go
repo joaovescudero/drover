@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -10,11 +9,7 @@ import (
 )
 
 func TestUsageRows(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	now := time.Now().UTC()
 	run, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "AC-1", Title: "Login"}, Status: model.StatusQueued})
 	if err != nil {

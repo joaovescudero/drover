@@ -29,6 +29,27 @@ func NewGit(dir string, env *Env, user, pass string) (*Git, error) {
 	return &Git{Dir: dir, env: e}, nil
 }
 
+type Remote interface {
+	CloneURL() string
+	GitCredentials() (user, pass string)
+}
+
+func Clone(ctx context.Context, dir string, env *Env, r Remote) (*Git, error) {
+	user, pass := r.GitCredentials()
+	g, err := NewGit(dir, env, user, pass)
+	if err != nil {
+		return nil, err
+	}
+	return g, g.EnsureClone(ctx, r.CloneURL())
+}
+
+func RepoDir(checkout, subdir string) string {
+	if subdir == "" {
+		return checkout
+	}
+	return filepath.Join(checkout, subdir)
+}
+
 func unlocalized(e *Env) {
 	if all := e.Get("LC_ALL"); all != "" && e.Get("LC_CTYPE") == "" {
 		e.Set("LC_CTYPE", all)
@@ -106,6 +127,26 @@ func (g *Git) PushBranch(ctx context.Context, branch string, force bool) error {
 	}
 	_, err := g.Run(ctx, args...)
 	return err
+}
+
+func (g *Git) ForcePushBranch(ctx context.Context, branch, expected string) error {
+	lease := "--force-with-lease=refs/heads/" + branch + ":" + expected
+	_, err := g.Run(ctx, "push", lease, "origin", "HEAD:refs/heads/"+branch)
+	return err
+}
+
+func (g *Git) ReadOnlyCheckout(ctx context.Context, ref string) error {
+	for _, args := range [][]string{
+		{"checkout", "--force", "--detach", ref},
+		{"reset", "--hard", ref},
+		{"clean", "-ffd"},
+		{"config", "remote.origin.pushurl", "autopilot-is-read-only://push-disabled"},
+	} {
+		if _, err := g.Run(ctx, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (g *Git) OnOrigin(ctx context.Context, branch string) bool {

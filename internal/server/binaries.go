@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 
+	"github.com/joaovescudero/drover/internal/fsutil"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/textutil"
 )
@@ -42,7 +43,7 @@ func loadBinaries(dir string, log *slog.Logger) binaryIndex {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		sha, size, err := textutil.FileSHA256(path)
+		sha, size, err := fsutil.FileSHA256(path)
 		if err != nil {
 			log.Warn("worker binary skipped", "path", path, "err", err)
 			continue

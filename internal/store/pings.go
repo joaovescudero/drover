@@ -8,7 +8,7 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-const pingSchema = `
+var pingSchema = schema{ddl: `
 CREATE TABLE IF NOT EXISTS usage_pings (
   subscription_id TEXT NOT NULL,
   slot TEXT NOT NULL,
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS usage_ping_requests (
   project TEXT PRIMARY KEY,
   requested_at INTEGER NOT NULL
 );
-`
+`}
 
 type PingRecord struct {
 	Subscription, Slot, Project, WorkerID string
@@ -51,7 +51,7 @@ func (s *Store) SetPingSlot(sub, slot, result, detail string, at time.Time) erro
 func (s *Store) FinishPings(sub, project string, r protocol.PingResult) (int64, error) {
 	at := r.At
 	if at.IsZero() {
-		at = s.Now()
+		at = s.now()
 	}
 	res, err := s.db.Exec(`UPDATE usage_pings SET result=?, detail=?, at=? WHERE subscription_id=? AND project=? AND result=?`,
 		r.Result, r.Detail, at.UnixMilli(), sub, project, protocol.PingSent)

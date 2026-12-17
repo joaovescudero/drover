@@ -35,7 +35,7 @@ func (r *ErrorReport) Link() string {
 
 type ErrorOccurrence struct {
 	Fingerprint string
-	Kind        string // run | ingest | process
+	Kind        string
 	Project     string
 	RunID       string
 	Count       int
@@ -84,7 +84,7 @@ func (s *Store) RecordError(o ErrorOccurrence, window time.Duration, maxPerDay i
 		o.Count = 1
 	}
 	if o.At.IsZero() {
-		o.At = s.Now()
+		o.At = s.now()
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -149,7 +149,7 @@ func (s *Store) BumpErrorReportFor(project, taskKey, runID string) (*ErrorReport
 		return nil, err
 	}
 	r.Count++
-	r.LastSeen = s.Now().UTC()
+	r.LastSeen = s.now().UTC()
 	_, err = s.db.Exec(`UPDATE error_reports SET count=?, last_seen=? WHERE fingerprint=?`, r.Count, r.LastSeen.UnixMilli(), r.Fingerprint)
 	return r, err
 }
@@ -169,3 +169,20 @@ func (s *Store) ProblemEvents(runID string, n int) ([]protocol.Event, error) {
 	slices.Reverse(evs)
 	return evs, err
 }
+
+var errorReportsSchema = schema{ddl: `
+CREATE TABLE IF NOT EXISTS error_reports (
+  fingerprint TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  reported_at INTEGER NOT NULL,   -- when ingest_id was created (dedup window + daily limit)
+  count INTEGER NOT NULL DEFAULT 0,
+  last_run_id TEXT NOT NULL DEFAULT '',
+  projects TEXT NOT NULL DEFAULT '[]',
+  ingest_id TEXT NOT NULL DEFAULT '',
+  task_key TEXT NOT NULL DEFAULT '',
+  task_url TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS error_reports_ingest ON error_reports(ingest_id);
+`}

@@ -134,3 +134,28 @@ func TestGitHubGraphQLAndLogin(t *testing.T) {
 		t.Errorf("paths = %v", paths)
 	}
 }
+
+func TestCredentialsStayOnTheAPIHost(t *testing.T) {
+	var leaked bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = r.Header.Get("Authorization") != ""
+	}))
+	defer other.Close()
+	c := New("https://api.example.test", Options{Auth: func(r *http.Request) { r.SetBasicAuth("me", "s3cr3t") }})
+	if _, err := c.Do(context.Background(), http.MethodGet, other.URL+"/page2", nil, nil); err == nil {
+		t.Fatal("request to another host succeeded")
+	}
+	if leaked {
+		t.Fatal("credentials sent to another host")
+	}
+}
+
+func TestNextLinksOnTheAPIHostAreFollowedWhateverItsSpelling(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	base := strings.Replace(srv.URL, "http://127.0.0.1", "HTTP://127.0.0.1", 1)
+	c := New(base, Options{})
+	if _, err := c.Do(context.Background(), http.MethodGet, srv.URL+"/page2", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}

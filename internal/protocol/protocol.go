@@ -45,7 +45,7 @@ type Event struct {
 	RunID   string    `json:"run_id"`
 	TS      time.Time `json:"ts"`
 	Step    string    `json:"step"`
-	Kind    string    `json:"kind"` // info | step | agent | tool | error | warn
+	Kind    string    `json:"kind"`
 	Message string    `json:"message"`
 }
 
@@ -501,7 +501,7 @@ type Ingest struct {
 	Repo           string    `json:"repo,omitempty"`
 	TitleAuto      bool      `json:"title_auto,omitempty"`
 	InternalKey    string    `json:"internal_key,omitempty"`
-	Status         string    `json:"status"` // pending | processing | done | failed | run_failed
+	Status         string    `json:"status"`
 	WorkerID       string    `json:"worker_id"`
 	TaskKey        string    `json:"task_key"`
 	TaskURL        string    `json:"task_url"`
@@ -512,6 +512,8 @@ type Ingest struct {
 	ReportCount    int       `json:"report_count,omitempty"`
 	ReportProjects []string  `json:"report_projects,omitempty"`
 }
+
+const MaxTitleRunes = 80
 
 type CreateIngestRequest struct {
 	Project  string   `json:"project"`
@@ -622,7 +624,7 @@ type AutopilotStatus struct {
 	Today        int                    `json:"today"`
 	Limits       config.AutopilotLimits `json:"limits"`
 	YAMLLimits   config.AutopilotLimits `json:"yaml_limits"`
-	Sources      map[string]string      `json:"sources"` // limit -> yaml | override
+	Sources      map[string]string      `json:"sources"`
 	Cycles       []*AutopilotCycle      `json:"cycles"`
 }
 
@@ -842,3 +844,15 @@ type PingQueued struct {
 	Queued bool   `json:"queued"`
 	Worker string `json:"worker"`
 }
+
+const (
+	StreamHello    = "hello"
+	StreamReset    = "reset"
+	StreamProjects = "projects"
+	StreamEvent    = "event"
+	StreamRun      = "run"
+	StreamQueue    = "queue"
+	StreamWorker   = "worker"
+)
+
+func StepErrorPrefix(stepID string) string { return "step " + stepID + ": " }

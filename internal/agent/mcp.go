@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/fsutil"
 	"github.com/joaovescudero/drover/internal/secrets"
-	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const WorkspaceVar = "DROVER_WORKSPACE"
@@ -81,5 +81,5 @@ func writeMCPConfig(servers map[string]config.MCPServer, dir, workspace string, 
 	}
 	sum := sha256.Sum256([]byte(workspace))
 	path := filepath.Join(dir, hex.EncodeToString(sum[:8])+".json")
-	return path, textutil.WriteFileAtomic(path, b, 0o600)
+	return path, fsutil.WriteFileAtomic(path, b, 0o600)
 }

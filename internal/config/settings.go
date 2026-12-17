@@ -2,16 +2,18 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const SettingsFile = "project.settings.json"
@@ -43,11 +45,7 @@ const SkillSourceDefaultTimeout = 5 * time.Minute
 func (s *SkillSource) Label() string {
 	switch s.Type {
 	case SkillSourceCommand:
-		r := strings.Join(strings.Fields(s.Run), " ")
-		if len(r) > 60 {
-			r = r[:57] + "…"
-		}
-		return r
+		return textutil.TruncateRunes(textutil.OneLine(s.Run), 60)
 	case SkillSourceGit:
 		u := strings.TrimSuffix(strings.TrimSuffix(s.URL, "/"), ".git")
 		if i := strings.LastIndexAny(u, "/:"); i >= 0 {
@@ -55,10 +53,7 @@ func (s *SkillSource) Label() string {
 				u = u[j+1:]
 			}
 		}
-		ref := s.Ref
-		if ref == "" {
-			ref = "main"
-		}
+		ref := cmp.Or(s.Ref, DefaultGitRef)
 		l := "git " + u + "@" + ref
 		if s.Path != "" {
 			l += ":" + s.Path
@@ -68,7 +63,22 @@ func (s *SkillSource) Label() string {
 	return s.Type
 }
 
-func (s *SkillSource) validate() error {
+func (s *SkillSource) Defaults() {
+	switch s.Type {
+	case SkillSourceCommand:
+		if s.Timeout == 0 {
+			s.Timeout = Duration(SkillSourceDefaultTimeout)
+		}
+	case SkillSourceGit:
+		s.Ref = cmp.Or(s.Ref, DefaultGitRef)
+	}
+}
+
+func (s SkillSource) FetchTimeout() time.Duration {
+	return cmp.Or(s.Timeout.D(), SkillSourceDefaultTimeout)
+}
+
+func (s *SkillSource) Validate() error {
 	s.Type = strings.TrimSpace(s.Type)
 	s.Run = strings.TrimSpace(s.Run)
 	s.URL = strings.TrimSpace(s.URL)
@@ -82,9 +92,7 @@ func (s *SkillSource) validate() error {
 		if s.URL != "" || s.Ref != "" || s.Path != "" {
 			return errors.New("source.url, ref and path are for type git")
 		}
-		if s.Timeout == 0 {
-			s.Timeout = Duration(SkillSourceDefaultTimeout)
-		}
+		s.Defaults()
 		if d := s.Timeout.D(); d < 10*time.Second || d > 30*time.Minute {
 			return errors.New("source.timeout must be between 10s and 30m")
 		}
@@ -95,13 +103,11 @@ func (s *SkillSource) validate() error {
 		if s.URL == "" {
 			return errors.New("source.url is required")
 		}
-		if !gitRemoteOK(s.URL) {
+		if scheme, err := GitRemoteScheme(s.URL); err != nil || (scheme != "https" && scheme != "ssh") {
 			return errors.New("source.url must be https://, ssh:// or git@host:org/repo.git, without credentials")
 		}
-		if s.Ref == "" {
-			s.Ref = "main"
-		}
-		if strings.HasPrefix(s.Ref, "-") || strings.ContainsAny(s.Ref, " \t\r\n~^:?*[\\") || strings.Contains(s.Ref, "..") {
+		s.Defaults()
+		if !ValidGitRef(s.Ref) {
 			return errors.New("source.ref must be a branch or tag name")
 		}
 		if filepath.IsAbs(s.Path) || strings.HasPrefix(s.Path, "/") || strings.HasPrefix(s.Path, "\\") || slices.Contains(strings.Split(strings.ReplaceAll(s.Path, "\\", "/"), "/"), "..") {
@@ -113,30 +119,6 @@ func (s *SkillSource) validate() error {
 		return fmt.Errorf("source.type %q invalid (command or git)", s.Type)
 	}
 	return nil
-}
-
-var ScpLikeRe = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^/]`)
-
-func gitRemoteOK(raw string) bool {
-	if !strings.Contains(raw, "://") && ScpLikeRe.MatchString(raw) {
-		return true
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" {
-		return false
-	}
-	if u.User != nil {
-		if _, hasPass := u.User.Password(); hasPass || u.Scheme != "ssh" {
-			return false
-		}
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return u.Host != ""
-	case "ssh", "git+ssh":
-		return true
-	}
-	return false
 }
 
 var SkillNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -161,7 +143,7 @@ func ValidateExtras(skills []Skill, mcp map[string]MCPServer) error {
 			if sk.Body != "" {
 				return fmt.Errorf("skills.%s: body and source are exclusive", sk.Name)
 			}
-			if err := sk.Source.validate(); err != nil {
+			if err := sk.Source.Validate(); err != nil {
 				return fmt.Errorf("skills.%s: %w", sk.Name, err)
 			}
 			continue
@@ -244,6 +226,10 @@ func (s *ProjectSettings) SetLimits(o LimitOverrides, reset bool) {
 }
 
 func (s *ProjectSettings) Normalize() {
+	if s.Hosts != nil {
+		hs := textutil.NonNil(slices.Compact(slices.Sorted(slices.Values(*s.Hosts))))
+		s.Hosts = &hs
+	}
 	if s.AI != nil {
 		a := *s.AI
 		dropZero(&a.Ping)
@@ -260,6 +246,21 @@ func (s *ProjectSettings) Normalize() {
 	if len(s.MCPServers) == 0 {
 		s.MCPServers = nil
 	}
+}
+
+func (s *ProjectSettings) Validate() error {
+	s.Normalize()
+	return ValidateExtras(s.Skills, s.MCPServers)
+}
+
+func (b *Bundle) WithSettings(s ProjectSettings) (*Bundle, error) {
+	raw := s.Canonical()
+	if raw == "" {
+		return b, nil
+	}
+	files := maps.Clone(b.Files)
+	files[SettingsFile] = raw
+	return BundleFromFiles(files)
 }
 
 func dropZero[T comparable](p **T) {

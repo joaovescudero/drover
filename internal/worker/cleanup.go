@@ -3,6 +3,7 @@ package worker
 import (
 	"os"
 
+	"github.com/joaovescudero/drover/internal/fsutil"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/workspace"
@@ -25,7 +26,7 @@ func (w *Worker) discardWorkspace(run *protocol.Run, status string) string {
 }
 
 func (w *Worker) removeTrash(run *protocol.Run, trash string) {
-	if err := workspace.RemoveTree(trash); err != nil {
+	if err := fsutil.RemoveTree(trash); err != nil {
 		w.log.Warn("could not remove run workspace", "run", run.ID, "project", run.Project, "dir", trash, "err", err)
 		return
 	}

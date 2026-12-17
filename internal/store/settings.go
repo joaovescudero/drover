@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 const (
@@ -54,7 +56,7 @@ func (s *Store) writeSettings(table, kind, id string, v any) error {
 		}
 		q = `INSERT INTO ` + table + ` (id, data, updated_at) VALUES (?,?,?)
 			ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at`
-		args = []any{id, string(b), s.Now().UnixMilli()}
+		args = []any{id, string(b), s.now().UnixMilli()}
 	}
 	if kind == "" {
 		_, err := s.db.Exec(q, args...)
@@ -65,6 +67,50 @@ func (s *Store) writeSettings(table, kind, id string, v any) error {
 }
 
 func (s *Store) newSettingsVersion() (string, time.Time) {
-	now := s.Now().UTC()
+	now := s.now().UTC()
 	return strconv.FormatInt(now.UnixNano(), 36), now
+}
+
+var settingsSchema = schema{ddl: `
+CREATE TABLE IF NOT EXISTS worker_settings (
+  id TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_settings (
+  id TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`}
+
+func (s *Store) WorkerSettings(id string) (protocol.WorkerSettings, error) {
+	return getSettings[protocol.WorkerSettings](s.db, workerSettings, id)
+}
+
+func (s *Store) SetWorkerSettings(id string, ws protocol.WorkerSettings) (protocol.WorkerSettings, error) {
+	ws.Version, ws.UpdatedAt = "", time.Time{}
+	if ws.Empty() {
+		return protocol.WorkerSettings{}, s.writeSettings(workerSettings, ChangeWorker, id, nil)
+	}
+	ws.Version, ws.UpdatedAt = s.newSettingsVersion()
+	return ws, s.writeSettings(workerSettings, ChangeWorker, id, ws)
+}
+
+func (s *Store) AllProjectSettings() (map[string]protocol.ProjectSettings, error) {
+	return allSettings[protocol.ProjectSettings](s.db, projectSettings)
+}
+
+func (s *Store) ProjectSettings(id string) (protocol.ProjectSettings, error) {
+	return getSettings[protocol.ProjectSettings](s.db, projectSettings, id)
+}
+
+func (s *Store) SetProjectSettings(id string, ps protocol.ProjectSettings) (protocol.ProjectSettings, error) {
+	ps.Normalize()
+	ps.Version, ps.UpdatedAt = "", time.Time{}
+	if ps.Empty() {
+		return protocol.ProjectSettings{}, s.writeSettings(projectSettings, "", id, nil)
+	}
+	ps.Version, ps.UpdatedAt = s.newSettingsVersion()
+	return ps, s.writeSettings(projectSettings, "", id, ps)
 }

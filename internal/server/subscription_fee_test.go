@@ -83,7 +83,7 @@ func TestSubscriptionFeeMismatch(t *testing.T) {
 	if w := warnings(); len(w) != 2 || w["fa"] != msg || w["fb"] != msg {
 		t.Fatalf("warnings = %+v", w)
 	}
-	time.Sleep(30 * time.Millisecond)
+	advanceClock(e.s, 30*time.Millisecond)
 	got := e.s.loadProjects()
 	var projects []string
 	for _, r := range got {
@@ -109,13 +109,19 @@ func TestSubscriptionFeeMismatch(t *testing.T) {
 	if w := warnings(); len(w) != 0 {
 		t.Fatalf("warnings after fix = %+v", w)
 	}
-	if len(e.s.feeReports.since) != 0 || len(e.s.feeReports.reported) != 0 {
-		t.Fatalf("state not reset: %+v", e.s.feeReports)
+
+	writeFeeProject(t, e.root, "fb", "{subscription: {id: team, monthly_usd: 200}}")
+	if got := e.s.loadProjects(); len(got) != 0 {
+		t.Fatalf("recurring mismatch reported before a new grace: %+v", got)
+	}
+	advanceClock(e.s, 30*time.Millisecond)
+	if got := e.s.loadProjects(); len(got) != 2 {
+		t.Fatalf("recurring mismatch not reported again: %+v", got)
 	}
 
 	writeFeeProject(t, e.root, "fb", "{subscription: {id: team, monthly_usd: 300}}")
 	e.s.reloadProjects()
-	time.Sleep(30 * time.Millisecond)
+	advanceClock(e.s, 30*time.Millisecond)
 	if got := e.s.loadProjects(); len(got) != 2 {
 		t.Fatalf("new mismatch not reported: %+v", got)
 	}

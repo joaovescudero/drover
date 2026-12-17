@@ -324,3 +324,45 @@ func TestHostSetupHostsValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectSettingsChangeNotifiesStreams(t *testing.T) {
+	e := newProjEnv(t)
+	gen := e.s.projGen.Load()
+	if _, err := e.admin.Do(e.ctx, "PUT", "/api/projects/alpha/settings", protocol.ProjectSettings{AI: &config.AISettings{Model: ptrOf("sonnet")}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.s.projGen.Load() == gen {
+		t.Fatal("saving project settings did not notify stream clients")
+	}
+}
+
+func TestConfigErrorReportedAgainAfterProjectReturns(t *testing.T) {
+	e := newProjEnv(t)
+	e.s.cfg.ErrorReports = &ErrorReportsConfig{ConfigGrace: config.Duration(time.Nanosecond)}
+	broken := filepath.Join(e.s.cfg.ProjectsDir, "beta", "project.yaml")
+	configReports := func() int {
+		n := 0
+		for _, r := range e.s.loadProjects() {
+			if r.Op == "project_config" && r.Project == "beta" {
+				n++
+			}
+		}
+		return n
+	}
+	writeFile(t, broken, "id: beta\nnot valid: [\n")
+	configReports()
+	advanceClock(e.s, time.Millisecond)
+	if n := configReports(); n != 1 {
+		t.Fatalf("first config error reports = %d", n)
+	}
+	if err := os.RemoveAll(filepath.Dir(broken)); err != nil {
+		t.Fatal(err)
+	}
+	configReports()
+	writeFile(t, broken, "id: beta\nnot valid: [\n")
+	configReports()
+	advanceClock(e.s, time.Millisecond)
+	if n := configReports(); n != 1 {
+		t.Fatalf("returning project's config error reports = %d", n)
+	}
+}

@@ -6,14 +6,14 @@ import (
 	"time"
 )
 
-const changesSchema = `
+var changesSchema = schema{ddl: `
 CREATE TABLE IF NOT EXISTS changes (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   ts INTEGER NOT NULL,
   kind TEXT NOT NULL,
   ref_id TEXT NOT NULL
 );
-`
+`}
 
 const (
 	ChangeRun    = "run"
@@ -32,7 +32,7 @@ func (s *Store) recordChange(ex execer, kind, id string) error {
 	if id == "" {
 		return nil
 	}
-	_, err := ex.Exec(`INSERT INTO changes (ts, kind, ref_id) VALUES (?,?,?)`, s.Now().UnixMilli(), kind, id)
+	_, err := ex.Exec(`INSERT INTO changes (ts, kind, ref_id) VALUES (?,?,?)`, s.now().UnixMilli(), kind, id)
 	return err
 }
 
@@ -46,8 +46,8 @@ func (s *Store) recordChanges(ex execer, kind string, ids []string) error {
 }
 
 func (s *Store) notify() {
-	if s.OnChange != nil {
-		s.OnChange()
+	if s.onChange != nil {
+		s.onChange()
 	}
 }
 
@@ -57,10 +57,6 @@ func (s *Store) commit(tx *sql.Tx) error {
 	}
 	s.notify()
 	return nil
-}
-
-func updateReturningIDs(tx *sql.Tx, q string, args ...any) ([]string, error) {
-	return queryAll(tx, scanString, q+` RETURNING id`, args...)
 }
 
 func (s *Store) Changes(after int64, limit int) ([]Change, error) {
@@ -97,14 +93,6 @@ func (s *Store) ChangeBounds() (min, max int64, err error) {
 	return m.Int64, max, nil
 }
 
-func (s *Store) LastEventID() (int64, error) { return lastSeq(s.db, "events") }
-
-func (s *Store) CountEvents(runID string, after int64) (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM events WHERE run_id=? AND id > ?`, runID, after).Scan(&n)
-	return n, err
-}
-
 func lastSeq(db queryer, table string) (int64, error) {
 	var n int64
 	err := db.QueryRow(`SELECT seq FROM sqlite_sequence WHERE name=?`, table).Scan(&n)
@@ -117,41 +105,20 @@ func lastSeq(db queryer, table string) (int64, error) {
 func (s *Store) PruneChanges(maxAge time.Duration, maxRows int) (int64, error) {
 	var total int64
 	if maxAge > 0 {
-		res, err := s.db.Exec(`DELETE FROM changes WHERE ts < ?`, s.Now().Add(-maxAge).UnixMilli())
+		n, err := exec(s.db, `DELETE FROM changes WHERE ts < ?`, s.now().Add(-maxAge).UnixMilli())
 		if err != nil {
 			return 0, err
 		}
-		n, _ := res.RowsAffected()
 		total += n
 	}
 	if maxRows > 0 {
-		res, err := s.db.Exec(`DELETE FROM changes WHERE seq <= (SELECT MAX(seq) FROM changes) - ?`, maxRows)
+		n, err := exec(s.db, `DELETE FROM changes WHERE seq <= (SELECT MAX(seq) FROM changes) - ?`, maxRows)
 		if err != nil {
 			return total, err
 		}
-		n, _ := res.RowsAffected()
 		total += n
 	}
 	return total, nil
-}
-
-func (s *Store) MarkWorkersOffline(from, to time.Time) (int, error) {
-	if !to.After(from) {
-		return 0, nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	ids, err := queryAll(tx, scanString, `SELECT id FROM workers WHERE last_seen > ? AND last_seen <= ?`, from.UnixMilli(), to.UnixMilli())
-	if err != nil || len(ids) == 0 {
-		return 0, err
-	}
-	if err := s.recordChanges(tx, ChangeWorker, ids); err != nil {
-		return 0, err
-	}
-	return len(ids), s.commit(tx)
 }
 
 func (s *Store) execChange(kind, id, q string, args ...any) (int64, error) {

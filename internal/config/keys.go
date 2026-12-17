@@ -187,8 +187,11 @@ func overlayValue(dst, src reflect.Value, prefix string, keys *[]string) {
 		if f.Type.Kind() != reflect.Pointer || sv.IsNil() {
 			continue
 		}
-		d, elem, key := dst.FieldByName(f.Name), sv.Elem(), prefix+jsonName(f)
+		elem, key := sv.Elem(), prefix+jsonName(f)
+		d, ok := fieldByJSON(dst, jsonName(f))
 		switch {
+		case !ok:
+			panic(fmt.Sprintf("config: override %s has no matching field", key))
 		case d.Type() == f.Type:
 			p := reflect.New(elem.Type())
 			p.Elem().Set(cloneValue(elem))

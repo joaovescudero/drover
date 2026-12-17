@@ -97,3 +97,8 @@ func findByID[I any](ctx context.Context, c *client.Client, path, kind, id strin
 		return nil, fmt.Errorf("unknown %s %s", kind, id)
 	}
 }
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }

@@ -13,18 +13,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func openTemp(t *testing.T) *Store {
-	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "a.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	return s
-}
-
 func TestCycleClaimLeaseExpiry(t *testing.T) {
-	s := openTemp(t)
+	s := openTest(t)
 	c, err := s.ClaimCycle("p", "w1", time.Minute)
 	if err != nil || c == nil || c.Status != protocol.CycleRunning || c.WorkerID != "w1" {
 		t.Fatalf("claim = %+v, %v", c, err)
@@ -75,7 +65,7 @@ func TestCycleClaimLeaseExpiry(t *testing.T) {
 	if streak, _ = s.FailedStreak("p", 2); !streak {
 		t.Fatal("2 failures in a row not detected")
 	}
-	time.Sleep(2 * time.Millisecond)
+	advance(s, 2*time.Millisecond)
 	s.SetAutopilotPaused("p", false, "")
 	if streak, _ = s.FailedStreak("p", 2); streak {
 		t.Fatal("streak must restart after resume")
@@ -83,7 +73,7 @@ func TestCycleClaimLeaseExpiry(t *testing.T) {
 }
 
 func TestRecordSkipCollapses(t *testing.T) {
-	s := openTemp(t)
+	s := openTest(t)
 	s.RecordSkip("p", "quota", "85%")
 	s.RecordSkip("p", "quota", "86%")
 	s.RecordSkip("p", "task_limit", "3 active")
@@ -94,7 +84,7 @@ func TestRecordSkipCollapses(t *testing.T) {
 }
 
 func TestAutopilotTasksAndDedupe(t *testing.T) {
-	s := openTemp(t)
+	s := openTest(t)
 	c, _ := s.ClaimCycle("p", "w", time.Minute)
 	since := time.Now().Add(-time.Hour)
 	var id string
@@ -166,7 +156,7 @@ func TestAutopilotTasksAndDedupe(t *testing.T) {
 }
 
 func TestAutopilotStateAndUsage(t *testing.T) {
-	s := openTemp(t)
+	s := openTest(t)
 	st, err := s.GetAutopilotState("p")
 	if err != nil || st.Paused || st.Usage != nil {
 		t.Fatalf("zero state = %+v %v", st, err)
@@ -184,7 +174,7 @@ func TestAutopilotStateAndUsage(t *testing.T) {
 
 func TestOpenMovesLimitOverridesToSettings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.db")
-	s, err := Open(path)
+	s, err := Open(path, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +185,7 @@ func TestOpenMovesLimitOverridesToSettings(t *testing.T) {
 	s.db.Exec(`UPDATE autopilot_state SET overrides_json='{"max_usage_pct":50}' WHERE project='p'`)
 	s.Close()
 	for range 2 {
-		if s, err = Open(path); err != nil {
+		if s, err = Open(path, Options{}); err != nil {
 			t.Fatal(err)
 		}
 		ps, err := s.ProjectSettings("p")
@@ -208,7 +198,7 @@ func TestOpenMovesLimitOverridesToSettings(t *testing.T) {
 }
 
 func TestProjectCostSince(t *testing.T) {
-	s := openTemp(t)
+	s := openTest(t)
 	r, _ := s.CreateRun(NewRun{Project: "p", Task: model.Task{Key: "K-1"}, Status: model.StatusQueued})
 	s.db.Exec(`UPDATE runs SET cost_usd=1.5 WHERE id=?`, r.ID)
 	c, _ := s.ClaimCycle("p", "w", time.Minute)
@@ -236,7 +226,7 @@ func TestMigrateExistingDB(t *testing.T) {
 	}
 	db.Close()
 	for i := 0; i < 2; i++ {
-		s, err := Open(path)
+		s, err := Open(path, Options{})
 		if err != nil {
 			t.Fatalf("open #%d: %v", i, err)
 		}

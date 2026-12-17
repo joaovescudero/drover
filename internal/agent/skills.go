@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/fsutil"
 	"github.com/joaovescudero/drover/internal/skillsrc"
-	"github.com/joaovescudero/drover/internal/textutil"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
@@ -176,7 +176,7 @@ func installSkills(cfgDir string, skills []resolvedSkill) error {
 		}
 		desc, _ := json.Marshal(s.Description)
 		body := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n%s\n", s.Name, desc, strings.TrimSpace(s.Body))
-		if err := textutil.WriteFileAtomic(filepath.Join(dir, "SKILL.md"), []byte(body), 0o600); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(dir, "SKILL.md"), []byte(body), 0o600); err != nil {
 			return err
 		}
 		now = append(now, s.Name)
@@ -187,7 +187,7 @@ func installSkills(cfgDir string, skills []resolvedSkill) error {
 		}
 	}
 	b, _ := json.Marshal(now)
-	return textutil.WriteFileAtomic(filepath.Join(root, managedFile), b, 0o600)
+	return fsutil.WriteFileAtomic(filepath.Join(root, managedFile), b, 0o600)
 }
 
 func installTree(root, name, src string) error {

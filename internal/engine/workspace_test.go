@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/joaovescudero/drover/internal/fsutil"
 	"github.com/joaovescudero/drover/internal/model"
-	"github.com/joaovescudero/drover/internal/workspace"
 )
 
 const relocateFlow = `
@@ -56,7 +56,7 @@ func moveHost(t *testing.T, fv *fakeVCS) (*Engine, *memReporter, *fakeAgent, str
 	if len(e2.State.Sessions) == 0 {
 		t.Fatalf("first run left no sessions")
 	}
-	e2.State.ResetForRetry("sync")
+	e2.State.resetForRetry("sync")
 	return e2, rep2, ag, old
 }
 
@@ -161,7 +161,7 @@ func TestWorkspaceRequired(t *testing.T) {
 		t.Fatalf("first run: status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	e.State.Dir, e.State.Branch = "/nonexistent/app", ""
-	e.State.ResetForRetry("sync")
+	e.State.resetForRetry("sync")
 	if status, err := e.Execute(context.Background()); status != model.StatusFailed || err == nil ||
 		!strings.Contains(err.Error(), "missing on this host") {
 		t.Fatalf("no branch: status=%s err=%v", status, err)
@@ -180,10 +180,10 @@ func TestRetryAfterCleanupRecreatesWorkspace(t *testing.T) {
 	if err != nil || trash == "" {
 		t.Fatalf("DiscardRun: %q %v", trash, err)
 	}
-	if err := workspace.RemoveTree(trash); err != nil {
+	if err := fsutil.RemoveTree(trash); err != nil {
 		t.Fatal(err)
 	}
-	e.State.ResetForRetry("sync")
+	e.State.resetForRetry("sync")
 	n := len(rep.events)
 	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("retry: status=%s err=%v\n%s", status, err, strings.Join(rep.events[n:], "\n"))

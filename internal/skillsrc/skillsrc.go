@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/fsutil"
 	"github.com/joaovescudero/drover/internal/textutil"
 )
 
@@ -35,6 +35,7 @@ type Skill struct {
 type Runner func(ctx context.Context, dir, script string, env map[string]string, timeout time.Duration) (string, error)
 
 func Key(src config.SkillSource) string {
+	src.Defaults()
 	sum := sha256.Sum256([]byte(strings.Join([]string{src.Type, src.Run, src.URL, src.Ref, src.Path}, "\x00")))
 	return hex.EncodeToString(sum[:8])
 }
@@ -72,6 +73,7 @@ func lockOf(k string) chan struct{} {
 }
 
 func Ensure(ctx context.Context, root string, src config.SkillSource, run Runner) ([]Skill, error) {
+	src.Defaults()
 	key := Key(src)
 	l := lockOf(filepath.Join(root, key))
 	select {
@@ -90,7 +92,7 @@ func Ensure(ctx context.Context, root string, src config.SkillSource, run Runner
 	if err != nil {
 		return nil, err
 	}
-	defer removeAll(tmp)
+	defer fsutil.RemoveTree(tmp)
 	found, err := fetch(ctx, tmp, src, run)
 	if err != nil {
 		return nil, err
@@ -108,7 +110,7 @@ func Ensure(ctx context.Context, root string, src config.SkillSource, run Runner
 		names = append(names, f.Name)
 	}
 	dst := filepath.Join(root, key)
-	removeAll(dst)
+	fsutil.RemoveTree(dst)
 	if err := os.Rename(out, dst); err != nil {
 		return nil, err
 	}
@@ -144,7 +146,7 @@ func Prune(root string, keep map[string]bool, minAge time.Duration) {
 		l := lockOf(dir)
 		select {
 		case l <- struct{}{}:
-			removeAll(dir)
+			fsutil.RemoveTree(dir)
 			<-l
 		default:
 		}
@@ -152,10 +154,7 @@ func Prune(root string, keep map[string]bool, minAge time.Duration) {
 }
 
 func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) ([]Skill, error) {
-	timeout := src.Timeout.D()
-	if timeout <= 0 {
-		timeout = config.SkillSourceDefaultTimeout
-	}
+	timeout := src.FetchTimeout()
 	cwd, home := filepath.Join(tmp, "cwd"), filepath.Join(tmp, "home")
 	for _, d := range []string{cwd, home} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -193,14 +192,7 @@ func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) 
 		}
 		return found, nil
 	case config.SkillSourceGit:
-		if slices.Contains(strings.Split(filepath.ToSlash(src.Path), "/"), "..") {
-			return nil, fmt.Errorf("path %q must be relative, without ..", src.Path)
-		}
-		ref := src.Ref
-		if ref == "" {
-			ref = "main"
-		}
-		env := map[string]string{"GIT_TERMINAL_PROMPT": "0", "DROVER_SKILL_URL": src.URL, "DROVER_SKILL_REF": ref}
+		env := map[string]string{"GIT_TERMINAL_PROMPT": "0", "DROVER_SKILL_URL": src.URL, "DROVER_SKILL_REF": src.Ref}
 		if _, err := runCmd(ctx, run, cwd,
 			`git clone --quiet --depth 1 --branch "$DROVER_SKILL_REF" -- "$DROVER_SKILL_URL" repo`, env, timeout); err != nil {
 			return nil, err
@@ -213,7 +205,7 @@ func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) 
 		target := filepath.Join(repo, filepath.FromSlash(p))
 		if real, err := filepath.EvalSymlinks(target); err != nil {
 			return nil, fmt.Errorf("path %q not found in the repository", src.Path)
-		} else if !within(repo, real) {
+		} else if !fsutil.Within(repo, real) {
 			return nil, fmt.Errorf("path %q leaves the repository", src.Path)
 		} else if fi, err := os.Lstat(target); err != nil || !fi.IsDir() {
 			return nil, fmt.Errorf("path %q is not a directory", src.Path)
@@ -290,7 +282,7 @@ func collectDir(tmp, base string) ([]Skill, error) {
 		dir := filepath.Join(base, n)
 		if e.Type()&fs.ModeSymlink != 0 {
 			real, err := filepath.EvalSymlinks(dir)
-			if err != nil || !within(realTmp, real) {
+			if err != nil || !fsutil.Within(realTmp, real) {
 				continue
 			}
 			dir = real
@@ -400,28 +392,10 @@ func isFile(p string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-func within(root, p string) bool {
-	rel, err := filepath.Rel(root, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
-}
-
 func repoName(u string) string {
 	u = strings.TrimSuffix(strings.TrimSuffix(u, "/"), ".git")
 	if i := strings.LastIndexAny(u, "/:"); i >= 0 {
 		u = u[i+1:]
 	}
 	return strings.ToLower(u)
-}
-
-func removeAll(dir string) {
-	if os.RemoveAll(dir) == nil {
-		return
-	}
-	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			os.Chmod(p, 0o700)
-		}
-		return nil
-	})
-	os.RemoveAll(dir)
 }

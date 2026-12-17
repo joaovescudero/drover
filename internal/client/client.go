@@ -55,7 +55,6 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 	return req, nil
 }
 
-// Do sends a request. out may be nil. Returns (false, nil) on 204.
 func (c *Client) Do(ctx context.Context, method, path string, in, out any) (bool, error) {
 	var body io.Reader
 	if in != nil {

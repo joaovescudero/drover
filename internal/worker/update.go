@@ -14,10 +14,10 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/buildinfo"
+	"github.com/joaovescudero/drover/internal/fsutil"
 	"github.com/joaovescudero/drover/internal/procgroup"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/textutil"
@@ -75,19 +75,13 @@ func newUpdater(w *Worker) *updater {
 	if p, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = p
 	}
-	sha, _, err := textutil.FileSHA256(exe)
+	sha, _, err := fsutil.FileSHA256(exe)
 	if err != nil {
 		w.log.Warn("self-update off: cannot hash executable", "path", exe, "err", err)
 		return nil
 	}
 	u := &updater{w: w, exe: exe, selfSHA: sha, file: filepath.Join(w.cfg.DataDir, "update.json"),
-		now: time.Now, rename: os.Rename, exec: syscall.Exec, exit: os.Exit}
-	if w.Exec != nil {
-		u.exec = w.Exec
-	}
-	if w.Exit != nil {
-		u.exit = w.Exit
-	}
+		now: time.Now, rename: os.Rename, exec: w.Exec, exit: w.Exit}
 	if b, err := os.ReadFile(u.file); err == nil {
 		json.Unmarshal(b, &u.rec)
 	}

@@ -3,14 +3,12 @@ package worker
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +18,6 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/procgroup"
 	"github.com/joaovescudero/drover/internal/protocol"
-	"github.com/joaovescudero/drover/internal/quota"
 	"github.com/joaovescudero/drover/internal/secrets"
 	"github.com/joaovescudero/drover/internal/textutil"
 	"github.com/joaovescudero/drover/internal/vcs"
@@ -30,157 +27,8 @@ import (
 const (
 	outputLines   = 200
 	outputMaxSize = 24000
-	probeEvery    = time.Hour
 	maxBriefing   = 20000
 )
-
-func (w *Worker) noteUsage(project string) func(*model.Usage) {
-	return func(u *model.Usage) {
-		if u == nil {
-			return
-		}
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if cur := w.usage[project]; cur == nil || !u.At.Before(cur.At) {
-			c := *model.MergeUsage(cur, u)
-			w.usage[project] = &c
-		}
-	}
-}
-
-func (w *Worker) quotaGate(project string) func() (bool, string) {
-	return func() (bool, string) {
-		now := time.Now()
-		w.mu.Lock()
-		st := w.quota[w.quotaSubs[project]]
-		var readings []*model.Usage
-		if st != nil {
-			readings = append(readings, st.Usage)
-			for p, u := range w.usage {
-				if b := w.bundles[p]; b != nil && b.Project.SubscriptionID() == st.Subscription {
-					readings = append(readings, u)
-				}
-			}
-		}
-		w.mu.Unlock()
-		if st == nil {
-			return false, ""
-		}
-		q := quota.Evaluate(quota.Input{Subscription: st.Subscription, Caps: st.Caps, Usage: model.FoldUsage(readings), Spent: st.Spent, SpentUnknown: st.SpentUnknown, Now: now})
-		return q.Blocked, q.Message()
-	}
-}
-
-func (w *Worker) usageSnapshot() map[string]*model.Usage {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(w.usage) == 0 {
-		return nil
-	}
-	out := make(map[string]*model.Usage, len(w.usage))
-	for k, v := range w.usage {
-		c := *v
-		out[k] = &c
-	}
-	return out
-}
-
-func (w *Worker) syncUsageProbes(ctx context.Context, projects []string) {
-	if w.draining() {
-		return
-	}
-	for _, p := range projects {
-		if w.cycles.passes.has(p) {
-			continue
-		}
-		w.mu.Lock()
-		if time.Since(w.probes[p]) < probeEvery {
-			w.mu.Unlock()
-			continue
-		}
-		w.probes[p] = time.Now()
-		w.mu.Unlock()
-		go func() {
-			if _, err := w.runPing(ctx, p); err != nil {
-				w.log.Warn("usage probe failed", "project", p, "err", err)
-			}
-		}()
-	}
-}
-
-func (w *Worker) syncUsagePings(ctx context.Context, projects []string) {
-	for _, p := range projects {
-		w.mu.Lock()
-		busy := w.pinging[p]
-		w.pinging[p] = true
-		w.mu.Unlock()
-		if busy {
-			w.log.Info("subscription ping already running", "project", p)
-			continue
-		}
-		go func() {
-			res := protocol.PingResult{Result: protocol.PingOK}
-			out, err := w.runPing(ctx, p)
-			switch {
-			case err != nil:
-				res.Result, res.Detail = protocol.PingFailed, err.Error()
-			case out != nil && out.IsError:
-				res.Result, res.Detail = protocol.PingFailed, strings.TrimSpace(out.Output)
-				if res.Detail == "" {
-					res.Detail = "agent reported an error"
-				}
-			case out != nil && out.Usage.Rejected():
-				res.Result, res.Detail = protocol.PingFailed, "rejected: subscription limit reached"
-			}
-			res.At = time.Now().UTC()
-			if res.Result == protocol.PingOK {
-				attrs := []any{"project", p}
-				if out != nil && out.Usage != nil && !out.Usage.FiveHourResetsAt.IsZero() {
-					attrs = append(attrs, "five_hour_resets_at", out.Usage.FiveHourResetsAt)
-				}
-				if out != nil {
-					attrs = append(attrs, "cost_usd", out.CostUSD)
-				}
-				w.log.Info("subscription ping ok", attrs...)
-			} else {
-				w.log.Warn("subscription ping failed", "project", p, "err", res.Detail)
-			}
-			w.mu.Lock()
-			w.pingResults[p] = res
-			delete(w.pinging, p)
-			w.mu.Unlock()
-		}()
-	}
-}
-
-func (w *Worker) takePingResults() map[string]protocol.PingResult {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(w.pingResults) == 0 {
-		return nil
-	}
-	out := w.pingResults
-	w.pingResults = map[string]protocol.PingResult{}
-	return out
-}
-
-func (w *Worker) restorePingResults(rs map[string]protocol.PingResult) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for p, r := range rs {
-		if _, ok := w.pingResults[p]; !ok {
-			w.pingResults[p] = r
-		}
-	}
-}
-
-func (w *Worker) runPing(ctx context.Context, project string) (*agent.Result, error) {
-	b := w.bundle(project)
-	if b == nil {
-		return nil, fmt.Errorf("project %s not loaded on this worker", project)
-	}
-	return w.askAgent(ctx, b, w.log.With("project", project), "Reply with OK.", 2*time.Minute)
-}
 
 func (w *Worker) syncAutopilot(ctx context.Context, due []string) {
 	for _, p := range due {
@@ -237,7 +85,7 @@ func (w *Worker) runCycle(ctx context.Context, b *config.Bundle, claim protocol.
 		return protocol.AutopilotResult{Error: err.Error()}
 	}
 	p.AI.DisallowedTools = append(append([]string{}, p.AI.DisallowedTools...), agent.GitPushTool)
-	ce := &cycleEnv{b: b, sec: sec, layout: layout, env: env, log: log, claim: claim, newVCS: w.newVCS}
+	ce := &cycleEnv{b: b, sec: sec, layout: layout, env: env, log: log, claim: claim, newVCS: w.NewVCS}
 	ce.runner, err = w.newAgent(&p, layout, env, sec, w.hostExtras(), logSink{log}, func(u *model.Usage) {
 		ce.mu.Lock()
 		c := *u
@@ -271,7 +119,7 @@ func (w *Worker) runCycle(ctx context.Context, b *config.Bundle, claim protocol.
 			summaries = append(summaries, repo.Name+": "+summary)
 		}
 	}
-	res.Summary = sec.Redact(textutil.Truncate(strings.Join(summaries, "\n"), 2000))
+	res.Summary = textutil.Truncate(sec.Redact(strings.Join(summaries, "\n")), 2000)
 	if res.Findings == nil {
 		res.Findings = []protocol.AutopilotFinding{}
 	}
@@ -285,14 +133,11 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 	if err := ce.prepareWorkspace(ctx, repo, dir); err != nil {
 		return nil, "", fmt.Errorf("workspace: %w", err)
 	}
-	work := dir
-	if repo.Subdir != "" {
-		work = filepath.Join(dir, repo.Subdir)
-	}
+	work := workspace.RepoDir(dir, repo.Subdir)
 	for _, c := range repo.Setup {
 		ce.log.Info("autopilot setup", "repo", repo.Name, "cmd", c)
-		if out := ce.run(ctx, dir, "setup", c, nil, a.Timeout.D()); !out.OK {
-			return nil, "", fmt.Errorf("setup %q failed (exit %d):\n%s", c, out.ExitCode, tailLines(out.Output, 40))
+		if out := ce.run(ctx, work, "setup", c, nil, a.Timeout.D()); !out.OK {
+			return nil, "", fmt.Errorf("setup %q failed (exit %d):\n%s", c, out.ExitCode, outputTail(out.Output, 40))
 		}
 	}
 	var outputs []config.CommandOutput
@@ -309,7 +154,7 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 		if app.Error != "" {
 			findings = append(findings, protocol.AutopilotFinding{
 				Title:       "The application does not start in autopilot (" + repo.Name + ")",
-				Briefing:    fmt.Sprintf("## Problem\nThe autopilot could not start the application from `%s` (branch %s).\n\n## Evidence\n%s\n\n```\n%s\n```\n\n## Proposal\nInvestigate and fix the startup (`autopilot.app.start`/`ready`).\n\n## Acceptance criteria\n`%s` starts and `%s` responds within %s.", repo.Name, repo.BaseBranch, app.Error, tailLines(app.Log, 60), a.App.Start, a.App.Ready, a.App.ReadyTimeout.D()),
+				Briefing:    fmt.Sprintf("## Problem\nThe autopilot could not start the application from `%s` (branch %s).\n\n## Evidence\n%s\n\n```\n%s\n```\n\n## Proposal\nInvestigate and fix the startup (`autopilot.app.start`/`ready`).\n\n## Acceptance criteria\n`%s` starts and `%s` responds within %s.", repo.Name, repo.BaseBranch, app.Error, outputTail(app.Log, 60), a.App.Start, a.App.Ready, a.App.ReadyTimeout.D()),
 				Category:    "bugs",
 				Priority:    "high",
 				Fingerprint: "autopilot-app-start-" + repo.Name,
@@ -347,8 +192,8 @@ func (ce *cycleEnv) analyzeRepo(ctx context.Context, repo config.RepoConfig, max
 	}
 	for i := range parsed {
 		f := &parsed[i]
-		f.Title = ce.sec.Redact(textutil.Truncate(f.Title, 200))
-		f.Briefing = ce.sec.Redact(textutil.Truncate(f.Briefing, maxBriefing))
+		f.Title = textutil.Truncate(ce.sec.Redact(f.Title), 200)
+		f.Briefing = textutil.Truncate(ce.sec.Redact(f.Briefing), maxBriefing)
 		if f.Repo == "" {
 			f.Repo = repo.Name
 		}
@@ -361,33 +206,18 @@ func (ce *cycleEnv) prepareWorkspace(ctx context.Context, repo config.RepoConfig
 	if err != nil {
 		return err
 	}
-	user, pass := prov.GitCredentials()
-	g, err := workspace.NewGit(dir, ce.env, user, pass)
+	g, err := workspace.Clone(ctx, dir, ce.env, prov)
 	if err != nil {
 		return err
 	}
-	if err := g.EnsureClone(ctx, prov.CloneURL()); err != nil {
-		return err
-	}
-	base := "origin/" + repo.BaseBranch
-	for _, args := range [][]string{
-		{"checkout", "--force", "--detach", base},
-		{"reset", "--hard", base},
-		{"clean", "-ffd"},
-		{"config", "remote.origin.pushurl", "autopilot-is-read-only://push-disabled"},
-	} {
-		if _, err := g.Run(ctx, args...); err != nil {
-			return err
-		}
-	}
-	return nil
+	return g.ReadOnlyCheckout(ctx, "origin/"+repo.BaseBranch)
 }
 
 func (ce *cycleEnv) run(ctx context.Context, dir, name, script string, extra map[string]string, timeout time.Duration) config.CommandOutput {
 	start := time.Now()
 	res, err := workspace.Shell{Dir: dir, Script: script, Env: ce.env, Extra: extra, Timeout: timeout}.Run(ctx)
 	out := config.CommandOutput{Name: name, Command: script, OK: err == nil, Duration: time.Since(start).Round(time.Second).String(),
-		Output: tailLines(ce.sec.Redact(res), outputLines)}
+		Output: outputTail(ce.sec.Redact(res), outputLines)}
 	if err != nil {
 		out.ExitCode = -1
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -452,10 +282,10 @@ func (ce *cycleEnv) startApp(ctx context.Context, dir string, cfg *config.Autopi
 		ce.log.Info("autopilot app starting", "cmd", cfg.Start)
 		if err := ce.waitReady(ctx, dir, cfg, exited, extra); err != nil {
 			info.Error = err.Error()
-			info.Log = tailLines(ce.sec.Redact(logBuf.String()), outputLines)
+			info.Log = outputTail(ce.sec.Redact(logBuf.String()), outputLines)
 			return stop
 		}
-		info.Log = tailLines(ce.sec.Redact(logBuf.String()), outputLines)
+		info.Log = outputTail(ce.sec.Redact(logBuf.String()), outputLines)
 	} else if cfg.Ready != "" {
 		if err := ce.waitReady(ctx, dir, cfg, nil, extra); err != nil {
 			info.Error = err.Error()
@@ -538,7 +368,7 @@ func (ce *cycleEnv) waitReady(ctx context.Context, dir string, cfg *config.Autop
 			if out.OK {
 				return alive()
 			}
-			last = tailLines(out.Output, 5)
+			last = outputTail(out.Output, 5)
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("app not ready after %s (ready: %s): %s", timeout, ready, last)
@@ -585,19 +415,6 @@ func (p *findingsPayload) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func tailLines(s string, n int) string {
-	s = strings.TrimRight(s, "\n")
-	lines := strings.Split(s, "\n")
-	cut := false
-	if len(lines) > n {
-		lines, cut = lines[len(lines)-n:], true
-	}
-	out := strings.Join(lines, "\n")
-	if len(out) > outputMaxSize {
-		out, cut = out[len(out)-outputMaxSize:], true
-	}
-	if cut {
-		out = "[… truncated]\n" + out
-	}
-	return out
+func outputTail(s string, n int) string {
+	return textutil.Tail(textutil.LastLines(s, n), outputMaxSize)
 }

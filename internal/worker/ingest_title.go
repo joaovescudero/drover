@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -10,11 +9,11 @@ import (
 
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const (
 	stepIngestTitle = "ingest_title"
-	maxTitleRunes   = 80
 	maxTitleBrief   = 8000
 )
 
@@ -50,13 +49,7 @@ func titleBriefing(s string) string {
 }
 
 func cleanTitle(out string) string {
-	line := ""
-	for _, l := range strings.Split(out, "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			line = l
-			break
-		}
-	}
+	line := textutil.FirstLine(out)
 	const marks = "#*->`\"'“”‘’«» _"
 	for {
 		prev := line
@@ -68,10 +61,7 @@ func cleanTitle(out string) string {
 		}
 	}
 	line = strings.Join(strings.Fields(strings.ReplaceAll(line, "`", "")), " ")
-	if r := []rune(line); len(r) > maxTitleRunes {
-		line = strings.TrimSpace(string(r[:maxTitleRunes-1])) + "…"
-	}
-	return line
+	return textutil.TruncateRunes(line, protocol.MaxTitleRunes)
 }
 
 func (w *Worker) ingestTitle(ctx context.Context, b *config.Bundle, in protocol.Ingest) (string, []protocol.UsageRecord) {
@@ -95,11 +85,8 @@ func (w *Worker) suggestTitle(ctx context.Context, b *config.Bundle, in protocol
 		log.Warn("ingest title: agent quota reached, keeping the first line", "msg", msg)
 		return "", nil
 	}
-	res, err := w.askAgent(ctx, b, log, fmt.Sprintf(titlePrompt, maxTitleRunes, brief), 60*time.Second)
+	res, err := w.askAgent(ctx, b, log, fmt.Sprintf(titlePrompt, protocol.MaxTitleRunes, brief), 60*time.Second)
 	calls := res.Records(stepIngestTitle)
-	if err == nil && res != nil && res.IsError {
-		err = errors.New(strings.TrimSpace(res.Output))
-	}
 	if err != nil {
 		log.Warn("ingest title: agent failed, keeping the first line", "err", w.redactFor(b.Project.ID, err.Error()))
 		return "", calls

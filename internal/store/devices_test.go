@@ -30,7 +30,7 @@ func deviceByToken(t *testing.T, s *Store, tok string) (Device, bool) {
 
 func TestDeviceSchemaReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
-	s, err := Open(path)
+	s, err := Open(path, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestDeviceSchemaReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	s, err = Open(path)
+	s, err = Open(path, Options{})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
