@@ -2,18 +2,15 @@ package worker
 
 import (
 	"os"
-	"path/filepath"
 
+	"github.com/joaovescudero/drover/internal/fsutil"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-func (w *Worker) wantsCleanup() bool {
-	return w.cfg.CleanupWorkspaces == nil || *w.cfg.CleanupWorkspaces
-}
-
 func (w *Worker) discardWorkspace(run *protocol.Run, status string) string {
-	if !w.wantsCleanup() || (status != protocol.StatusSucceeded && status != protocol.StatusCancelled) {
+	if !on(w.cfg.CleanupWorkspaces) || (status != model.StatusSucceeded && status != model.StatusCancelled) {
 		return ""
 	}
 	l := workspace.NewLayout(w.cfg.DataDir, run.Project)
@@ -29,7 +26,7 @@ func (w *Worker) discardWorkspace(run *protocol.Run, status string) string {
 }
 
 func (w *Worker) removeTrash(run *protocol.Run, trash string) {
-	if err := workspace.RemoveTree(trash); err != nil {
+	if err := fsutil.RemoveTree(trash); err != nil {
 		w.log.Warn("could not remove run workspace", "run", run.ID, "project", run.Project, "dir", trash, "err", err)
 		return
 	}
@@ -37,7 +34,7 @@ func (w *Worker) removeTrash(run *protocol.Run, trash string) {
 }
 
 func (w *Worker) purgeTrash() {
-	ents, err := os.ReadDir(filepath.Join(w.cfg.DataDir, "projects"))
+	ents, err := os.ReadDir(workspace.ProjectsDir(w.cfg.DataDir))
 	if err != nil {
 		return
 	}

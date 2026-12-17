@@ -9,7 +9,7 @@ import (
 
 	"github.com/joaovescudero/drover/internal/agent"
 	"github.com/joaovescudero/drover/internal/config"
-	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/model"
 )
 
 func skillCmd(count string) string {
@@ -29,11 +29,11 @@ func TestExternalSkillsFetchedCachedAndInstalled(t *testing.T) {
 		t.Helper()
 		e, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 		e.Layout.Root = filepath.Join(data, "projects", "demo")
-		e.Project.AI.Provider = "claude-code"
-		e.Project.Skills = skills
+		e.Bundle.Project.AI.Provider = "claude-code"
+		e.Bundle.Project.Skills = skills
 		status, err := e.Execute(context.Background())
 		ev := strings.Join(rep.snapshot(), "\n")
-		if err != nil || status != protocol.StatusSucceeded {
+		if err != nil || status != model.StatusSucceeded {
 			t.Fatalf("status=%s err=%v\n%s", status, err, ev)
 		}
 		return e, ev
@@ -76,7 +76,7 @@ func TestExternalSkillsFetchedCachedAndInstalled(t *testing.T) {
 		t.Fatal("old external files left in the inline skill")
 	}
 	e, _ = exec([]config.Skill{{Name: "pack", Source: src2, Disabled: true}})
-	if _, err := agent.New(e.Project, e.Layout, e.Env, e.Secrets); err != nil {
+	if _, err := agent.New(&e.Bundle.Project, e.Layout, e.Env, e.Secrets, agent.Extras{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []string{"a", "b", "g"} {
@@ -90,11 +90,11 @@ func TestExternalHostSkills(t *testing.T) {
 	data := t.TempDir()
 	e, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	e.Layout.Root = filepath.Join(data, "projects", "demo")
-	e.Project.AI.Provider = "claude-code"
-	e.Project.Skills = []config.Skill{{Name: "a", Description: "project", Body: "project a"}}
+	e.Bundle.Project.AI.Provider = "claude-code"
+	e.Bundle.Project.Skills = []config.Skill{{Name: "a", Description: "project", Body: "project a"}}
 	e.HostExtras = agent.Extras{SkillsCache: filepath.Join(data, "host-skills-src"),
-		Skills: []agent.Skill{{Name: "hostpack", Source: &config.SkillSource{Type: "command", Run: skillCmd(filepath.Join(data, "count"))}}}}
-	if status, err := e.Execute(context.Background()); err != nil || status != protocol.StatusSucceeded {
+		Skills: []config.Skill{{Name: "hostpack", Source: &config.SkillSource{Type: "command", Run: skillCmd(filepath.Join(data, "count"))}}}}
+	if status, err := e.Execute(context.Background()); err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.snapshot(), "\n"))
 	}
 	skills := filepath.Join(e.Layout.ClaudeDir(), "skills")
@@ -117,10 +117,10 @@ func TestExternalSkillFailureIsEnvironment(t *testing.T) {
 		{"mkdir -p .claude/skills/Bad && printf -- '---\\nname: b\\ndescription: d\\n---\\n' > .claude/skills/Bad/SKILL.md", `name "Bad" invalid`},
 	} {
 		e, _, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
-		e.Project.AI.Provider = "claude-code"
-		e.Project.Skills = []config.Skill{{Name: "pack", Source: &config.SkillSource{Type: "command", Run: c.run}}}
+		e.Bundle.Project.AI.Provider = "claude-code"
+		e.Bundle.Project.Skills = []config.Skill{{Name: "pack", Source: &config.SkillSource{Type: "command", Run: c.run}}}
 		status, err := e.Execute(context.Background())
-		if status != protocol.StatusFailed || err == nil || !isEnvFailure(err) || !strings.Contains(err.Error(), c.want) {
+		if status != model.StatusFailed || err == nil || !isEnvFailure(err) || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("status=%s err=%v, want %q", status, err, c.want)
 		}
 		if e.State.Vars["verified"] != nil || e.State.Cursor != "verify" {

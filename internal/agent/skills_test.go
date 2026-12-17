@@ -13,7 +13,7 @@ func TestInstallSkills(t *testing.T) {
 	os.MkdirAll(filepath.Dir(mine), 0o700)
 	os.WriteFile(mine, []byte("user skill"), 0o600)
 
-	if err := installSkills(dir, []Skill{{Name: "style", Description: `Use "house": style`, Body: "Do it.\n"}, {Name: "mine", Description: "x", Body: "y"}}); err != nil {
+	if err := installSkills(dir, []resolvedSkill{{Name: "style", Description: `Use "house": style`, Body: "Do it.\n"}, {Name: "mine", Description: "x", Body: "y"}}); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "skills", "style", "SKILL.md"))
@@ -60,7 +60,7 @@ func TestInstallSkillTrees(t *testing.T) {
 	os.WriteFile(mine, []byte("user skill"), 0o600)
 
 	v1 := tree("ext", "v1")
-	if err := installSkills(dir, []Skill{{Name: "ext", Dir: v1}, {Name: "mine", Dir: tree("mine", "v1")}, {Name: "bad.name", Dir: v1}}); err != nil {
+	if err := installSkills(dir, []resolvedSkill{{Name: "ext", Dir: v1}, {Name: "mine", Dir: tree("mine", "v1")}, {Name: "bad.name", Dir: v1}}); err != nil {
 		t.Fatal(err)
 	}
 	ext := filepath.Join(dir, "skills", "ext")
@@ -77,11 +77,11 @@ func TestInstallSkillTrees(t *testing.T) {
 		t.Fatal("invalid name installed")
 	}
 	os.WriteFile(filepath.Join(ext, "touched"), nil, 0o600)
-	installSkills(dir, []Skill{{Name: "ext", Dir: v1}})
+	installSkills(dir, []resolvedSkill{{Name: "ext", Dir: v1}})
 	if _, err := os.Stat(filepath.Join(ext, "touched")); err != nil {
 		t.Fatal("unchanged skill copied again")
 	}
-	installSkills(dir, []Skill{{Name: "ext", Dir: tree("ext", "v2")}})
+	installSkills(dir, []resolvedSkill{{Name: "ext", Dir: tree("ext", "v2")}})
 	if b, _ := os.ReadFile(filepath.Join(ext, "SKILL.md")); !strings.HasSuffix(string(b), "v2") {
 		t.Fatalf("SKILL.md = %q", b)
 	}

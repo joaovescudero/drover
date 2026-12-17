@@ -4,14 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"unicode/utf8"
+
+	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const MaxPayload = 4096
 
 const (
-	EventApproval  = "approval"
-	EventInput     = "input"
 	EventFailed    = "failed"
 	EventSucceeded = "succeeded"
 )
@@ -31,16 +31,12 @@ type Message struct {
 
 func Category(event string) string {
 	switch event {
-	case EventApproval:
+	case protocol.WaitingApproval:
 		return CategoryApproval
-	case EventInput:
+	case protocol.WaitingInput:
 		return CategoryInput
 	}
 	return CategoryRunStatus
-}
-
-func WaitsForPerson(event string) bool {
-	return event == EventApproval || event == EventInput
 }
 
 type alert struct {
@@ -66,7 +62,7 @@ func Payload(m Message) ([]byte, error) {
 		APS:   aps{Alert: alert{Title: m.Title, Body: m.Body}, Sound: "default", Category: Category(m.Event)},
 		RunID: m.RunID, Event: m.Event,
 	}
-	if WaitsForPerson(m.Event) {
+	if protocol.WaitsForPerson(m.Event) {
 		p.ApprovalKey = m.ApprovalKey
 	}
 	b, err := encode(p)
@@ -89,7 +85,7 @@ func fitLongest(field *string, full string, encode func() ([]byte, error)) ([]by
 	lo, hi := 0, len(full)
 	for lo <= hi {
 		mid := (lo + hi) / 2
-		*field = cut(full, mid)
+		*field = textutil.Fit(full, mid)
 		b, err := encode()
 		if err != nil {
 			return nil, err
@@ -111,19 +107,4 @@ func encode(p any) ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
-}
-
-func cut(s string, n int) string {
-	const ellipsis = "…"
-	n -= len(ellipsis)
-	if n <= 0 {
-		return ""
-	}
-	if n >= len(s) {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n] + ellipsis
 }

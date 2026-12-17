@@ -7,41 +7,33 @@ import (
 	"github.com/joaovescudero/drover/internal/quota"
 )
 
-func (s *Server) now() time.Time {
-	if s.clock != nil {
-		return s.clock()
-	}
-	return time.Now()
-}
-
-func (s *Server) subscriptionCaps(members []string) quota.Caps {
+func (s *Server) subscriptionCaps(sub string) quota.Caps {
 	var c quota.Caps
-	for _, p := range members {
+	for _, p := range s.subscriptionMembers(sub) {
 		if b, ok := s.bundle(p); ok {
-			c = c.Min(b.Project.QuotaCaps())
+			c = c.Min(b.Project.AI.Quota)
 		}
 	}
 	return c
 }
 
-func (s *Server) subscriptionQuota(sub string, now time.Time, withSpent bool) quota.State {
-	members := s.subscriptionMembers(sub)
-	in := quota.Input{Subscription: sub, Caps: s.subscriptionCaps(members), Usage: s.subscriptionUsage(members), Now: now}
+func (s *Server) capped(sub string) bool {
+	return !s.subscriptionCaps(sub).Zero()
+}
+
+func (s *Server) subscriptionQuota(sub string, now time.Time) quota.State {
+	in := quota.Input{Subscription: sub, Caps: s.subscriptionCaps(sub), Usage: s.subscriptionUsage(sub), Now: now}
 	if in.Caps.BudgetUSDPerDay > 0 {
-		sp, err := s.store.SpentSince(members, now.Add(-quota.BudgetWindow))
+		sp, err := s.store.SpentSince(s.subscriptionMembers(sub), now.Add(-quota.BudgetWindow))
 		if err != nil {
 			s.log.Error("quota: spent", "subscription", sub, "err", err)
 		}
-		in.Spent = sp
+		in.Spent, in.SpentUnknown = sp, err != nil
 	}
-	st := quota.Evaluate(in)
-	if withSpent {
-		st.Spent = in.Spent
-	}
-	return st
+	return quota.Evaluate(in)
 }
 
-func (s *Server) quotaStates(projects []string, now time.Time, onlyCapped, withSpent bool) map[string]*quota.State {
+func (s *Server) quotaStates(projects []string, eval func(sub string) *quota.State) map[string]*quota.State {
 	subs := map[string]*quota.State{}
 	out := map[string]*quota.State{}
 	for _, p := range projects {
@@ -52,14 +44,7 @@ func (s *Server) quotaStates(projects []string, now time.Time, onlyCapped, withS
 		sub := b.Project.SubscriptionID()
 		st, seen := subs[sub]
 		if !seen {
-			if !onlyCapped || !s.subscriptionCaps(s.subscriptionMembers(sub)).Zero() {
-				if onlyCapped && !withSpent {
-					st = s.cachedQuota(sub, now)
-				} else {
-					q := s.subscriptionQuota(sub, now, withSpent)
-					st = &q
-				}
-			}
+			st = eval(sub)
 			subs[sub] = st
 		}
 		if st != nil {
@@ -67,6 +52,25 @@ func (s *Server) quotaStates(projects []string, now time.Time, onlyCapped, withS
 		}
 	}
 	return out
+}
+
+func (s *Server) leaseOpen(projects []string, now time.Time) []string {
+	held := s.quotaStates(projects, func(sub string) *quota.State {
+		if !s.capped(sub) {
+			return nil
+		}
+		return s.cachedQuota(sub, now)
+	})
+	if len(held) == 0 {
+		return projects
+	}
+	var open []string
+	for _, p := range projects {
+		if st := held[p]; st == nil || !st.Blocked {
+			open = append(open, p)
+		}
+	}
+	return open
 }
 
 const quotaCacheTTL = time.Second
@@ -83,7 +87,7 @@ func (s *Server) cachedQuota(sub string, now time.Time) *quota.State {
 	if ok && now.Sub(e.at) >= 0 && now.Sub(e.at) < quotaCacheTTL {
 		return e.st
 	}
-	q := s.subscriptionQuota(sub, now, false)
+	q := s.subscriptionQuota(sub, now)
 	s.qcMu.Lock()
 	if s.qc == nil {
 		s.qc = map[string]quotaCacheEntry{}
@@ -94,7 +98,14 @@ func (s *Server) cachedQuota(sub string, now time.Time) *quota.State {
 }
 
 func (s *Server) heartbeatQuota(projects []string, now time.Time, resp *protocol.HeartbeatResponse) {
-	for p, st := range s.quotaStates(projects, now, true, true) {
+	states := s.quotaStates(projects, func(sub string) *quota.State {
+		if !s.capped(sub) {
+			return nil
+		}
+		q := s.subscriptionQuota(sub, now)
+		return &q
+	})
+	for p, st := range states {
 		if resp.Quota == nil {
 			resp.Quota, resp.QuotaSubs = map[string]*quota.State{}, map[string]string{}
 		}

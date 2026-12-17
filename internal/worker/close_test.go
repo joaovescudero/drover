@@ -9,6 +9,7 @@ import (
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/tracker"
 	"github.com/joaovescudero/drover/internal/vcs"
 )
 
@@ -100,7 +101,7 @@ func newCloseCase(pol config.ExternalWrites, transitions map[string]string, clos
 	proj := &config.Project{ID: "p", ExternalWrites: pol,
 		Tracker: config.TrackerConfig{Type: "github_issues", Transitions: transitions},
 		Repos:   []config.RepoConfig{{Name: "app", Type: "github"}}}
-	run := &protocol.Run{ID: "r1", Project: "p", TaskKey: "42", Repo: "app", Status: protocol.StatusFailed, CurrentStep: "fix_ci",
+	run := &protocol.Run{ID: "r1", Project: "p", TaskKey: "42", Repo: "app", Status: model.StatusFailed, CurrentStep: "fix_ci",
 		Message: "CI red: token sk-SECRET leaked", PRURL: "https://github.com/o/r/pull/12", CloseComment: "obsolete",
 		State: []byte(`{"task":{"key":"42"},"pr":{"id":"12","number":12}}`)}
 	cc.c = &closer{job: protocol.CloseJob{Run: run, ClosePR: closePR}, project: proj, tracker: cc.tr,
@@ -108,6 +109,7 @@ func newCloseCase(pol config.ExternalWrites, transitions map[string]string, clos
 		rec:    func(kind, what, content string) { cc.notes = append(cc.notes, kind+"|"+what+"|"+content) },
 		redact: func(s string) string { return strings.ReplaceAll(s, "sk-SECRET", "***") },
 		event:  func(kind, msg string) { cc.events = append(cc.events, kind+": "+msg) }}
+	cc.c.tracker = tracker.Guard(cc.tr, pol, cc.c.record)
 	return cc
 }
 
@@ -153,6 +155,11 @@ func TestCloserBlockedWritesBecomeNotes(t *testing.T) {
 	}
 	if !cc.pr.closed {
 		t.Fatal("PR not closed")
+	}
+	for _, ev := range cc.events {
+		if strings.Contains(ev, "commented on") || strings.Contains(ev, "transition closed (") {
+			t.Fatalf("kept-internal write reported as done: %v", cc.events)
+		}
 	}
 }
 
@@ -281,18 +288,5 @@ func TestCloserBlockedWritesCountAsDone(t *testing.T) {
 	cc.c.run(context.Background())
 	if got := strings.Join(cc.c.doneList(), ","); got != "task_comment,transition,pr_comment" {
 		t.Fatalf("done = %q", got)
-	}
-}
-
-func TestPRID(t *testing.T) {
-	for url, want := range map[string]string{
-		"https://github.com/o/r/pull/12":                        "12",
-		"https://bitbucket.org/ws/app/pull-requests/7":          "7",
-		"https://bitbucket.org/ws/app/pull-requests/7/overview": "7",
-		"https://example.com/nothing":                           "",
-	} {
-		if got := prID(nil, url); got != want {
-			t.Errorf("%s: %q", url, got)
-		}
 	}
 }

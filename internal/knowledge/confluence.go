@@ -2,10 +2,8 @@ package knowledge
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"html"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -13,21 +11,22 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/httpapi"
 	"github.com/joaovescudero/drover/internal/secrets"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 type Doc struct {
-	Title   string `json:"title"`
-	URL     string `json:"url"`
-	Space   string `json:"space"`
-	Excerpt string `json:"excerpt"`
-	Body    string `json:"body"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
+	Space string `json:"space"`
+	Body  string `json:"body"`
 }
 
 type Confluence struct {
-	base, email, token string
-	spaces             []string
-	http               *http.Client
+	base   string
+	spaces []string
+	api    *httpapi.Client
 }
 
 func NewConfluence(c *config.ConfluenceConfig, sec *secrets.Resolver) (*Confluence, error) {
@@ -42,8 +41,12 @@ func NewConfluence(c *config.ConfluenceConfig, sec *secrets.Resolver) (*Confluen
 	if err != nil {
 		return nil, err
 	}
-	return &Confluence{base: strings.TrimRight(c.BaseURL, "/"), email: email, token: token, spaces: c.Spaces,
-		http: &http.Client{Timeout: 30 * time.Second}}, nil
+	base := strings.TrimRight(c.BaseURL, "/")
+	api := httpapi.New(base, httpapi.Options{
+		Auth:    func(r *http.Request) { r.SetBasicAuth(email, token) },
+		Timeout: 30 * time.Second,
+	})
+	return &Confluence{base: base, spaces: c.Spaces, api: api}, nil
 }
 
 var cqlEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
@@ -60,30 +63,19 @@ func (c *Confluence) BuildCQL(text string) string {
 	return cql
 }
 
+const (
+	DefaultLimit    = 5
+	DefaultMaxChars = 4000
+)
+
 func (c *Confluence) Search(ctx context.Context, cql string, limit, maxChars int) ([]Doc, error) {
 	if limit <= 0 {
-		limit = 5
+		limit = DefaultLimit
+	}
+	if maxChars <= 0 {
+		maxChars = DefaultMaxChars
 	}
 	q := url.Values{"cql": {cql}, "limit": {fmt.Sprint(limit)}, "expand": {"body.storage,space"}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/wiki/rest/api/content/search?"+q.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.SetBasicAuth(c.email, c.token)
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("confluence search: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if resp.StatusCode >= 300 {
-		body := string(raw)
-		if len(body) > 500 {
-			body = body[:500]
-		}
-		return nil, fmt.Errorf("confluence search: HTTP %d: %s", resp.StatusCode, body)
-	}
 	var out struct {
 		Results []struct {
 			Title string `json:"title"`
@@ -103,8 +95,8 @@ func (c *Confluence) Search(ctx context.Context, cql string, limit, maxChars int
 			Base string `json:"base"`
 		} `json:"_links"`
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("confluence search: decode: %w", err)
+	if _, err := c.api.Do(ctx, http.MethodGet, "/wiki/rest/api/content/search?"+q.Encode(), nil, &out); err != nil {
+		return nil, fmt.Errorf("confluence search: %w", err)
 	}
 	base := out.Links.Base
 	if base == "" {
@@ -112,10 +104,8 @@ func (c *Confluence) Search(ctx context.Context, cql string, limit, maxChars int
 	}
 	docs := make([]Doc, 0, len(out.Results))
 	for _, r := range out.Results {
-		text := HTMLToText(r.Body.Storage.Value)
-		d := Doc{Title: r.Title, URL: base + r.Links.WebUI, Space: r.Space.Key, Body: truncate(text, maxChars)}
-		d.Excerpt = truncate(text, 300)
-		docs = append(docs, d)
+		text := htmlToText(r.Body.Storage.Value)
+		docs = append(docs, Doc{Title: r.Title, URL: base + r.Links.WebUI, Space: r.Space.Key, Body: textutil.Truncate(text, maxChars)})
 	}
 	return docs, nil
 }
@@ -128,7 +118,7 @@ var (
 	reLines = regexp.MustCompile(`\n{3,}`)
 )
 
-func HTMLToText(s string) string {
+func htmlToText(s string) string {
 	s = reLi.ReplaceAllString(s, "- ")
 	s = reBlock.ReplaceAllString(s, "\n")
 	s = reTag.ReplaceAllString(s, "")
@@ -139,13 +129,6 @@ func HTMLToText(s string) string {
 		lines[i] = strings.TrimSpace(l)
 	}
 	return strings.TrimSpace(reLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
-}
-
-func truncate(s string, n int) string {
-	if n <= 0 || len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }
 
 func Markdown(docs []Doc) string {

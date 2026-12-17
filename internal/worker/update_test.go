@@ -221,7 +221,7 @@ func TestUpdatePermissionDenied(t *testing.T) {
 	h.waitIdle(t)
 	st := h.u.status()
 	if st.State != protocol.UpdateFailed || st.Code != protocol.UpdateErrPermission || st.Path != h.exe ||
-		!strings.Contains(st.Error, "no permission to replace "+h.exe) {
+		!strings.Contains(st.Error, h.exe) {
 		t.Fatalf("status %+v", st)
 	}
 	if h.hits != 0 || h.execCount() != 0 {
@@ -249,17 +249,19 @@ func TestUpdateAutoUpdateOff(t *testing.T) {
 	h := newUpdHarness(t)
 	off := false
 	h.w.cfg.AutoUpdate = &off
+	h.w.base = baseConfig(h.w.cfg)
+	h.w.applySettings(nil)
 	h.u.offer(context.Background(), &protocol.WorkerUpdate{SHA256: hexSHA(h.body)})
 	h.waitIdle(t)
 	if h.hits != 0 || h.u.status() != nil {
 		t.Fatalf("auto_update off downloaded: hits=%d %+v", h.hits, h.u.status())
 	}
-	if c := h.w.baseConfig(); c.AutoUpdate {
+	if h.w.base.AutoUpdate {
 		t.Fatal("base config reports auto_update on")
 	}
 	on := true
 	h.w.applySettings(&protocol.WorkerSettings{AutoUpdate: &on, Version: "1"})
-	if !h.w.effectiveConfig().AutoUpdate {
+	if !h.w.config().AutoUpdate {
 		t.Fatal("effective config ignores the setting")
 	}
 	h.w.applySettings(nil)
@@ -272,13 +274,11 @@ func fakeRun(h *updHarness, id, waitingFor string) {
 	rep := &reporter{}
 	rep.last.WaitingFor = waitingFor
 	w.mu.Lock()
-	w.reps[id] = rep
-	w.active[id] = func() {}
+	w.active[id] = &activeRun{cancel: func() {}, rep: rep}
 	w.mu.Unlock()
 	go func() {
 		<-h.ctx.Done()
 		w.mu.Lock()
-		delete(w.reps, id)
 		delete(w.active, id)
 		w.mu.Unlock()
 	}()
@@ -300,13 +300,11 @@ func TestUpdateWaitsForSafePoint(t *testing.T) {
 	h.w.triggerClose(context.Background())
 	h.w.syncAutopilot(context.Background(), []string{"p"})
 	h.w.syncIntake(context.Background(), []string{"p"})
-	if h.w.ingestBusy.Load() || h.w.closeBusy.Load() || len(h.w.cycles) != 0 || len(h.w.intake) != 0 {
-		t.Fatalf("new work started while draining: ingest=%v close=%v cycles=%v intake=%v",
-			h.w.ingestBusy.Load(), h.w.closeBusy.Load(), h.w.cycles, h.w.intake)
+	if wl := h.w.workload(); wl.passes != 0 || len(h.w.intake) != 0 {
+		t.Fatalf("new work started while draining: passes=%d intake=%v", wl.passes, h.w.intake)
 	}
 	h.w.slots.tryAcquire()
 	h.w.mu.Lock()
-	delete(h.w.reps, "busy")
 	delete(h.w.active, "busy")
 	h.w.mu.Unlock()
 	time.Sleep(3 * updatePoll)

@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,11 +15,13 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/procgroup"
+	"github.com/joaovescudero/drover/internal/textutil"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-var agentGrace = 10 * time.Second
+var agentGrace = procgroup.DefaultGrace
 
 type ClaudeCode struct {
 	cfg    config.AIConfig
@@ -29,18 +32,12 @@ type ClaudeCode struct {
 }
 
 func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) (*Result, error) {
-	bin := c.cfg.Binary
-	if bin == "" {
-		bin = "claude"
-	}
+	bin := cmp.Or(c.cfg.Binary, DefaultBinary)
 	args := []string{"-p", "--output-format", "stream-json", "--verbose",
 		"--permission-mode", c.cfg.PermissionMode}
-	model := req.Model
-	if model == "" {
-		model = c.cfg.Model
-	}
-	if model != "" {
-		args = append(args, "--model", model)
+	modelName := cmp.Or(req.Model, c.cfg.Model)
+	if modelName != "" {
+		args = append(args, "--model", modelName)
 	}
 	if c.cfg.FallbackModel != "" {
 		args = append(args, "--fallback-model", c.cfg.FallbackModel)
@@ -64,10 +61,7 @@ func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) 
 	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
 		args = append(args, "--append-system-prompt", sp)
 	}
-	env := c.env.Clone()
-	if req.Dir != "" {
-		env.Set(WorkspaceVar, req.Dir)
-	}
+	env := agentEnv(c.env, req)
 	if len(c.mcp) > 0 {
 		lookup := func(k string) (string, bool) {
 			v := env.Get(k)
@@ -81,33 +75,20 @@ func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) 
 	}
 	args = append(args, c.cfg.ExtraArgs...)
 
-	timeout := req.Timeout
-	if timeout == 0 {
-		timeout = c.cfg.Timeout.D()
-	}
-	if timeout == 0 {
-		timeout = 90 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	start := time.Now()
-	cmd := exec.CommandContext(ctx, bin, args...)
-	procgroup.Configure(cmd, agentGrace)
-	cmd.Dir = req.Dir
-	cmd.Env = env.List()
-	cmd.Stdin = strings.NewReader(req.Prompt)
-	stdout, err := cmd.StdoutPipe()
+	p := newAgentProc(ctx, c.cfg, req, env, append([]string{bin}, args...))
+	defer p.cancel()
+	p.Stdin = strings.NewReader(req.Prompt)
+	stdout, err := p.StdoutPipe()
 	if err != nil {
 		return nil, err
 	}
 	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
+	p.Stderr = &stderr
+	if err := p.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", bin, err)
 	}
 
-	res := &Result{Provider: "claude-code", Cumulative: req.SessionID != ""}
+	res := &Result{Provider: config.ProviderClaudeCode, Cumulative: req.SessionID != ""}
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	var lastText, resultSubtype string
@@ -117,7 +98,7 @@ func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) 
 		var m streamMsg
 		if json.Unmarshal(sc.Bytes(), &m) != nil {
 			if line := strings.TrimSpace(sc.Text()); line != "" {
-				plain = append(plain, truncate(line, 300))
+				plain = append(plain, textutil.Truncate(line, 300))
 				if len(plain) > maxPlainLines {
 					plain = plain[1:]
 				}
@@ -136,62 +117,58 @@ func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) 
 				case "text":
 					if t := strings.TrimSpace(part.Text); t != "" {
 						lastText = t
-						emit(onEvent, Event{Kind: "text", Message: c.redact(truncate(t, 2000))})
+						emit(onEvent, Event{Kind: EventText, Message: c.redact(textutil.Truncate(t, 2000))})
 					}
 				case "tool_use":
-					emit(onEvent, Event{Kind: "tool", Message: c.redact(part.Name + " " + truncate(string(part.Input), 300))})
+					emit(onEvent, Event{Kind: EventTool, Message: c.redact(part.Name + " " + textutil.Truncate(string(part.Input), 300))})
 				}
 			}
 		case "rate_limit_event":
-			if u := ParseRateLimit(m.RateLimitInfo); u != nil {
-				res.Usage = mergeUsage(res.Usage, u)
-				emit(onEvent, Event{Kind: "usage", Usage: u})
+			if u := parseRateLimit(m.RateLimitInfo); u != nil {
+				res.Usage = model.MergeUsage(res.Usage, u)
+				emit(onEvent, Event{Kind: EventUsage, Usage: u})
 			}
 		case "result":
 			res.SessionID = m.SessionID
 			res.Output = m.Result
 			res.CostUSD = m.TotalCostUSD
-			res.Models, res.Measured = resultModels(m, model)
+			res.Models, res.Measured = resultModels(m, modelName)
 			res.Turns = m.NumTurns
 			res.IsError = m.IsError || (m.Subtype != "" && m.Subtype != "success")
 			resultSubtype = m.Subtype
-			emit(onEvent, Event{Kind: "result", Message: fmt.Sprintf("%s turns=%d cost=$%.4f", m.Subtype, m.NumTurns, m.TotalCostUSD)})
+			emit(onEvent, Event{Kind: EventResult, Message: fmt.Sprintf("%s turns=%d cost=$%.4f", m.Subtype, m.NumTurns, m.TotalCostUSD)})
 			resultLast = true
 		}
 	}
-	waitErr := cmd.Wait()
-	res.Duration = time.Since(start).Round(time.Second).String()
+	io.Copy(io.Discard, stdout)
+	waitErr := p.Wait()
+	res.Duration = p.duration()
 	if res.Output == "" {
 		res.Output = lastText
 	}
-	if resultLast && ctx.Err() == context.DeadlineExceeded {
+	if p.timedOut() {
+		if !resultLast {
+			return res, p.errTimeout()
+		}
 		waitErr = nil
 		res.KeptAtDeadline = true
-	} else if ctx.Err() == context.DeadlineExceeded {
-		return res, fmt.Errorf("%w after %s", ErrTimeout, timeout)
 	}
-	if waitErr != nil || res.IsError {
-		errOutput := ""
-		if res.IsError {
-			errOutput = res.Output
-		}
-		if qe := quotaFailure(res.Usage, errOutput, stderr.String(), strings.Join(plain, "\n")); qe != nil {
-			qe.Message = c.redact(qe.Message)
-			return res, qe
-		}
+	if waitErr == nil && !res.IsError {
+		return res, nil
+	}
+	errOutput := ""
+	if res.IsError {
+		errOutput = res.Output
+	}
+	if qe := quotaFailure(res.Usage, errOutput, stderr.String(), strings.Join(plain, "\n")); qe != nil {
+		qe.Message = c.redact(qe.Message)
+		return res, qe
 	}
 	if waitErr != nil {
-		errOutput := ""
-		if res.IsError {
-			errOutput = res.Output
-		}
 		return res, fmt.Errorf("claude exited: %v: %s", waitErr,
 			c.redact(exitDetail(stderr.String(), resultSubtype, errOutput, strings.Join(plain, "\n"))))
 	}
-	if res.IsError {
-		return res, fmt.Errorf("agent reported error: %s", c.redact(truncate(res.Output, 1500)))
-	}
-	return res, nil
+	return res, fmt.Errorf("agent reported error: %s", c.redact(textutil.Truncate(res.Output, 1500)))
 }
 
 const maxPlainLines = 20
@@ -199,7 +176,7 @@ const maxPlainLines = 20
 func exitDetail(stderr, subtype, errOutput, stdoutTail string) string {
 	var parts []string
 	if s := strings.TrimSpace(stderr); s != "" {
-		parts = append(parts, tail(s, 1500))
+		parts = append(parts, textutil.Tail(s, 1500))
 	}
 	if o := strings.TrimSpace(errOutput); o != "" || (subtype != "" && subtype != "success") {
 		label := "result"
@@ -207,12 +184,12 @@ func exitDetail(stderr, subtype, errOutput, stdoutTail string) string {
 			label += " (" + subtype + ")"
 		}
 		if o != "" {
-			label += ": " + truncate(o, 1000)
+			label += ": " + textutil.Truncate(o, 1000)
 		}
 		parts = append(parts, label)
 	}
 	if s := strings.TrimSpace(stdoutTail); s != "" {
-		parts = append(parts, "stdout: "+tail(s, 500))
+		parts = append(parts, "stdout: "+textutil.Tail(s, 500))
 	}
 	if len(parts) == 0 {
 		return "(no output on stderr/stdout)"
@@ -248,7 +225,7 @@ type Command struct {
 }
 
 func (c *Command) Run(ctx context.Context, req Request, onEvent func(Event)) (*Result, error) {
-	data := map[string]string{"Prompt": req.Prompt, "Model": firstNonEmpty(req.Model, c.cfg.Model), "SessionID": req.SessionID}
+	data := map[string]string{"Prompt": req.Prompt, "Model": cmp.Or(req.Model, c.cfg.Model), "SessionID": req.SessionID}
 	var argv []string
 	usesPrompt := false
 	for _, a := range c.cfg.Command {
@@ -265,75 +242,74 @@ func (c *Command) Run(ctx context.Context, req Request, onEvent func(Event)) (*R
 		}
 		argv = append(argv, b.String())
 	}
-	timeout := firstDuration(req.Timeout, c.cfg.Timeout.D(), 90*time.Minute)
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	start := time.Now()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	procgroup.Configure(cmd, agentGrace)
-	cmd.Dir = req.Dir
-	cmd.Env = c.env.List()
+	p := newAgentProc(ctx, c.cfg, req, agentEnv(c.env, req), argv)
+	defer p.cancel()
 	if !usesPrompt {
-		cmd.Stdin = strings.NewReader(req.Prompt)
+		p.Stdin = strings.NewReader(req.Prompt)
 	}
 	var out bytes.Buffer
 	pr, pw := io.Pipe()
-	cmd.Stdout = io.MultiWriter(&out, pw)
-	cmd.Stderr = pw
+	p.Stdout = io.MultiWriter(&out, pw)
+	p.Stderr = pw
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		sc := bufio.NewScanner(pr)
 		for sc.Scan() {
-			emit(onEvent, Event{Kind: "text", Message: c.redact(truncate(sc.Text(), 1000))})
+			emit(onEvent, Event{Kind: EventText, Message: c.redact(textutil.Truncate(sc.Text(), 1000))})
 		}
+		io.Copy(io.Discard, pr)
 	}()
-	err := cmd.Run()
+	err := p.Run()
 	pw.Close()
-	res := &Result{Provider: "command", Output: strings.TrimSpace(out.String()), Duration: time.Since(start).Round(time.Second).String()}
-	if ctx.Err() == context.DeadlineExceeded {
-		return res, fmt.Errorf("%w after %s", ErrTimeout, timeout)
+	<-done
+	res := &Result{Provider: config.ProviderCommand, Output: strings.TrimSpace(out.String()), Duration: p.duration()}
+	if p.timedOut() {
+		return res, p.errTimeout()
 	}
 	if err != nil {
-		return res, fmt.Errorf("agent command failed: %w", err)
+		return res, fmt.Errorf("agent command failed: %s", c.redact(err.Error()))
 	}
 	return res, nil
+}
+
+const defaultTimeout = 90 * time.Minute
+
+type agentProc struct {
+	*exec.Cmd
+	ctx     context.Context
+	cancel  context.CancelFunc
+	timeout time.Duration
+	start   time.Time
+}
+
+func newAgentProc(ctx context.Context, cfg config.AIConfig, req Request, env *workspace.Env, argv []string) *agentProc {
+	timeout := cmp.Or(req.Timeout, cfg.Timeout.D(), defaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	procgroup.Configure(cmd, agentGrace)
+	cmd.Dir, cmd.Env = req.Dir, env.List()
+	return &agentProc{Cmd: cmd, ctx: ctx, cancel: cancel, timeout: timeout, start: time.Now()}
+}
+
+func (p *agentProc) timedOut() bool { return p.ctx.Err() == context.DeadlineExceeded }
+
+func (p *agentProc) errTimeout() error { return fmt.Errorf("%w after %s", ErrTimeout, p.timeout) }
+
+func (p *agentProc) duration() string { return time.Since(p.start).Round(time.Second).String() }
+
+func agentEnv(base *workspace.Env, req Request) *workspace.Env {
+	env := base.Clone()
+	if req.Dir != "" {
+		env.Set(WorkspaceVar, req.Dir)
+	}
+	return env
 }
 
 func emit(f func(Event), e Event) {
 	if f != nil {
 		f(e)
 	}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
-}
-
-func tail(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return "…" + s[len(s)-n:]
-}
-
-func firstNonEmpty(v ...string) string {
-	for _, s := range v {
-		if s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-func firstDuration(v ...time.Duration) time.Duration {
-	for _, d := range v {
-		if d > 0 {
-			return d
-		}
-	}
-	return 0
 }
 
 type tokenUsage struct {

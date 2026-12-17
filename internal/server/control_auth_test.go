@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/client"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 func TestControlOwnership(t *testing.T) {
@@ -37,7 +39,7 @@ func TestControlOwnership(t *testing.T) {
 	defer ts.Close()
 	ctx := context.Background()
 
-	run, err := s.store.CreateRun("acme", "ACME-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "ACME-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil || run == nil {
 		t.Fatalf("create run: %v", err)
 	}
@@ -90,10 +92,10 @@ func TestControlOwnership(t *testing.T) {
 	expectDenied(w1Tok, "unleased w1")
 	expectDenied(w2Tok, "unleased w2")
 
-	if l, err := s.store.Lease("w1", "", []string{"acme"}, -time.Minute, time.Minute, nil); err != nil || l == nil || l.ID != run.ID {
+	if l, err := s.store.Lease("w1", "", []string{"acme"}, -time.Minute, time.Minute, nil, store.Yield{}); err != nil || l == nil || l.ID != run.ID {
 		t.Fatalf("lease: %v %v", l, err)
 	}
-	if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "approve",
+	if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "approve",
 		WaitingFor: "approval", State: []byte(`{"visits":{"approve":1}}`)}); err != nil {
 		t.Fatal(err)
 	}
@@ -115,16 +117,16 @@ func TestControlOwnership(t *testing.T) {
 	if n, err := s.store.RequeueExpired(); err != nil || n != 1 {
 		t.Fatalf("requeue: %d %v", n, err)
 	}
-	if r, _ := s.store.GetRun(run.ID); r.Status != protocol.StatusQueued || r.WorkerID != "w1" {
+	if r, _ := s.store.GetRun(run.ID); r.Status != model.StatusQueued || r.WorkerID != "w1" {
 		t.Fatalf("after requeue: %+v", r)
 	}
 	expectOwner("requeued")
 	expectDenied(w2Tok, "requeued cross-worker")
 
-	if l, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil); err != nil || l == nil || l.ID != run.ID {
+	if l, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Minute, nil, store.Yield{}); err != nil || l == nil || l.ID != run.ID {
 		t.Fatalf("re-lease: %v %v", l, err)
 	}
-	if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusCancelled}); err != nil {
+	if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: model.StatusCancelled}); err != nil {
 		t.Fatal(err)
 	}
 	expectOwner("terminal")

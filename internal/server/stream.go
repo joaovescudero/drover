@@ -60,12 +60,6 @@ func (h *hub) Notify() {
 	}
 }
 
-func (h *hub) Len() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.subs)
-}
-
 type streamCursor struct{ change, event int64 }
 
 func (c streamCursor) String() string { return fmt.Sprintf("%d.%d", c.change, c.event) }
@@ -81,6 +75,13 @@ func parseCursor(s string) (streamCursor, bool) {
 		return streamCursor{}, false
 	}
 	return streamCursor{c, e}, true
+}
+
+var streamEventFor = map[string]string{
+	store.ChangeRun:     protocol.StreamRun,
+	store.ChangeQueue:   protocol.StreamQueue,
+	store.ChangeWorker:  protocol.StreamWorker,
+	store.ChangePairing: protocol.StreamPairing,
 }
 
 func sseMessage(event string, cur *streamCursor, data []byte) []byte {
@@ -101,7 +102,7 @@ func sseMessage(event string, cur *streamCursor, data []byte) []byte {
 
 var (
 	streamPing  = []byte(": ping\n\n")
-	streamReset = sseMessage("reset", nil, []byte("{}"))
+	streamReset = sseMessage(protocol.StreamReset, nil, []byte("{}"))
 )
 
 type streamOut struct {
@@ -195,7 +196,7 @@ func (s *Server) hStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if raw == "" {
-		out.send(sseMessage("hello", &cur, []byte("{}")))
+		out.send(sseMessage(protocol.StreamHello, &cur, []byte("{}")))
 	}
 	ctx := r.Context()
 	tick := time.NewTicker(streamHeartbeat)
@@ -231,7 +232,7 @@ func (s *Server) hStream(w http.ResponseWriter, r *http.Request) {
 		case <-sig:
 			if g := s.projGen.Load(); g != projGen {
 				projGen = g
-				if !out.send(sseMessage("projects", nil, []byte("{}"))) {
+				if !out.send(sseMessage(protocol.StreamProjects, nil, []byte("{}"))) {
 					abort = true
 					return
 				}
@@ -307,7 +308,7 @@ func (s *Server) streamCatchUp(cur *streamCursor, runID string, out *streamOut) 
 					return err
 				}
 				cur.event = e.ID
-				if !out.send(sseMessage("event", cur, b)) {
+				if !out.send(sseMessage(protocol.StreamEvent, cur, b)) {
 					return errStreamSlow
 				}
 			}
@@ -342,25 +343,23 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 	for _, k := range keys {
 		switch k.kind {
 		case store.ChangeRun:
-			r, err := s.store.GetRun(k.id)
+			r, err := s.store.RunSummary(k.id)
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
 			if err != nil {
 				return nil, err
 			}
-			r.State = nil
 			runs = append(runs, r)
 			payload[k] = r
 		case store.ChangeQueue:
-			q, err := s.store.GetQueue(k.id)
+			q, err := s.store.QueueSummary(k.id)
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
 			if err != nil {
 				return nil, err
 			}
-			q.Events = nil
 			payload[k] = q
 		case store.ChangeWorker:
 			if workers == nil {
@@ -376,12 +375,18 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 			if w, ok := workers[k.id]; ok {
 				payload[k] = w
 			}
+		case store.ChangePairing:
+			p, err := s.store.Pairing(k.id)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			payload[k] = p
 		}
 	}
-	if len(runs) > 0 {
-		s.withQueueRefs(runs...)
-		s.withOSAvailability(runs...)
-	}
+	s.runListView(runs...)
 	out := make([]streamMsg, 0, len(payload))
 	for _, k := range keys {
 		p, ok := payload[k]
@@ -392,7 +397,7 @@ func (s *Server) changeMessages(chs []store.Change) ([]streamMsg, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, streamMsg{seq: last[k], kind: k.kind, data: b})
+		out = append(out, streamMsg{seq: last[k], kind: streamEventFor[k.kind], data: b})
 	}
 	return out, nil
 }
@@ -406,7 +411,7 @@ func (s *Server) pruneChanges() {
 func (s *Server) markWorkersOffline(now time.Time) {
 	s.offlineMu.Lock()
 	defer s.offlineMu.Unlock()
-	from, to := s.offlineChecked.Add(-onlineWithin), now.Add(-onlineWithin)
+	from, to := s.offlineChecked.Add(-protocol.WorkerOnlineWindow), now.Add(-protocol.WorkerOnlineWindow)
 	if _, err := s.store.MarkWorkersOffline(from, to); err != nil {
 		s.log.Error("mark workers offline", "err", err)
 		return

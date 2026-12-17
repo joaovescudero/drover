@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/client"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/worker"
 )
@@ -98,7 +99,7 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 	if err != nil {
 		t.Fatal(err)
 	}
-	wk.TitleAgent = titleAgent("")
+	wk.QuickAgent = titleAgent("")
 	go wk.Run(ctx)
 
 	admin := client.New(ts.URL, adminTok)
@@ -108,7 +109,7 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 	}
 	waitFor(t, 10*time.Second, "run waiting at the gate", func() bool {
 		r, _ := s.store.GetRun(run.ID)
-		return r.Status == protocol.StatusRunning && r.WaitingFor == "approval"
+		return r.Status == model.StatusRunning && r.WaitingFor == "approval"
 	})
 
 	var in protocol.Ingest
@@ -136,7 +137,7 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 		t.Errorf("requeue expired: %d %v", n, err)
 	}
 	r1, _ := s.store.GetRun(run.ID)
-	if r1.Status != protocol.StatusRunning || r1.WorkerID != "wk" || !r1.LeaseUntil.After(r0.LeaseUntil) {
+	if r1.Status != model.StatusRunning || r1.WorkerID != "wk" || !r1.LeaseUntil.After(r0.LeaseUntil) {
 		t.Errorf("run lease not renewed: before %v, after %+v", r0.LeaseUntil, r1)
 	}
 	in1, _ := s.store.GetIngest(in.ID)
@@ -144,7 +145,7 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 		t.Errorf("in-flight ingest not refreshed: before %v, after %+v", in0.UpdatedAt, in1)
 	}
 	var workers []protocol.Worker
-	if workers, err = s.store.Workers(onlineWithin); err != nil || len(workers) != 1 || !workers[0].Online ||
+	if workers, err = s.store.Workers(); err != nil || len(workers) != 1 || !workers[0].Online ||
 		time.Since(workers[0].LastSeen) > 5*interval {
 		t.Errorf("worker not seen recently: %+v %v", workers, err)
 	}

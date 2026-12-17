@@ -4,22 +4,33 @@ import (
 	"bufio"
 	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+
+	"github.com/joaovescudero/drover/internal/fsutil"
 )
 
 type Resolver struct {
 	project string
 	values  map[string]string
+
+	mu       sync.Mutex
+	resolved []string
 }
 
-func Load(dir, project string) (*Resolver, error) {
+func Dir(dataDir string) string { return filepath.Join(dataDir, "secrets") }
+
+func File(dataDir, project string) string { return filepath.Join(Dir(dataDir), project+".env") }
+
+func Load(dataDir, project string) (*Resolver, error) {
 	r := &Resolver{project: project, values: map[string]string{}}
-	path := filepath.Join(dir, project+".env")
+	path := File(dataDir, project)
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return r, nil
@@ -63,42 +74,48 @@ func NewStatic(project string, values map[string]string) *Resolver {
 }
 
 func (r *Resolver) Resolve(ref string) (string, error) {
-	switch {
-	case ref == "":
-		return "", nil
-	case strings.HasPrefix(ref, "secret:"):
-		name := strings.TrimPrefix(ref, "secret:")
+	if name, ok := strings.CutPrefix(ref, "secret:"); ok {
 		v, ok := r.values[name]
 		if !ok {
 			return "", fmt.Errorf("project %s: secret %q not set in secrets file", r.project, name)
 		}
 		return v, nil
-	case strings.HasPrefix(ref, "file:"):
-		path := os.ExpandEnv(strings.TrimPrefix(ref, "file:"))
-		if strings.HasPrefix(path, "~/") {
-			home, _ := os.UserHomeDir()
-			path = filepath.Join(home, path[2:])
+	}
+	v, err := ResolveRef(ref)
+	if err != nil {
+		return "", fmt.Errorf("project %s: %w", r.project, err)
+	}
+	if v != ref {
+		r.mu.Lock()
+		if !slices.Contains(r.resolved, v) {
+			r.resolved = append(r.resolved, v)
 		}
+		r.mu.Unlock()
+	}
+	return v, nil
+}
+
+func ResolveRef(ref string) (string, error) {
+	switch {
+	case strings.HasPrefix(ref, "secret:"):
+		return "", fmt.Errorf("%s: secret: references only work in project config; use file:/path or osenv:NAME", ref)
+	case strings.HasPrefix(ref, "file:"):
+		path := fsutil.ExpandHome(os.ExpandEnv(strings.TrimPrefix(ref, "file:")))
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("project %s: %w", r.project, err)
+			return "", err
 		}
 		return strings.TrimSpace(string(b)), nil
 	case strings.HasPrefix(ref, "osenv:"):
 		name := strings.TrimPrefix(ref, "osenv:")
 		v, ok := os.LookupEnv(name)
 		if !ok {
-			return "", fmt.Errorf("project %s: env var %q not set", r.project, name)
+			return "", fmt.Errorf("env var %q not set", name)
 		}
 		return v, nil
 	default:
 		return ref, nil
 	}
-}
-
-func (r *Resolver) Optional(ref string) string {
-	v, _ := r.Resolve(ref)
-	return v
 }
 
 func (r *Resolver) Get(name string) (string, bool) {
@@ -107,26 +124,58 @@ func (r *Resolver) Get(name string) (string, bool) {
 }
 
 func (r *Resolver) Redact(s string) string {
-	if s == "" || len(r.values) == 0 {
+	r.mu.Lock()
+	vals := append(slices.Collect(maps.Values(r.values)), r.resolved...)
+	r.mu.Unlock()
+	return Mask(s, vals...)
+}
+
+func Mask(s string, values ...string) string {
+	if s == "" || len(values) == 0 {
 		return s
 	}
-	vals := make([]string, 0, len(r.values))
-	for _, v := range r.values {
+	vals := make([]string, 0, len(values))
+	for _, v := range values {
 		if len(v) >= 6 {
 			vals = append(vals, v)
 		}
 	}
-	slices.SortFunc(vals, func(a, b string) int {
-		if c := cmp.Compare(len(b), len(a)); c != 0 {
-			return c
-		}
-		return strings.Compare(a, b)
-	})
+	slices.Sort(vals)
 	vals = slices.Compact(vals)
+	type span struct{ start, end int }
+	var spans []span
 	for _, v := range vals {
-		s = strings.ReplaceAll(s, v, "***")
+		for i := 0; ; {
+			j := strings.Index(s[i:], v)
+			if j < 0 {
+				break
+			}
+			spans = append(spans, span{i + j, i + j + len(v)})
+			i += j + 1
+		}
 	}
-	return s
+	if len(spans) == 0 {
+		return s
+	}
+	slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a.start, b.start) })
+	var b strings.Builder
+	b.Grow(len(s))
+	prev := 0
+	cur := spans[0]
+	for _, sp := range spans[1:] {
+		if sp.start < cur.end {
+			cur.end = max(cur.end, sp.end)
+			continue
+		}
+		b.WriteString(s[prev:cur.start])
+		b.WriteString("***")
+		prev = cur.end
+		cur = sp
+	}
+	b.WriteString(s[prev:cur.start])
+	b.WriteString("***")
+	b.WriteString(s[cur.end:])
+	return b.String()
 }
 
 var (

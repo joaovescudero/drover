@@ -1,21 +1,20 @@
 package server
 
 import (
-	"encoding/json"
+	"cmp"
 	"errors"
-	"io"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/store"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 func (s *Server) hClose(w http.ResponseWriter, r *http.Request) {
 	var req protocol.CloseRequest
-	if err := decode(r, &req); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeOptional(r, &req); err != nil {
 		httpErr(w, 400, err.Error())
 		return
 	}
@@ -28,7 +27,7 @@ func (s *Server) hClose(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	if run.Status != protocol.StatusFailed {
+	if run.Status != model.StatusFailed {
 		httpErr(w, 409, "run not failed")
 		return
 	}
@@ -41,7 +40,7 @@ func (s *Server) hClose(w http.ResponseWriter, r *http.Request) {
 			s.closeErr(w, err)
 			return
 		}
-		s.adminEvent(run.ID, "close: retrying tracker/PR update")
+		s.event(run.ID, protocol.EventInfo, "close: retrying tracker/PR update")
 		w.WriteHeader(204)
 		return
 	}
@@ -50,7 +49,12 @@ func (s *Server) hClose(w http.ResponseWriter, r *http.Request) {
 		closePR = *req.ClosePR
 	}
 	comment := strings.TrimSpace(req.Comment)
-	if err := s.store.CloseRun(run.ID, comment, closePR, s.taskExternal(run)); err != nil {
+	external, err := s.taskExternal(run)
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
+	if err := s.store.CloseRun(run.ID, comment, closePR, external); err != nil {
 		s.closeErr(w, err)
 		return
 	}
@@ -58,7 +62,7 @@ func (s *Server) hClose(w http.ResponseWriter, r *http.Request) {
 	if comment != "" {
 		msg += ": " + comment
 	}
-	s.adminEvent(run.ID, msg)
+	s.event(run.ID, protocol.EventInfo, msg)
 	w.WriteHeader(204)
 }
 
@@ -73,39 +77,43 @@ func (s *Server) closeErr(w http.ResponseWriter, err error) {
 	}
 }
 
-func (s *Server) taskExternal(run *protocol.Run) bool {
+func (s *Server) taskExternal(run *protocol.Run) (bool, error) {
 	b, ok := s.bundle(run.Project)
-	if !ok || b.Project.Tracker.Type == "" || b.Project.Tracker.Type == "none" {
-		return false
+	if !ok || !b.Project.HasTracker() {
+		return false, nil
 	}
-	if tj, err := s.store.TaskJSON(run.ID); err == nil && len(tj) > 0 {
-		var t model.Task
-		if json.Unmarshal(tj, &t) == nil && t.Internal {
-			return false
-		}
+	t, err := s.runTask(run)
+	return !t.IsInternal(), err
+}
+
+func (s *Server) runTask(run *protocol.Run) (model.Task, error) {
+	t, err := s.store.RunTask(run.ID)
+	if err != nil {
+		return t, err
 	}
-	var st struct {
-		Task struct {
-			Internal bool `json:"internal"`
-		} `json:"task"`
+	rs, err := protocol.DecodeRunState(run.State)
+	if err != nil {
+		return t, err
 	}
-	if json.Unmarshal(run.State, &st) == nil && st.Task.Internal {
-		return false
-	}
-	return true
+	st := rs.Task
+	t.Origin = cmp.Or(st.Origin, t.Origin)
+	t.Internal = t.Internal || st.Internal
+	return t, nil
 }
 
 func (s *Server) hClaimCloses(w http.ResponseWriter, r *http.Request) {
 	id := workerID(r)
-	list, err := s.store.ClaimCloses(id, s.ownedProjects(id, s.projectsFor(id, nil)))
+	owned, err := s.ownedProjects(id, s.projectsFor(id, nil))
 	if err != nil {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	if list == nil {
-		list = []*protocol.CloseJob{}
+	list, err := s.store.ClaimCloses(id, owned)
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
 	}
-	writeJSON(w, list)
+	writeJSON(w, textutil.NonNil(list))
 }
 
 func (s *Server) hCloseResult(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +132,7 @@ func (s *Server) hCloseResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wid := workerID(r)
-	if !slices.Contains(s.projectsFor(wid, nil), run.Project) {
+	if _, ok := s.assigned(wid, run.Project); !ok {
 		httpErr(w, 409, "close not claimed by this worker")
 		return
 	}
@@ -136,7 +144,7 @@ func (s *Server) hCloseResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !res.OK {
-		s.store.AddEvents(run.ID, []protocol.Event{{Kind: "error", Message: "close: tracker/PR update failed: " + nonEmpty(res.Error, "unknown error")}})
+		s.event(run.ID, protocol.EventError, "close: tracker/PR update failed: "+cmp.Or(res.Error, "unknown error"))
 	}
 	w.WriteHeader(204)
 }

@@ -1,16 +1,17 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/agent"
 	"github.com/joaovescudero/drover/internal/attachments"
+	"github.com/joaovescudero/drover/internal/clock"
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
@@ -23,25 +24,21 @@ import (
 const DefaultMaxVisits = 15
 
 type State struct {
-	Task          model.Task                    `json:"task"`
+	protocol.RunState
 	Repo          string                        `json:"repo"`
 	Branch        string                        `json:"branch"`
 	Base          string                        `json:"base,omitempty"`
+	CheckoutBase  string                        `json:"checkout_base,omitempty"`
 	Dir           string                        `json:"dir"`
-	PR            *model.PullRequest            `json:"pr,omitempty"`
 	Cursor        string                        `json:"cursor"`
 	InStep        string                        `json:"in_step,omitempty"`
 	Steps         map[string]map[string]any     `json:"steps"`
-	Visits        map[string]int                `json:"visits"`
 	Vars          map[string]any                `json:"vars"`
 	Sessions      map[string]string             `json:"sessions"`
 	SessionTotals map[string]agent.SessionTotal `json:"session_totals,omitempty"`
-	Ask           *AskState                     `json:"ask,omitempty"`
 	Spec          string                        `json:"spec,omitempty"`
-	Notes         []Note                        `json:"notes,omitempty"`
 	SeenComments  map[string]bool               `json:"seen_comments"`
 	Posted        map[string]bool               `json:"posted,omitempty"`
-	Review        *ReviewState                  `json:"review,omitempty"`
 	SpecFeedback  string                        `json:"spec_feedback,omitempty"`
 	FeedbackStep  string                        `json:"feedback_step,omitempty"`
 	LastPushAt    time.Time                     `json:"last_push_at"`
@@ -56,48 +53,43 @@ type Failure struct {
 	Output string `json:"output,omitempty"`
 }
 
-type Note struct {
-	At      time.Time `json:"at"`
-	Step    string    `json:"step"`
-	Kind    string    `json:"kind"`
-	What    string    `json:"what"`
-	Content string    `json:"content"`
+const originalSep = "\n\n---\n## Original task text\n"
+
+func (s *State) originalText() string {
+	original := s.Task.Description
+	if s.Spec != "" {
+		if i := strings.Index(original, originalSep); i >= 0 {
+			original = original[i+len(originalSep):]
+		}
+	}
+	return original
 }
 
-type AskState struct {
-	Key       string        `json:"key"`
-	Message   string        `json:"message"`
-	Questions []string      `json:"questions"`
-	Items     []AskQuestion `json:"items,omitempty"`
-}
-
-type AskQuestion struct {
-	Question string   `json:"question"`
-	Why      string   `json:"why,omitempty"`
-	Options  []string `json:"options,omitempty"`
-}
-
-func (s *State) ApplySpec(original string) {
+func (s *State) applySpec(original string) {
 	if s.Spec == "" {
 		s.Task.Description = original
 		return
 	}
-	s.Task.Description = s.Spec + "\n\n---\n## Original task text\n" + original
+	s.Task.Description = s.Spec + originalSep + original
 }
 
-func (s *State) RefreshTask(fresh model.Task) {
+func (s *State) refreshTask(fresh model.Task) {
 	if fresh.Origin == "" {
 		fresh.Origin = s.Task.Origin
 	}
+	original := fresh.Description
+	if s.Spec != "" {
+		original = tracker.OriginalDescription(original)
+	}
 	s.Task = fresh
-	s.ApplySpec(fresh.Description)
+	s.applySpec(original)
 }
 
-func (s *State) ResetForRetry(from string) {
+func (s *State) resetForRetry(from string) {
 	switch from {
 	case "":
 		return
-	case "@start":
+	case protocol.StepStart:
 		s.Cursor, s.Steps = "", map[string]map[string]any{}
 	default:
 		s.Cursor = from
@@ -110,13 +102,13 @@ type Reporter interface {
 	Event(step, kind, msg string)
 	Update(u protocol.RunUpdate) error
 	Control(ctx context.Context) (protocol.Control, error)
+	ProposeQueue(ctx context.Context, snap protocol.QueueSnapshot) (string, error)
 }
 
 type Engine struct {
 	RunID    string
 	Worker   string
 	Bundle   *config.Bundle
-	Project  *config.Project
 	Workflow *config.Workflow
 	State    *State
 
@@ -139,14 +131,16 @@ type Engine struct {
 	hostSetupDone bool
 	skillsDone    bool
 	guarded       bool
-	resumed       bool
-	jump          string
 	warnedBase    string
 }
 
 func (e *Engine) record(kind, what, content string) {
-	e.State.Notes = append(e.State.Notes, Note{At: time.Now().UTC(), Step: e.curStep, Kind: kind, What: what, Content: content})
-	e.Reporter.Event(e.curStep, "internal", fmt.Sprintf("kept internal (%s): %s", kind, what))
+	RecordInternal(&e.State.Notes, e.Reporter.Event, e.curStep, kind, what, content)
+}
+
+func RecordInternal(notes *[]protocol.Note, event func(step, kind, msg string), step, kind, what, content string) {
+	*notes = append(*notes, protocol.Note{At: time.Now().UTC(), Step: step, Kind: kind, What: what, Content: content})
+	event(step, protocol.EventInternal, fmt.Sprintf("kept internal (%s): %s", kind, what))
 }
 
 func (e *Engine) applyPolicy() {
@@ -154,94 +148,22 @@ func (e *Engine) applyPolicy() {
 		return
 	}
 	e.guarded = true
-	if e.State.Task.Internal {
+	if e.State.Task.IsInternal() {
 		e.Tracker = tracker.Internal(e.State.Task, e.record)
 		return
 	}
-	e.Tracker = tracker.Guard(e.Tracker, e.Project.Tracker, e.Project.ExternalWrites, e.record)
+	e.Tracker = tracker.Guard(e.Tracker, e.Bundle.Project.ExternalWrites, e.record)
 }
-
-var ErrCancelled = errors.New("run cancelled")
-
-type stepFailure struct {
-	msg     string
-	blocked bool
-	env     bool
-}
-
-func (e *stepFailure) Error() string { return e.msg }
-func failf(format string, a ...any) error {
-	return &stepFailure{msg: fmt.Sprintf(format, a...)}
-}
-
-func blockedf(format string, a ...any) error {
-	return &stepFailure{msg: fmt.Sprintf(format, a...), blocked: true}
-}
-
-const transientRetries = 4
 
 var retryBackoff = 10 * time.Second
 
-func isTransient(err error) bool {
-	if err == nil || errors.Is(err, ErrCancelled) {
-		return false
-	}
-	var sf *stepFailure
-	if errors.As(err, &sf) {
-		return false
-	}
-	m := strings.ToLower(err.Error())
-	for _, s := range transientPatterns {
-		if strings.Contains(m, s) {
-			return true
-		}
-	}
-	return (strings.Contains(m, "ssl_read") || strings.Contains(m, "ssl_connect")) && strings.Contains(m, "syscall")
-}
-
-var transientPatterns = []string{
-	"no such host", "connection refused", "connection reset", "i/o timeout",
-	"tls handshake timeout", "network is unreachable", "network is down", "http 502", "http 503", "http 504",
-	"context deadline exceeded (client.timeout", "temporary failure in name resolution",
-	"rpc failed", "the remote end hung up unexpectedly", "unexpected disconnect while reading sideband packet",
-	"recv failure", "send failure", "connection timed out", "operation timed out", "could not resolve host",
-	"failed to connect to", "early eof", "connection closed",
-	"the requested url returned error: 502", "the requested url returned error: 503",
-	"the requested url returned error: 504", "gnutls_handshake",
-}
-
-func isBlocked(err error) bool {
-	var sf *stepFailure
-	return errors.As(err, &sf) && sf.blocked
-}
-
-func IsStepFailure(err error) bool {
-	var sf *stepFailure
-	return errors.As(err, &sf)
-}
-
-type StepError struct {
-	StepID   string
-	StepType string
-	Err      error
-}
-
-func (e *StepError) Error() string { return fmt.Sprintf("step %s: %v", e.StepID, e.Err) }
-func (e *StepError) Unwrap() error { return e.Err }
-
 func NewState(task model.Task, repo string) *State {
-	return &State{Task: task, Repo: repo, Steps: map[string]map[string]any{},
-		Visits: map[string]int{}, Vars: map[string]any{}, SeenComments: map[string]bool{}, Sessions: map[string]string{}}
+	s := &State{Task: task, Repo: repo}
+	s.initMaps()
+	return s
 }
 
-func LoadState(raw json.RawMessage) (*State, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil, nil
-	}
-	var s State
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return nil, err
-	}
+func (s *State) initMaps() {
 	if s.Steps == nil {
 		s.Steps = map[string]map[string]any{}
 	}
@@ -257,10 +179,48 @@ func LoadState(raw json.RawMessage) (*State, error) {
 	if s.Sessions == nil {
 		s.Sessions = map[string]string{}
 	}
+}
+
+func loadState(raw json.RawMessage) (*State, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var s State
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, err
+	}
+	s.initMaps()
 	for k, v := range s.Steps {
 		s.Steps[k] = fixNums(v).(map[string]any)
 	}
 	return &s, nil
+}
+
+func PrepareState(ctx context.Context, run *protocol.Run, task *model.Task, tr tracker.Tracker, warn func(string)) (*State, error) {
+	st, err := loadState(run.State)
+	if err != nil {
+		return nil, fmt.Errorf("corrupt run state: %w", err)
+	}
+	if st == nil {
+		var t model.Task
+		if task != nil {
+			t = *task
+		}
+		t.Key = cmp.Or(t.Key, run.TaskKey)
+		st = NewState(t, run.Repo)
+	}
+	if run.Repo != "" {
+		st.Repo = run.Repo
+	}
+	if !st.Task.IsInternal() {
+		if fresh, err := tr.Get(ctx, st.Task.Key); err == nil {
+			st.refreshTask(fresh)
+		} else {
+			warn("could not refresh task from tracker: " + err.Error())
+		}
+	}
+	st.resetForRetry(run.StartStep)
+	return st, nil
 }
 
 func (e *Engine) Execute(ctx context.Context) (string, error) {
@@ -275,46 +235,42 @@ func (e *Engine) Execute(ctx context.Context) (string, error) {
 	idx := 0
 	if st.Cursor != "" {
 		if idx = wf.StepIndex(st.Cursor); idx < 0 {
-			return protocol.StatusFailed, fmt.Errorf("resume step %q no longer exists in workflow", st.Cursor)
+			return model.StatusFailed, fmt.Errorf("resume step %q no longer exists in workflow", st.Cursor)
 		}
 	}
 	var lastErr error
 	for idx < len(wf.Steps) {
 		if err := e.checkCancelled(ctx); err != nil {
-			return protocol.StatusCancelled, err
+			return model.StatusCancelled, err
 		}
 		step := wf.Steps[idx]
 		st.Cursor = step.ID
 		e.curStep = step.ID
 		next, err := e.runStep(ctx, step)
 		if errors.Is(err, ErrCancelled) || ctx.Err() != nil {
-			return protocol.StatusCancelled, ErrCancelled
+			return model.StatusCancelled, ErrCancelled
 		}
 		if err != nil {
-			if isTransient(err) && !step.ContinueOnError && step.OnFailure != "end" {
-				msg := err.Error()
-				if e.Secrets != nil {
-					msg = e.Secrets.Redact(msg)
-				}
+			if isTransient(err) && !step.ContinueOnError && step.OnFailure != config.StepEnd {
 				err = envf("network/remote server unavailable in step %s (retried %d times); the run can be resumed at this step: %s",
-					step.ID, max(step.Retries, transientRetries), msg)
+					step.ID, retryLimit(step, err), e.Secrets.Redact(err.Error()))
 			}
-			e.Reporter.Event(step.ID, "error", err.Error())
+			e.Reporter.Event(step.ID, protocol.EventError, err.Error())
 			switch {
-			case isEnvFailure(err):
+			case isEnvFailure(err) || isLoopLimit(err):
 				st.Cursor = step.ID
-				e.save(protocol.StatusFailed, step.ID, "", err.Error())
-				return protocol.StatusFailed, &StepError{StepID: step.ID, StepType: step.Type, Err: err}
+				e.save(model.StatusFailed, step.ID, "", err.Error())
+				return model.StatusFailed, &StepError{StepID: step.ID, StepType: step.Type, Err: err}
 			case step.OnBlocked != "" && isBlocked(err):
 				next = step.OnBlocked
 				lastErr = err
 				e.recordFailure(step.ID, err)
-			case step.OnFailure == "end":
-				return e.finish(protocol.StatusSucceeded, "")
-			case step.OnFailure == "fail" || (step.OnFailure == "" && !step.ContinueOnError):
+			case step.OnFailure == config.StepEnd:
+				return e.finish(model.StatusSucceeded, "")
+			case step.OnFailure == config.StepFail || (step.OnFailure == "" && !step.ContinueOnError):
 				st.Cursor = step.ID
-				e.save(protocol.StatusFailed, step.ID, "", err.Error())
-				return protocol.StatusFailed, &StepError{StepID: step.ID, StepType: step.Type, Err: err}
+				e.save(model.StatusFailed, step.ID, "", err.Error())
+				return model.StatusFailed, &StepError{StepID: step.ID, StepType: step.Type, Err: err}
 			case step.OnFailure != "":
 				next = step.OnFailure
 				lastErr = err
@@ -326,31 +282,35 @@ func (e *Engine) Execute(ctx context.Context) (string, error) {
 		switch next {
 		case "":
 			idx++
-		case "end":
+		case config.StepEnd:
 			idx = len(wf.Steps)
-		case "fail":
+		case config.StepFail:
 			msg := "jumped to fail"
 			if lastErr != nil {
 				msg += ": " + lastErr.Error()
 			}
-			e.save(protocol.StatusFailed, step.ID, "", "workflow "+msg)
-			return protocol.StatusFailed, &StepError{StepID: step.ID, StepType: step.Type, Err: failf("%s", msg)}
+			e.save(model.StatusFailed, step.ID, "", "workflow "+msg)
+			return model.StatusFailed, &StepError{StepID: step.ID, StepType: step.Type, Err: failf("%s", msg)}
 		default:
-			idx = wf.StepIndex(next)
+			if idx = wf.StepIndex(next); idx < 0 {
+				err := fmt.Errorf("step %s jumps to %q, which does not exist in the workflow", step.ID, next)
+				e.save(model.StatusFailed, step.ID, "", err.Error())
+				return model.StatusFailed, &StepError{StepID: step.ID, StepType: step.Type, Err: err}
+			}
 		}
 		if idx < len(wf.Steps) {
 			st.Cursor = wf.Steps[idx].ID
 		} else {
-			st.Cursor = "end"
+			st.Cursor = config.StepEnd
 		}
-		e.save(protocol.StatusRunning, st.Cursor, "", "")
+		e.save(model.StatusRunning, st.Cursor, "", "")
 	}
-	return e.finish(protocol.StatusSucceeded, "")
+	return e.finish(model.StatusSucceeded, "")
 }
 
 func (e *Engine) finish(status, msg string) (string, error) {
-	e.State.Cursor = "end"
-	e.save(status, "end", "", msg)
+	e.State.Cursor = config.StepEnd
+	e.save(status, config.StepEnd, "", msg)
 	return status, nil
 }
 
@@ -362,12 +322,11 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 			return "", err
 		}
 		if strings.TrimSpace(v) != "true" {
-			e.Reporter.Event(step.ID, "step", "skipped (when = "+strings.TrimSpace(v)+")")
+			e.Reporter.Event(step.ID, protocol.EventStep, "skipped (when = "+strings.TrimSpace(v)+")")
 			return "", nil
 		}
 	}
 	resumed := st.InStep == step.ID && st.Visits[step.ID] > 0
-	e.resumed, e.jump = resumed, ""
 	if !resumed {
 		st.Visits[step.ID]++
 	}
@@ -377,7 +336,7 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 		limit = DefaultMaxVisits
 	}
 	if st.Visits[step.ID] > limit {
-		return "", fmt.Errorf("loop limit: step %s ran %d times (max_visits=%d)", step.ID, st.Visits[step.ID]-1, limit)
+		return "", &loopLimitError{step: step.ID, visits: st.Visits[step.ID] - 1, limit: limit}
 	}
 	name := step.Name
 	if name == "" {
@@ -387,34 +346,31 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 	if resumed {
 		how = ", resumed"
 	}
-	e.Reporter.Event(step.ID, "step", fmt.Sprintf("▶ %s (visit %d%s)", name, st.Visits[step.ID], how))
-	e.save(protocol.StatusRunning, step.ID, "", "")
+	e.Reporter.Event(step.ID, protocol.EventStep, fmt.Sprintf("▶ %s (visit %d%s)", name, st.Visits[step.ID], how))
+	e.save(model.StatusRunning, step.ID, "", "")
 
-	if step.Type == "agent" {
+	next, err := e.runVisit(ctx, step, resumed)
+	if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
+		st.InStep = ""
+	}
+	return next, err
+}
+
+func (e *Engine) runVisit(ctx context.Context, step config.Step, resumed bool) (string, error) {
+	kind := stepKinds[step.Type]
+	if kind.agent {
 		if err := e.waitQuotaGate(ctx, step); err != nil {
-			if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
-				st.InStep = ""
-			}
 			return "", err
 		}
 	}
 	if err := e.ensureHostSetup(ctx, step.ID); err != nil {
-		if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
-			st.InStep = ""
-		}
 		return "", err
 	}
 	if err := e.ensureSkills(ctx, step.ID); err != nil {
-		if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
-			st.InStep = ""
-		}
 		return "", err
 	}
 	release, err := e.healthGuard(ctx, step)
 	if err != nil {
-		if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
-			st.InStep = ""
-		}
 		return "", err
 	}
 	defer release()
@@ -423,24 +379,25 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	run := func() (map[string]any, error) {
-		if step.Timeout <= 0 || step.Type == "agent" {
-			return e.dispatch(ctx, step, with)
+	run := func() (map[string]any, string, error) {
+		if step.Timeout <= 0 || kind.agent {
+			return e.dispatch(ctx, step, with, resumed)
 		}
 		sctx, cancel := context.WithTimeout(ctx, step.Timeout.D())
 		defer cancel()
-		out, err := e.dispatch(sctx, step, with)
+		out, jump, err := e.dispatch(sctx, step, with, resumed)
 		if err != nil && sctx.Err() == context.DeadlineExceeded && ctx.Err() == nil &&
-			!IsStepFailure(err) && !agent.IsQuota(err) && !errors.Is(err, ErrCancelled) {
+			!IsStepFailure(err) && !errors.Is(err, ErrCancelled) {
 			err = failf("step %s timed out after %s: %v", step.ID, step.Timeout.D(), err)
 		}
-		return out, err
+		return out, jump, err
 	}
 	var out map[string]any
+	var jump string
 	quota := quotaWait{}
 	for attempt := 0; ; attempt++ {
-		out, err = run()
-		if qe, ok := agent.AsQuota(err); ok && ctx.Err() == nil {
+		out, jump, err = run()
+		if qe, ok := errors.AsType[*agent.QuotaError](err); ok && ctx.Err() == nil {
 			if err = e.waitQuota(ctx, step, qe, &quota); err != nil {
 				break
 			}
@@ -449,17 +406,12 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 		}
 		quota.hits = 0
 		var sf *stepFailure
-		limit := step.Retries
-		if isTransient(err) && limit < transientRetries {
-			limit = transientRetries
-		}
-		if err == nil || errors.As(err, &sf) || attempt >= limit || ctx.Err() != nil {
+		if err == nil || errors.As(err, &sf) || attempt >= retryLimit(step, err) || ctx.Err() != nil {
 			break
 		}
-		e.Reporter.Event(step.ID, "warn", fmt.Sprintf("attempt %d failed: %v — retrying", attempt+1, err))
-		select {
-		case <-time.After(time.Duration(attempt+1) * retryBackoff):
-		case <-ctx.Done():
+		e.Reporter.Event(step.ID, protocol.EventWarn, fmt.Sprintf("attempt %d failed: %v — retrying", attempt+1, err))
+		if clock.Sleep(ctx, time.Duration(attempt+1)*retryBackoff) != nil {
+			break
 		}
 	}
 	if out == nil {
@@ -469,19 +421,12 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 	if err != nil {
 		out["error"] = err.Error()
 	}
-	st.Steps[step.ID] = normalize(out).(map[string]any)
-	if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
-		st.InStep = ""
-	}
+	e.State.Steps[step.ID] = normalize(out).(map[string]any)
 	if err != nil {
 		return "", err
 	}
-	e.Reporter.Event(step.ID, "step", "✔ done")
-	if j := e.jump; j != "" {
-		e.jump = ""
-		return j, nil
-	}
-	return step.Next, nil
+	e.Reporter.Event(step.ID, protocol.EventStep, "✔ done")
+	return cmp.Or(jump, step.Next), nil
 }
 
 var (
@@ -514,26 +459,17 @@ func (e *Engine) waitQuota(ctx context.Context, step config.Step, qe *agent.Quot
 			until.Format(time.RFC3339), quotaMaxWait, qe)
 	}
 	msg := fmt.Sprintf("Claude quota exhausted; waiting for reset at %s", until.Format(time.RFC3339))
-	e.Reporter.Event(step.ID, "warn", msg+" ("+qe.Error()+")")
-	e.save(protocol.StatusRunning, step.ID, "quota", msg)
+	e.Reporter.Event(step.ID, protocol.EventWarn, msg+" ("+qe.Error()+")")
+	e.save(model.StatusRunning, step.ID, protocol.WaitingQuota, msg)
 	start := time.Now()
-	for {
-		if err := e.checkCancelled(ctx); err != nil {
+	for left := time.Until(until); left > 0; left = time.Until(until) {
+		if err := e.sleep(ctx, min(left, quotaPoll)); err != nil {
 			return err
-		}
-		left := time.Until(until)
-		if left <= 0 {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ErrCancelled
-		case <-time.After(min(left, quotaPoll)):
 		}
 	}
 	q.waited += time.Since(start)
-	e.Reporter.Event(step.ID, "info", "Claude quota: retrying")
-	e.save(protocol.StatusRunning, step.ID, "", "")
+	e.Reporter.Event(step.ID, protocol.EventInfo, "Claude quota: retrying")
+	e.save(model.StatusRunning, step.ID, "", "")
 	return nil
 }
 
@@ -545,28 +481,20 @@ func (e *Engine) waitQuotaGate(ctx context.Context, step config.Step) error {
 	if !blocked {
 		return nil
 	}
-	e.Reporter.Event(step.ID, "warn", msg)
-	e.save(protocol.StatusRunning, step.ID, "quota", msg)
-	for {
-		if err := e.checkCancelled(ctx); err != nil {
+	e.Reporter.Event(step.ID, protocol.EventWarn, msg)
+	e.save(model.StatusRunning, step.ID, protocol.WaitingQuota, msg)
+	for blocked {
+		if err := e.sleep(ctx, quotaPoll); err != nil {
 			return err
 		}
-		select {
-		case <-ctx.Done():
-			return ErrCancelled
-		case <-time.After(quotaPoll):
-		}
-		b, m := e.QuotaGate()
-		if !b {
-			break
-		}
-		if m != msg {
+		var m string
+		if blocked, m = e.QuotaGate(); blocked && m != msg {
 			msg = m
-			e.save(protocol.StatusRunning, step.ID, "quota", msg)
+			e.save(model.StatusRunning, step.ID, protocol.WaitingQuota, msg)
 		}
 	}
-	e.Reporter.Event(step.ID, "info", "configured quota available again: continuing")
-	e.save(protocol.StatusRunning, step.ID, "", "")
+	e.Reporter.Event(step.ID, protocol.EventInfo, "configured quota available again: continuing")
+	e.save(model.StatusRunning, step.ID, "", "")
 	return nil
 }
 
@@ -618,9 +546,9 @@ func (e *Engine) renderWith(step config.Step) (map[string]any, error) {
 func (e *Engine) data() map[string]any {
 	st := e.State
 	var repo config.RepoConfig
-	if r, ok := e.Project.Repo(st.Repo); ok {
+	if r, ok := e.Bundle.Project.Repo(st.Repo); ok {
 		repo = *r
-		repo.BaseBranch = e.runBase(nil, repo.BaseBranch)
+		repo.BaseBranch = e.runBase()
 	}
 	var pr model.PullRequest
 	if st.PR != nil {
@@ -628,7 +556,7 @@ func (e *Engine) data() map[string]any {
 	}
 	return map[string]any{
 		"Run":     map[string]any{"ID": e.RunID},
-		"Project": map[string]any{"ID": e.Project.ID, "Name": e.Project.Name},
+		"Project": map[string]any{"ID": e.Bundle.Project.ID, "Name": e.Bundle.Project.Name},
 		"Task":    st.Task,
 		"Repo":    repo,
 		"Branch":  st.Branch,
@@ -662,7 +590,7 @@ func (e *Engine) save(status, step, waiting, msg string) {
 		u.PRURL = st.PR.URL
 	}
 	if err := e.Reporter.Update(u); err != nil {
-		e.Reporter.Event(step, "warn", "state sync failed: "+err.Error())
+		e.Reporter.Event(step, protocol.EventWarn, "state sync failed: "+err.Error())
 		return
 	}
 	e.calls = nil
@@ -680,16 +608,37 @@ func (e *Engine) checkCancelled(ctx context.Context) error {
 }
 
 func (e *Engine) sleep(ctx context.Context, d time.Duration) error {
-	select {
-	case <-time.After(d):
-	case <-ctx.Done():
+	if clock.Sleep(ctx, d) != nil {
 		return ErrCancelled
 	}
 	return e.checkCancelled(ctx)
 }
 
+var decisionPoll = 5 * time.Second
+
+func (e *Engine) awaitDecision(ctx context.Context, key string, timeout time.Duration) (d protocol.Decision, ok bool, err error) {
+	start := time.Now()
+	for {
+		c, err := e.Reporter.Control(ctx)
+		if err == nil {
+			if c.Cancelled {
+				return d, false, ErrCancelled
+			}
+			if d, ok := c.Decisions[key]; ok {
+				return d, true, nil
+			}
+		}
+		if timeout > 0 && time.Since(start) > timeout {
+			return d, false, nil
+		}
+		if clock.Sleep(ctx, decisionPoll) != nil {
+			return d, false, ErrCancelled
+		}
+	}
+}
+
 func (e *Engine) vcs() (vcs.Provider, *config.RepoConfig, error) {
-	repo, ok := e.Project.Repo(e.State.Repo)
+	repo, ok := e.Bundle.Project.Repo(e.State.Repo)
 	if !ok {
 		return nil, nil, fmt.Errorf("run has no repo selected (repo %q)", e.State.Repo)
 	}
@@ -699,48 +648,11 @@ func (e *Engine) vcs() (vcs.Provider, *config.RepoConfig, error) {
 	if p, ok := e.vcsCache[repo.Name]; ok {
 		return p, repo, nil
 	}
-	factory := e.NewVCS
-	if factory == nil {
-		factory = vcs.New
-	}
-	p, err := factory(*repo, e.Secrets)
+	p, err := e.NewVCS(*repo, e.Secrets)
 	if err != nil {
 		return nil, nil, err
 	}
-	p = vcs.Guard(p, e.Project.ExternalWrites, e.record)
+	p = vcs.Guard(p, e.Bundle.Project.ExternalWrites, e.record)
 	e.vcsCache[repo.Name] = p
 	return p, repo, nil
-}
-
-func RouteRepo(p *config.Project, t model.Task) string {
-	var def string
-	for _, r := range p.Repos {
-		m := r.Match
-		if m.Default && def == "" {
-			def = r.Name
-		}
-		if anyEqualFold(m.Labels, t.Labels) || anyEqualFold(m.Components, t.Components) {
-			return r.Name
-		}
-		if m.TitleRegex != "" && mustMatch(m.TitleRegex, t.Title) {
-			return r.Name
-		}
-	}
-	return def
-}
-
-func mustMatch(re, s string) bool {
-	ok, _ := regexp.MatchString(re, s)
-	return ok
-}
-
-func anyEqualFold(a, b []string) bool {
-	for _, x := range a {
-		for _, y := range b {
-			if strings.EqualFold(x, y) {
-				return true
-			}
-		}
-	}
-	return false
 }

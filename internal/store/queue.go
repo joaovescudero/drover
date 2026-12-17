@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -10,9 +9,12 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/queue"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
-const queueSchema = `
+func openQueue(col string) string { return col + " NOT IN (" + lit(queue.TerminalStates...) + ")" }
+
+var queueSchema = schema{ddl: `
 CREATE TABLE IF NOT EXISTS queues (
   id TEXT PRIMARY KEY,
   project TEXT NOT NULL,
@@ -27,7 +29,7 @@ CREATE TABLE IF NOT EXISTS queues (
   synced_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS queues_open_parent ON queues(project, parent_key)
-  WHERE state NOT IN ('done','cancelled');
+  WHERE ` + openQueue("state") + `;
 CREATE INDEX IF NOT EXISTS queues_parent_run ON queues(parent_run);
 CREATE TABLE IF NOT EXISTS queue_items (
   queue_id TEXT NOT NULL,
@@ -56,7 +58,7 @@ CREATE TABLE IF NOT EXISTS queue_events (
   reason TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS queue_events_queue ON queue_events(queue_id, id);
-`
+`}
 
 var ErrQueueAction = errors.New("queue action refused")
 
@@ -67,13 +69,10 @@ type QueueConfig struct {
 
 const queueCols = `id, project, parent_key, parent_title, parent_url, parent_run, state, problem, created_at, updated_at, synced_at`
 
-func scanQueue(sc interface{ Scan(...any) error }) (*protocol.Queue, error) {
+func scanQueue(sc scanner) (*protocol.Queue, error) {
 	var q protocol.Queue
 	var c, u, synced int64
 	err := sc.Scan(&q.ID, &q.Project, &q.ParentKey, &q.ParentTitle, &q.ParentURL, &q.ParentRun, &q.State, &q.Problem, &c, &u, &synced)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -92,16 +91,16 @@ func (s *Store) CreateQueue(project, parentKey, title, url, parentRun, reason st
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	existing, err := scanQueue(tx.QueryRow(`SELECT `+queueCols+` FROM queues WHERE project=? AND parent_key=? AND state NOT IN ('done','cancelled')`, project, parentKey))
+	existing, err := queryOne(tx, scanQueue, `SELECT `+queueCols+` FROM queues WHERE project=? AND parent_key=? AND `+openQueue("state"), project, parentKey)
 	if err == nil {
 		if parentRun != "" && existing.ParentRun == "" {
 			if _, err := tx.Exec(`UPDATE queues SET parent_run=? WHERE id=?`, parentRun, existing.ID); err != nil {
 				return nil, false, err
 			}
-			if err := recordChange(tx, ChangeQueue, existing.ID); err != nil {
+			if err := s.recordChange(tx, ChangeQueue, existing.ID); err != nil {
 				return nil, false, err
 			}
-			if err := recordChange(tx, ChangeRun, parentRun); err != nil {
+			if err := s.recordChange(tx, ChangeRun, parentRun); err != nil {
 				return nil, false, err
 			}
 		}
@@ -114,8 +113,8 @@ func (s *Store) CreateQueue(project, parentKey, title, url, parentRun, reason st
 	if !errors.Is(err, ErrNotFound) {
 		return nil, false, err
 	}
-	id := "q" + newID()
-	now := time.Now().UnixMilli()
+	id := "q" + s.newID()
+	now := s.now().UnixMilli()
 	if _, err := tx.Exec(`INSERT INTO queues (id, project, parent_key, parent_title, parent_url, parent_run, state, created_at, updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?)`, id, project, parentKey, title, url, parentRun, queue.Proposed, now, now); err != nil {
 		return nil, false, err
@@ -123,10 +122,10 @@ func (s *Store) CreateQueue(project, parentKey, title, url, parentRun, reason st
 	if err := insertQueueEvents(tx, id, now, []queue.Change{{To: queue.Proposed, Reason: reason}}); err != nil {
 		return nil, false, err
 	}
-	if err := recordChange(tx, ChangeQueue, id); err != nil {
+	if err := s.recordChange(tx, ChangeQueue, id); err != nil {
 		return nil, false, err
 	}
-	if err := recordChange(tx, ChangeRun, parentRun); err != nil {
+	if err := s.recordChange(tx, ChangeRun, parentRun); err != nil {
 		return nil, false, err
 	}
 	if err := s.commit(tx); err != nil {
@@ -136,58 +135,54 @@ func (s *Store) CreateQueue(project, parentKey, title, url, parentRun, reason st
 	return q, true, err
 }
 
-func (s *Store) GetQueue(id string) (*protocol.Queue, error) {
-	q, err := scanQueue(s.db.QueryRow(`SELECT `+queueCols+` FROM queues WHERE id=?`, id))
+func (s *Store) QueueSummary(id string) (*protocol.Queue, error) {
+	q, err := queryOne(s.db, scanQueue, `SELECT `+queueCols+` FROM queues WHERE id=?`, id)
 	if err != nil {
 		return nil, err
 	}
 	if q.Items, err = s.queueItems(q.ID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT id, ts, item_key, from_state, to_state, reason FROM queue_events WHERE queue_id=? ORDER BY id DESC LIMIT 300`, id)
+	return q, nil
+}
+
+func (s *Store) GetQueue(id string) (*protocol.Queue, error) {
+	q, err := s.QueueSummary(id)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
+	q.Events, err = queryAll(s.db, func(sc scanner) (protocol.QueueEvent, error) {
 		var e protocol.QueueEvent
 		var ts int64
-		if err := rows.Scan(&e.ID, &ts, &e.Item, &e.From, &e.To, &e.Reason); err != nil {
-			return nil, err
-		}
+		err := sc.Scan(&e.ID, &ts, &e.Item, &e.From, &e.To, &e.Reason)
 		e.TS = time.UnixMilli(ts).UTC()
-		q.Events = append(q.Events, e)
+		return e, err
+	}, `SELECT id, ts, item_key, from_state, to_state, reason FROM queue_events WHERE queue_id=? ORDER BY id DESC LIMIT 300`, id)
+	if err != nil {
+		return nil, err
 	}
-	return q, rows.Err()
+	return q, nil
 }
 
 func (s *Store) queueItems(id string) ([]protocol.QueueItem, error) {
-	rows, err := s.db.Query(`SELECT i.key, i.title, i.url, i.position, i.state, i.blocked_by, i.open_external, i.held, i.closed, i.run_id,
+	items, err := queryAll(s.db, func(sc scanner) (protocol.QueueItem, error) {
+		var it protocol.QueueItem
+		var held, closed int
+		if err := sc.Scan(&it.Key, &it.Title, &it.URL, &it.Position, &it.State, jsonCol(&it.BlockedBy), jsonCol(&it.OpenExternal),
+			&held, &closed, &it.RunID, &it.RunStatus, &it.RunStep, &it.RunWaiting, &it.RunPR); err != nil {
+			return it, err
+		}
+		it.BlockedBy = textutil.NonNil(it.BlockedBy)
+		it.Held, it.Closed = held == 1, closed == 1
+		return it, nil
+	}, `SELECT i.key, i.title, i.url, i.position, i.state, i.blocked_by, i.open_external, i.held, i.closed, i.run_id,
 		COALESCE(r.status,''), COALESCE(r.current_step,''), COALESCE(r.waiting_for,''), COALESCE(r.pr_url,'')
 		FROM queue_items i LEFT JOIN runs r ON r.id = i.run_id
 		WHERE i.queue_id=? ORDER BY i.position, i.key`, id)
-	if err != nil {
-		return nil, err
+	if items == nil && err == nil {
+		items = []protocol.QueueItem{}
 	}
-	defer rows.Close()
-	out := []protocol.QueueItem{}
-	for rows.Next() {
-		var it protocol.QueueItem
-		var bb, oe string
-		var held, closed int
-		if err := rows.Scan(&it.Key, &it.Title, &it.URL, &it.Position, &it.State, &bb, &oe, &held, &closed, &it.RunID,
-			&it.RunStatus, &it.RunStep, &it.RunWaiting, &it.RunPR); err != nil {
-			return nil, err
-		}
-		json.Unmarshal([]byte(bb), &it.BlockedBy)
-		json.Unmarshal([]byte(oe), &it.OpenExternal)
-		if it.BlockedBy == nil {
-			it.BlockedBy = []string{}
-		}
-		it.Held, it.Closed = held == 1, closed == 1
-		out = append(out, it)
-	}
-	return out, rows.Err()
+	return items, err
 }
 
 func (s *Store) ListQueues(project string, all bool) ([]*protocol.Queue, error) {
@@ -198,24 +193,10 @@ func (s *Store) ListQueues(project string, all bool) ([]*protocol.Queue, error) 
 		args = append(args, project)
 	}
 	if !all {
-		q += ` AND state NOT IN ('done','cancelled')`
+		q += ` AND ` + openQueue("state")
 	}
-	q += ` ORDER BY created_at DESC LIMIT 200`
-	rows, err := s.db.Query(q, args...)
+	out, err := queryAll(s.db, scanQueue, q+` ORDER BY created_at DESC LIMIT 200`, args...)
 	if err != nil {
-		return nil, err
-	}
-	var out []*protocol.Queue
-	for rows.Next() {
-		qq, err := scanQueue(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out = append(out, qq)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	for _, qq := range out {
@@ -227,56 +208,34 @@ func (s *Store) ListQueues(project string, all bool) ([]*protocol.Queue, error) 
 }
 
 func (s *Store) OpenQueueTargets(project string) ([]protocol.QueueTarget, error) {
-	rows, err := s.db.Query(`SELECT id, parent_key FROM queues WHERE project=? AND state NOT IN ('done','cancelled') ORDER BY created_at`, project)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []protocol.QueueTarget
-	for rows.Next() {
+	return queryAll(s.db, func(sc scanner) (protocol.QueueTarget, error) {
 		var t protocol.QueueTarget
-		if err := rows.Scan(&t.ID, &t.ParentKey); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+		return t, sc.Scan(&t.ID, &t.ParentKey)
+	}, `SELECT id, parent_key FROM queues WHERE project=? AND `+openQueue("state")+` ORDER BY created_at`, project)
 }
 
 func (s *Store) OpenQueues() (map[string]string, error) {
-	rows, err := s.db.Query(`SELECT id, project FROM queues WHERE state NOT IN ('done','cancelled')`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	type open struct{ id, project string }
+	queues, err := queryAll(s.db, func(sc scanner) (open, error) {
+		var o open
+		return o, sc.Scan(&o.id, &o.project)
+	}, `SELECT id, project FROM queues WHERE `+openQueue("state"))
 	out := map[string]string{}
-	for rows.Next() {
-		var id, p string
-		if err := rows.Scan(&id, &p); err != nil {
-			return nil, err
-		}
-		out[id] = p
+	for _, o := range queues {
+		out[o.id] = o.project
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 func (s *Store) QueuedTaskKeys(project string) (map[string]bool, error) {
-	rows, err := s.db.Query(`SELECT q.parent_key FROM queues q WHERE q.project=? AND q.state NOT IN ('done','cancelled')
+	keys, err := queryAll(s.db, scanString, `SELECT q.parent_key FROM queues q WHERE q.project=? AND `+openQueue("q.state")+`
 		UNION SELECT i.key FROM queue_items i JOIN queues q ON q.id=i.queue_id
-		WHERE q.project=? AND q.state NOT IN ('done','cancelled') AND i.state <> 'removed'`, project, project)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+		WHERE q.project=? AND `+openQueue("q.state")+` AND i.state <> `+lit(queue.ItemRemoved), project, project)
 	out := map[string]bool{}
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			return nil, err
-		}
+	for _, k := range keys {
 		out[k] = true
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 func (s *Store) QueueRefs(runIDs []string) (map[string]*protocol.QueueRef, error) {
@@ -287,28 +246,26 @@ func (s *Store) QueueRefs(runIDs []string) (map[string]*protocol.QueueRef, error
 	var args []any
 	ph := placeholders(runIDs, &args)
 	q := `SELECT x.run_id, q.id, q.parent_key, q.state, x.parent, x.position,
-		(SELECT COUNT(*) FROM queue_items c WHERE c.queue_id=q.id AND c.state<>'removed'),
-		(SELECT COUNT(*) FROM queue_items c WHERE c.queue_id=q.id AND c.state IN ('done','skipped'))
+		(SELECT COUNT(*) FROM queue_items c WHERE c.queue_id=q.id AND c.state<>` + lit(queue.ItemRemoved) + `),
+		(SELECT COUNT(*) FROM queue_items c WHERE c.queue_id=q.id AND ` + in("c.state", queue.FinishedItemStates...) + `)
 		FROM (SELECT run_id, queue_id, 0 AS parent, position FROM queue_items WHERE run_id IN (` + ph + `)
 		      UNION ALL SELECT parent_run, id, 1, 0 FROM queues WHERE parent_run IN (` + ph + `)) x
 		JOIN queues q ON q.id = x.queue_id ORDER BY q.created_at`
-	args = append(args, args...)
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
+	type ref struct {
+		runID string
+		*protocol.QueueRef
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var runID string
+	refs, err := queryAll(s.db, func(sc scanner) (ref, error) {
+		r := ref{QueueRef: &protocol.QueueRef{}}
 		var parent int
-		r := &protocol.QueueRef{}
-		if err := rows.Scan(&runID, &r.ID, &r.ParentKey, &r.State, &parent, &r.Position, &r.Total, &r.Done); err != nil {
-			return nil, err
-		}
+		err := sc.Scan(&r.runID, &r.ID, &r.ParentKey, &r.State, &parent, &r.Position, &r.Total, &r.Done)
 		r.Parent = parent == 1
-		out[runID] = r
+		return r, err
+	}, q, append(args, args...)...)
+	for _, r := range refs {
+		out[r.runID] = r.QueueRef
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 func (s *Store) SyncQueue(id string, snap protocol.QueueSnapshot, cfg QueueConfig) error {
@@ -334,32 +291,23 @@ type queueMeta struct {
 }
 
 func loadQueue(tx *sql.Tx, id string) (*queue.Queue, queueMeta, []*queue.Item, error) {
-	pq, err := scanQueue(tx.QueryRow(`SELECT `+queueCols+` FROM queues WHERE id=?`, id))
+	pq, err := queryOne(tx, scanQueue, `SELECT `+queueCols+` FROM queues WHERE id=?`, id)
 	if err != nil {
 		return nil, queueMeta{}, nil, err
 	}
 	q := &queue.Queue{ID: pq.ID, Project: pq.Project, ParentKey: pq.ParentKey, State: pq.State, Problem: pq.Problem}
-	rows, err := tx.Query(`SELECT key, position, state, task_json, blocked_by, open_external, held, closed, run_id
-		FROM queue_items WHERE queue_id=? ORDER BY position, key`, id)
-	if err != nil {
-		return nil, queueMeta{}, nil, err
-	}
-	defer rows.Close()
-	var items []*queue.Item
-	for rows.Next() {
+	items, err := queryAll(tx, func(sc scanner) (*queue.Item, error) {
 		it := &queue.Item{}
-		var tj, bb, oe string
 		var held, closed int
-		if err := rows.Scan(&it.Key, &it.Position, &it.State, &tj, &bb, &oe, &held, &closed, &it.RunID); err != nil {
-			return nil, queueMeta{}, nil, err
+		if err := sc.Scan(&it.Key, &it.Position, &it.State, jsonCol(&it.Task), jsonCol(&it.BlockedBy), jsonCol(&it.OpenExternal),
+			&held, &closed, &it.RunID); err != nil {
+			return nil, err
 		}
-		json.Unmarshal([]byte(tj), &it.Task)
-		json.Unmarshal([]byte(bb), &it.BlockedBy)
-		json.Unmarshal([]byte(oe), &it.OpenExternal)
 		it.Held, it.Closed = held == 1, closed == 1
-		items = append(items, it)
-	}
-	return q, queueMeta{pq.ParentTitle, pq.ParentURL}, items, rows.Err()
+		return it, nil
+	}, `SELECT key, position, state, task_json, blocked_by, open_external, held, closed, run_id
+		FROM queue_items WHERE queue_id=? ORDER BY position, key`, id)
+	return q, queueMeta{pq.ParentTitle, pq.ParentURL}, items, err
 }
 
 func (s *Store) advanceQueue(id string, cfg QueueConfig, act func(*queue.Queue, []*queue.Item) ([]queue.Change, error), snap *protocol.QueueSnapshot) error {
@@ -392,7 +340,7 @@ func (s *Store) advanceQueue(id string, cfg QueueConfig, act func(*queue.Queue, 
 	for _, it := range items {
 		keys[it.Key] = it
 	}
-	now := time.Now().UnixMilli()
+	now := s.now().UnixMilli()
 	synced := int64(0)
 	if snap != nil {
 		facts.Fresh, facts.Children = true, snap.Children
@@ -418,7 +366,7 @@ func (s *Store) advanceQueue(id string, cfg QueueConfig, act func(*queue.Queue, 
 		return err
 	}
 	for _, it := range queue.Startable(q, items) {
-		runID, err := startQueueItem(tx, q, it, cfg, now)
+		runID, err := s.startQueueItem(tx, q, it, cfg, now)
 		if err != nil {
 			return err
 		}
@@ -437,27 +385,25 @@ func (s *Store) advanceQueue(id string, cfg QueueConfig, act func(*queue.Queue, 
 		return err
 	}
 	for _, it := range items {
-		tj, _ := json.Marshal(it.Task)
-		bb, _ := json.Marshal(nonNil(it.BlockedBy))
-		oe, _ := json.Marshal(nonNil(it.OpenExternal))
 		if _, err := tx.Exec(`INSERT INTO queue_items (queue_id, key, position, state, title, url, task_json, blocked_by, open_external, held, closed, run_id, updated_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(queue_id, key) DO UPDATE SET position=excluded.position, state=excluded.state, title=excluded.title,
 			  url=excluded.url, task_json=excluded.task_json, blocked_by=excluded.blocked_by, open_external=excluded.open_external,
 			  held=excluded.held, closed=excluded.closed, run_id=excluded.run_id,
 			  updated_at=CASE WHEN queue_items.state<>excluded.state THEN excluded.updated_at ELSE queue_items.updated_at END`,
-			id, it.Key, it.Position, it.State, it.Task.Title, it.Task.URL, string(tj), string(bb), string(oe),
+			id, it.Key, it.Position, it.State, it.Task.Title, it.Task.URL, jsonCol(it.Task),
+			jsonCol(textutil.NonNil(it.BlockedBy)), jsonCol(textutil.NonNil(it.OpenExternal)),
 			b2i(it.Held), b2i(it.Closed), it.RunID, now); err != nil {
 			return err
 		}
 		if snap != nil && it.RunID != "" {
 			if goos, err := model.RequiredOS(it.Task.Labels); err == nil {
-				res, err := tx.Exec(`UPDATE runs SET requires_os=? WHERE id=? AND status='queued' AND requires_os<>?`, goos, it.RunID, goos)
+				n, err := exec(tx, `UPDATE runs SET requires_os=? WHERE id=? AND status=`+lit(model.StatusQueued)+` AND requires_os<>?`, goos, it.RunID, goos)
 				if err != nil {
 					return err
 				}
-				if n, _ := res.RowsAffected(); n > 0 {
-					if err := recordChange(tx, ChangeRun, it.RunID); err != nil {
+				if n > 0 {
+					if err := s.recordChange(tx, ChangeRun, it.RunID); err != nil {
 						return err
 					}
 				}
@@ -467,17 +413,10 @@ func (s *Store) advanceQueue(id string, cfg QueueConfig, act func(*queue.Queue, 
 	if err := insertQueueEvents(tx, id, now, changes); err != nil {
 		return err
 	}
-	if err := recordChange(tx, ChangeQueue, id); err != nil {
+	if err := s.recordChange(tx, ChangeQueue, id); err != nil {
 		return err
 	}
 	return s.commit(tx)
-}
-
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
 }
 
 func b2i(b bool) int {
@@ -500,24 +439,22 @@ func insertQueueEvents(tx *sql.Tx, id string, now int64, changes []queue.Change)
 func queueRunFacts(tx *sql.Tx, project string, items map[string]*queue.Item) (map[string]queue.Run, error) {
 	out := map[string]queue.Run{}
 	for key, it := range items {
-		var r queue.Run
-		err := tx.QueryRow(`SELECT id, status FROM runs WHERE project=? AND task_key=? AND status IN ('pending','queued','running')
-			ORDER BY created_at DESC LIMIT 1`, project, key).Scan(&r.ID, &r.Status)
-		if errors.Is(err, sql.ErrNoRows) && it != nil && it.RunID != "" {
-			err = tx.QueryRow(`SELECT id, status FROM runs WHERE id=?`, it.RunID).Scan(&r.ID, &r.Status)
+		r, err := activeRunForTask(tx, project, key)
+		if errors.Is(err, ErrNotFound) && it != nil && it.RunID != "" {
+			r, err = getRun(tx, it.RunID)
 		}
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		out[key] = r
+		out[key] = queue.Run{ID: r.ID, Status: r.Status}
 	}
 	return out, nil
 }
 
-func startQueueItem(tx *sql.Tx, q *queue.Queue, it *queue.Item, cfg QueueConfig, now int64) (string, error) {
+func (s *Store) startQueueItem(tx *sql.Tx, q *queue.Queue, it *queue.Item, cfg QueueConfig, now int64) (string, error) {
 	t := it.Task
 	if t.Key == "" {
 		t.Key = it.Key
@@ -526,19 +463,12 @@ func startQueueItem(tx *sql.Tx, q *queue.Queue, it *queue.Item, cfg QueueConfig,
 	if cfg.Route != nil {
 		repo = cfg.Route(t)
 	}
-	tj, _ := json.Marshal(t)
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO seen_tasks (project, task_key, first_seen) VALUES (?,?,?)`, q.Project, t.Key, now); err != nil {
-		return "", err
-	}
-	runID, err := insertRun(tx, q.Project, t.Key, t.Title, t.URL, repo, protocol.StatusQueued, tj)
+	runID, err := s.insertRun(tx, NewRun{Project: q.Project, Task: t, Repo: repo, Status: model.StatusQueued}, false)
 	if err != nil {
-		return "", err
-	}
-	if runID == "" {
-		return "", fmt.Errorf("queue %s: item %s already has an active run", q.ID, t.Key)
+		return "", fmt.Errorf("queue %s: item %s: %w", q.ID, t.Key, err)
 	}
 	msg := fmt.Sprintf("started by queue %s (sub-task %d of %s)", q.ID, it.Position, q.ParentKey)
-	if _, err := tx.Exec(`INSERT INTO events (run_id, ts, step, kind, message) VALUES (?,?,?,?,?)`, runID, now, "", "info", msg); err != nil {
+	if err := s.insertEvent(tx, runID, protocol.Event{TS: time.UnixMilli(now), Kind: protocol.EventInfo, Message: msg}); err != nil {
 		return "", err
 	}
 	return runID, nil

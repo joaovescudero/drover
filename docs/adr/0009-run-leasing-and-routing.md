@@ -29,9 +29,9 @@ OS routing:
 
 Leasing:
 
-- `LeaseYielding` applies the sticky, OS and `Yield` rules in SQL before the
+- `store.Lease` applies the sticky, OS and `Yield` rules in SQL before the
   candidate `LIMIT`, so filtered-out runs cannot starve the others.
-- Stickiness lapses after `stickyFor` offline, or when the worker is in
+- Stickiness lapses after `store.RunSticky` offline, or when the worker is in
   `Yield.Unassigned`.
 - `leaseYield` makes a caller step aside when another online worker serving
   the project (and the run's `requires_os`) has free capacity and fewer active

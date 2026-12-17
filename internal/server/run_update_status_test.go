@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 func TestRunUpdateRejectsInvalidStatus(t *testing.T) {
@@ -31,14 +33,14 @@ func TestRunUpdateRejectsInvalidStatus(t *testing.T) {
 	ts := httptest.NewServer(s.routes())
 	defer ts.Close()
 
-	run, err := s.store.CreateRun("acme", "ACME-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "ACME-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil || run == nil {
 		t.Fatalf("create run: %v", err)
 	}
-	if got, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Hour, nil); err != nil || got == nil || got.ID != run.ID {
+	if got, err := s.store.Lease("w1", "", []string{"acme"}, time.Minute, time.Hour, nil, store.Yield{}); err != nil || got == nil || got.ID != run.ID {
 		t.Fatalf("lease = %+v %v", got, err)
 	}
-	if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "refine", Message: "working"}); err != nil {
+	if err := s.store.UpdateRun(run.ID, "w1", protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "refine", Message: "working"}); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := s.store.GetRun(run.ID)
@@ -62,7 +64,7 @@ func TestRunUpdateRejectsInvalidStatus(t *testing.T) {
 		return resp.StatusCode, out
 	}
 
-	for _, st := range []string{"", protocol.StatusQueued, "bogus", protocol.StatusPending, "Running", " running"} {
+	for _, st := range []string{"", model.StatusQueued, "bogus", model.StatusPending, "Running", " running"} {
 		b, _ := json.Marshal(map[string]string{"status": st, "current_step": "evil", "message": "evil"})
 		code, body := post(string(b))
 		if code != 400 {
@@ -73,7 +75,7 @@ func TestRunUpdateRejectsInvalidStatus(t *testing.T) {
 			t.Fatalf("status %q: error does not name it: %v", st, body)
 		}
 		got, _ := s.store.GetRun(run.ID)
-		if got.Status != protocol.StatusRunning || got.WorkerID != "w1" || got.CurrentStep != before.CurrentStep ||
+		if got.Status != model.StatusRunning || got.WorkerID != "w1" || got.CurrentStep != before.CurrentStep ||
 			got.Message != before.Message || !got.UpdatedAt.Equal(before.UpdatedAt) {
 			t.Fatalf("status %q changed run: %+v", st, got)
 		}
@@ -82,13 +84,13 @@ func TestRunUpdateRejectsInvalidStatus(t *testing.T) {
 	if code, body := post(`{"status":"running","current_step":"implement"}`); code != 204 {
 		t.Fatalf("running: got %d %v", code, body)
 	}
-	if got, _ := s.store.GetRun(run.ID); got.Status != protocol.StatusRunning || got.CurrentStep != "implement" {
+	if got, _ := s.store.GetRun(run.ID); got.Status != model.StatusRunning || got.CurrentStep != "implement" {
 		t.Fatalf("after running: %+v", got)
 	}
 	if code, body := post(`{"status":"succeeded"}`); code != 204 {
 		t.Fatalf("succeeded: got %d %v", code, body)
 	}
-	if got, _ := s.store.GetRun(run.ID); got.Status != protocol.StatusSucceeded {
+	if got, _ := s.store.GetRun(run.ID); got.Status != model.StatusSucceeded {
 		t.Fatalf("after succeeded: %+v", got)
 	}
 }

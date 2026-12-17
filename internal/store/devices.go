@@ -3,13 +3,13 @@ package store
 import (
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-const deviceSchema = `
+var deviceSchema = schema{ddl: `
 CREATE TABLE IF NOT EXISTS device_tokens (
   token TEXT PRIMARY KEY,
   platform TEXT NOT NULL,
@@ -23,16 +23,11 @@ CREATE TABLE IF NOT EXISTS device_tokens (
 );
 CREATE INDEX IF NOT EXISTS device_tokens_kind_run ON device_tokens(kind, run_id);
 CREATE INDEX IF NOT EXISTS device_tokens_last_seen ON device_tokens(last_seen_at);
-`
+`}
 
 type Device struct {
 	Token, Platform, Environment, BundleID, Kind, RunID string
 	CreatedAt, LastSeenAt, LastRegisteredAt             time.Time
-}
-
-func (s *Store) UpsertDevice(d Device, now time.Time) error {
-	_, err := s.ReplaceDevice(d, "", now)
-	return err
 }
 
 func (s *Store) ReplaceDevice(d Device, previous string, now time.Time) (bool, error) {
@@ -41,7 +36,7 @@ func (s *Store) ReplaceDevice(d Device, previous string, now time.Time) (bool, e
 		return false, err
 	}
 	defer tx.Rollback()
-	tok, prev := strings.ToLower(d.Token), strings.ToLower(previous)
+	tok, prev := d.Token, previous
 	created := now.UnixMilli()
 	replaced := false
 	if prev != "" && prev != tok && d.Kind == protocol.DeviceKindLiveActivity {
@@ -69,7 +64,7 @@ func (s *Store) ReplaceDevice(d Device, previous string, now time.Time) (bool, e
 }
 
 func (s *Store) DeleteDevice(token string) (bool, error) {
-	res, err := s.db.Exec(`DELETE FROM device_tokens WHERE token=?`, strings.ToLower(token))
+	res, err := s.db.Exec(`DELETE FROM device_tokens WHERE token=?`, token)
 	if err != nil {
 		return false, err
 	}
@@ -79,7 +74,7 @@ func (s *Store) DeleteDevice(token string) (bool, error) {
 
 func (s *Store) DeleteDeviceIfStale(token string, ts time.Time) (bool, error) {
 	res, err := s.db.Exec(`DELETE FROM device_tokens WHERE token=? AND last_registered_at < ?`,
-		strings.ToLower(token), ts.UnixMilli())
+		token, ts.UnixMilli())
 	if err != nil {
 		return false, err
 	}
@@ -98,17 +93,16 @@ func (s *Store) SweepStaleDevices(before time.Time) (int64, error) {
 func (s *Store) DeleteFinishedLiveActivities(before time.Time) (int64, error) {
 	res, err := s.db.Exec(`DELETE FROM device_tokens WHERE kind=? AND (
 		  run_id NOT IN (SELECT id FROM runs)
-		  OR run_id IN (SELECT id FROM runs WHERE status IN (?,?,?) AND updated_at < ?))`,
-		protocol.DeviceKindLiveActivity,
-		protocol.StatusSucceeded, protocol.StatusFailed, protocol.StatusCancelled, before.UnixMilli())
+		  OR run_id IN (SELECT id FROM runs WHERE `+in("status", model.TerminalStatuses...)+` AND updated_at < ?))`,
+		protocol.DeviceKindLiveActivity, before.UnixMilli())
 	if err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
 }
 
-func (s *Store) ListDevices(kind string) ([]Device, error) {
-	return s.queryDevices(`WHERE ?='' OR kind=?`, kind, kind)
+func (s *Store) ListDevices(kind, bundleID string) ([]Device, error) {
+	return s.queryDevices(`WHERE kind=? AND bundle_id=?`, kind, bundleID)
 }
 
 func (s *Store) ListLiveActivitiesCreatedBefore(t time.Time) ([]Device, error) {
@@ -116,21 +110,12 @@ func (s *Store) ListLiveActivitiesCreatedBefore(t time.Time) ([]Device, error) {
 }
 
 func (s *Store) queryDevices(where string, args ...any) ([]Device, error) {
-	rows, err := s.db.Query(`SELECT token, platform, environment, bundle_id, kind, run_id, created_at, last_seen_at, last_registered_at
-		FROM device_tokens `+where+` ORDER BY created_at, token`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Device
-	for rows.Next() {
+	return queryAll(s.db, func(sc scanner) (Device, error) {
 		var d Device
 		var created, seen, registered int64
-		if err := rows.Scan(&d.Token, &d.Platform, &d.Environment, &d.BundleID, &d.Kind, &d.RunID, &created, &seen, &registered); err != nil {
-			return nil, err
-		}
+		err := sc.Scan(&d.Token, &d.Platform, &d.Environment, &d.BundleID, &d.Kind, &d.RunID, &created, &seen, &registered)
 		d.CreatedAt, d.LastSeenAt, d.LastRegisteredAt = time.UnixMilli(created), time.UnixMilli(seen), time.UnixMilli(registered)
-		out = append(out, d)
-	}
-	return out, rows.Err()
+		return d, err
+	}, `SELECT token, platform, environment, bundle_id, kind, run_id, created_at, last_seen_at, last_registered_at
+		FROM device_tokens `+where+` ORDER BY created_at, token`, args...)
 }

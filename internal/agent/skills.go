@@ -13,23 +13,26 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/fsutil"
 	"github.com/joaovescudero/drover/internal/skillsrc"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
 type Extras struct {
-	Skills      []Skill
+	Skills      []config.Skill
 	MCPServers  map[string]config.MCPServer
 	SkillsCache string
 }
 
-type Skill struct {
+type resolvedSkill struct {
 	Name, Description, Body string
 	Dir                     string
-	Source                  *config.SkillSource
 }
 
-const stampFile = ".drover-source"
+const (
+	managedFile = ".drover-managed.json"
+	stampFile   = ".drover-source"
+)
 
 type SkillSourceError struct {
 	Entry string
@@ -50,65 +53,48 @@ func cachedOnly(_ context.Context, root, _ string, src config.SkillSource) ([]sk
 	return nil, errNotCached
 }
 
-func ProjectSkillsCache(l workspace.Layout) string { return filepath.Join(l.Root, "skills-src") }
-
 func HasSkillSources(p *config.Project, ex Extras) bool {
-	for _, s := range p.Skills {
-		if s.Source != nil && !s.Disabled {
-			return true
-		}
-	}
-	for _, s := range ex.Skills {
-		if s.Source != nil {
-			return true
-		}
-	}
-	return false
+	has := func(s config.Skill) bool { return s.Source != nil && !s.Disabled }
+	return slices.ContainsFunc(p.Skills, has) || slices.ContainsFunc(ex.Skills, has)
 }
 
 func SyncSkills(ctx context.Context, p *config.Project, layout workspace.Layout, ex Extras, resolve SkillResolver, warn func(string)) error {
-	if p.AI.Provider != "claude-code" {
+	if p.AI.Provider != config.ProviderClaudeCode {
 		return nil
 	}
-	skills, err := mergeSkills(ctx, ex, p.Skills, ProjectSkillsCache(layout), resolve, warn)
+	skills, err := mergeSkills(ctx, p.Skills, ex, layout.SkillsSrc(), resolve, warn)
 	if err != nil {
 		return err
 	}
-	keep := func(list []config.SkillSource) map[string]bool {
+	keep := func(list []config.Skill, disabled bool) map[string]bool {
 		m := map[string]bool{}
 		for _, s := range list {
-			m[skillsrc.Key(s)] = true
+			if s.Source != nil && (disabled || !s.Disabled) {
+				m[skillsrc.Key(*s.Source)] = true
+			}
 		}
 		return m
 	}
-	var own, host []config.SkillSource
-	for _, s := range p.Skills {
-		if s.Source != nil {
-			own = append(own, *s.Source)
-		}
-	}
-	for _, s := range ex.Skills {
-		if s.Source != nil {
-			host = append(host, *s.Source)
-		}
-	}
-	skillsrc.Prune(ProjectSkillsCache(layout), keep(own), time.Hour)
+	skillsrc.Prune(layout.SkillsSrc(), keep(p.Skills, true), time.Hour)
 	if ex.SkillsCache != "" {
-		skillsrc.Prune(ex.SkillsCache, keep(host), time.Hour)
+		skillsrc.Prune(ex.SkillsCache, keep(ex.Skills, false), time.Hour)
 	}
-	if err := installSkills(claudeConfigDir(p, layout), skills); err != nil {
+	if err := installSkills(ConfigDir(p.AI, layout), skills); err != nil {
 		return fmt.Errorf("install skills: %w", err)
 	}
 	return nil
 }
 
-func mergeSkills(ctx context.Context, ex Extras, project []config.Skill, projectCache string, resolve SkillResolver, warn func(string)) ([]Skill, error) {
-	var out []Skill
+func mergeSkills(ctx context.Context, project []config.Skill, host Extras, projectCache string, resolve SkillResolver, warn func(string)) ([]resolvedSkill, error) {
+	var out []resolvedSkill
 	from := map[string]string{}
-	add := func(owner string, entries []Skill, root string) error {
+	add := func(owner string, entries []config.Skill, root string) error {
 		mine := map[string]bool{}
 		for _, e := range entries {
-			got := []Skill{e}
+			if e.Disabled {
+				continue
+			}
+			got := []resolvedSkill{{Name: e.Name, Description: e.Description, Body: e.Body}}
 			if e.Source != nil {
 				if root == "" {
 					continue
@@ -122,7 +108,7 @@ func mergeSkills(ctx context.Context, ex Extras, project []config.Skill, project
 				}
 				got = got[:0]
 				for _, s := range ss {
-					got = append(got, Skill{Name: s.Name, Dir: s.Dir})
+					got = append(got, resolvedSkill{Name: s.Name, Dir: s.Dir})
 				}
 			}
 			for _, s := range got {
@@ -138,26 +124,18 @@ func mergeSkills(ctx context.Context, ex Extras, project []config.Skill, project
 		}
 		return nil
 	}
-	var own []Skill
-	for _, s := range project {
-		if !s.Disabled {
-			own = append(own, Skill{Name: s.Name, Description: s.Description, Body: s.Body, Source: s.Source})
-		}
-	}
-	if err := add("project", own, projectCache); err != nil {
+	if err := add("project", project, projectCache); err != nil {
 		return nil, err
 	}
-	if err := add("host", ex.Skills, ex.SkillsCache); err != nil {
+	if err := add("host", host.Skills, host.SkillsCache); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-const managedFile = ".drover-managed.json"
-
 var skillsMu sync.Mutex
 
-func installSkills(cfgDir string, skills []Skill) error {
+func installSkills(cfgDir string, skills []resolvedSkill) error {
 	skillsMu.Lock()
 	defer skillsMu.Unlock()
 	root := filepath.Join(cfgDir, "skills")
@@ -198,7 +176,7 @@ func installSkills(cfgDir string, skills []Skill) error {
 		}
 		desc, _ := json.Marshal(s.Description)
 		body := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n%s\n", s.Name, desc, strings.TrimSpace(s.Body))
-		if err := writeFileAtomic(filepath.Join(dir, "SKILL.md"), []byte(body)); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(dir, "SKILL.md"), []byte(body), 0o600); err != nil {
 			return err
 		}
 		now = append(now, s.Name)
@@ -209,7 +187,7 @@ func installSkills(cfgDir string, skills []Skill) error {
 		}
 	}
 	b, _ := json.Marshal(now)
-	return writeFileAtomic(filepath.Join(root, managedFile), b)
+	return fsutil.WriteFileAtomic(filepath.Join(root, managedFile), b, 0o600)
 }
 
 func installTree(root, name, src string) error {
@@ -230,20 +208,4 @@ func installTree(root, name, src string) error {
 		return err
 	}
 	return os.Rename(t, dir)
-}
-
-func writeFileAtomic(path string, b []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/client"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
@@ -28,11 +29,9 @@ func TestFinalizeRetries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rs := newResultServer(t, "/api/worker/runs/r1/update", tc.codes...)
 			lb := &logBuf{}
-			rep := newReporter(client.New(rs.srv.URL, strings.Repeat("t", 20)), "r1")
-			rep.log = slog.New(slog.NewTextHandler(lb, nil))
-			rep.backoff = time.Millisecond
-			rep.redact = func(s string) string { return strings.ReplaceAll(s, "sekret", "***") }
-			rep.finalize(protocol.StatusFailed, "boom sekret", failureInfo{kind: protocol.FailureTask})
+			redact := func(s string) string { return strings.ReplaceAll(s, "sekret", "***") }
+			rep := newReporter(client.New(rs.srv.URL, strings.Repeat("t", 20)), "r1", redact, slog.New(slog.NewTextHandler(lb, nil)), time.Millisecond)
+			rep.finalize(model.StatusFailed, "boom sekret", failureInfo{kind: protocol.FailureTask})
 			rep.Close()
 			if got := rs.count(); got != tc.calls {
 				t.Fatalf("calls = %d, want %d; log:\n%s", got, tc.calls, lb)
@@ -44,7 +43,7 @@ func TestFinalizeRetries(t *testing.T) {
 				if err := json.Unmarshal(b, &u); err != nil {
 					t.Fatal(err)
 				}
-				if u.Status != protocol.StatusFailed || u.Message != "boom ***" || u.FailureKind != protocol.FailureTask {
+				if u.Status != model.StatusFailed || u.Message != "boom ***" || u.FailureKind != protocol.FailureTask {
 					t.Fatalf("sent update = %+v", u)
 				}
 			}

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -68,18 +69,20 @@ repos: [{name: app, type: github, owner: o, repo: r, token: secret:T}]
 	}
 }
 
-func TestApprovalChangesToValidated(t *testing.T) {
-	var wf Workflow
-	raw := "steps:\n  - {id: refine, type: log}\n  - {id: gate, type: approval, with: {changes_to: nope}}\n"
-	if err := strictUnmarshal([]byte(raw), &wf); err != nil {
-		t.Fatal(err)
-	}
-	if err := wf.Validate(nil); err == nil || !strings.Contains(err.Error(), `changes_to unknown step "nope"`) {
-		t.Fatalf("validate: %v", err)
-	}
-	wf.Steps[1].With["changes_to"] = "refine"
-	if err := wf.Validate(nil); err != nil {
-		t.Fatal(err)
+func TestWithJumpsValidated(t *testing.T) {
+	for typ, key := range withJumps {
+		var wf Workflow
+		raw := "steps:\n  - {id: refine, type: log}\n  - {id: gate, type: " + typ + ", with: {" + key + ": nope}}\n"
+		if err := strictUnmarshal([]byte(raw), &wf); err != nil {
+			t.Fatal(err)
+		}
+		if err := wf.Validate(nil); err == nil || !strings.Contains(err.Error(), key+` unknown step "nope"`) {
+			t.Fatalf("%s: validate: %v", typ, err)
+		}
+		wf.Steps[1].With[key] = "refine"
+		if err := wf.Validate(nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -169,6 +172,18 @@ func TestProjectDefaultsIsolateHome(t *testing.T) {
 	p = &Project{ID: "p", Isolation: IsolationConfig{Home: "real"}}
 	applyProjectDefaults(p)
 	if p.Isolation.Home != "real" {
-		t.Errorf("explicit real overridden: %q", p.Isolation.Home)
+		t.Errorf("explicit real overridden: %q", p.Isolation.Home) 
+	}
+}
+
+func TestStepTypesDocumented(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/workflow.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for typ := range KnownStepTypes {
+		if !strings.Contains(string(doc), "`"+typ+"`") {
+			t.Errorf("step type %s is not described in docs/workflow.md", typ)
+		}
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"strconv"
 	"testing"
-	"time"
 )
 
 func TestKeepAwakeStartsAndStopsCaffeinate(t *testing.T) {
@@ -28,10 +27,9 @@ func TestKeepAwakeStartsAndStopsCaffeinate(t *testing.T) {
 		t.Fatal("started a second caffeinate")
 	}
 	k.set(false, log)
-	time.Sleep(100 * time.Millisecond)
-	if err := exec.Command("kill", "-0", itoa(cmd.Process.Pid)).Run(); err == nil {
-		t.Fatal("caffeinate still running")
-	}
+	waitCond(t, "caffeinate to exit", func() bool {
+		return exec.Command("kill", "-0", itoa(cmd.Process.Pid)).Run() != nil
+	})
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }

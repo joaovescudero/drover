@@ -37,18 +37,29 @@ Deduplication and loops:
   concurrent occurrences never produce two reports.
 - Failures of runs created from an error report only bump the original
   (`BumpErrorReportFor`, `AntiLoop`) and never open a new report.
-  `hWorkerErrors` drops failures of `error_reports` operations.
 
 On the worker (`errTracker`):
 
-- Config and bundle errors are reported at once (`immediate`). Other failures
-  are reported once per streak, after `repeatCount` consecutive failures or
-  `repeatFor`.
-- Errors that `isNetErr` classifies as network (DNS, dial, reset, timeout, EOF)
+- Bundle and project-dir errors are reported at once (`errTracker.fail`).
+  Other failures (`failErr`) are reported once per streak, after `repeatCount`
+  consecutive failures or `repeatFor`.
+- Errors that `httpapi.IsNetwork` classifies as network (DNS, dial, reset, timeout, EOF)
   are reported only after `netRepeatFor` (30 minutes) of continuous failure.
   The latest error of a streak decides which rule applies.
+- The network classification is by error type only (`errors.Is` /
+  `errors.As` on `net.Error`, `*net.OpError`, `*net.DNSError`, EOF and
+  deadline errors), never by message text. An error that lost its type is
+  treated as non-network, which shows where the type is lost instead of
+  hiding it. Text matching of network phrases is left to the engine's
+  `transientPatterns`, whose input is subprocess output with no type.
 - Reports wait in a bounded queue (`errQueueMax`, oldest dropped) and are
-  flushed on the next successful heartbeat.
+  flushed on the next successful heartbeat. A batch the server rejects, with
+  any status code, goes back to the queue; reports are never dropped because
+  of the status code, only when newer reports push them out of the queue.
+  `/api/worker/errors` has existed since the first release, so there is no
+  compatibility path for a control plane without it. A permanently rejected
+  batch (for example 400 or 413) stays queued until `errQueueMax` newer
+  reports replace it.
 - A failure to send reports is never itself reported.
 
 ## Consequences

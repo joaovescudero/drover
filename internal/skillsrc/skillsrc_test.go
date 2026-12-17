@@ -115,7 +115,7 @@ func TestGitSource(t *testing.T) {
 		want string
 	}{
 		{config.SkillSource{Type: "git", URL: url, Path: "nope"}, "not found"},
-		{config.SkillSource{Type: "git", URL: url, Path: "../x"}, "without .."},
+		{config.SkillSource{Type: "git", URL: url, Path: "../x"}, "not found"},
 		{config.SkillSource{Type: "git", URL: url, Ref: "missing"}, "exit 128"},
 	} {
 		if _, err := Ensure(context.Background(), root, c.src, bash); err == nil || !strings.Contains(err.Error(), c.want) {

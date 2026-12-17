@@ -21,12 +21,19 @@ Readings:
   means only `Status` is known.
 - The 5-hour and 7-day readings are kept apart. The 7-day value is the maximum
   over the `seven_day*` variants (`IsSevenDay`).
-- `agent.ParseRateLimit` reads Claude Code's `rate_limit_event`:
+- `agent.parseRateLimit` reads Claude Code's `rate_limit_event`:
   `unifiedWindows` with utilization supersede top-level fields, a top-level
   7-day value competes with the variants, and a rejected 7-day variant without
   utilization still marks the window rejected. Headless/API-key mode reports
-  only status and reset. Its shape is pinned by a verbatim fixture from a real
-  CLI version in the agent tests.
+  only status and reset. Both the top-level `utilization` and every
+  `unifiedWindows.*.utilization` are 0-1 fractions of the window used (they
+  come from the `anthropic-ratelimit-unified-*-utilization` headers), and are
+  multiplied by 100 into `model.Usage` percentages with no guessing from the
+  value's size. Values above 1 are real and mean the window ran past its cap,
+  so they read as more than 100% and trip the configured caps. The unit was
+  checked against the SDK schema shipped in Claude Code 2.1.341. Its shape is
+  pinned by a verbatim fixture from a real CLI version in the agent tests;
+  the over-cap and top-level fixtures there are built from the schema.
 - Quota exhaustion is detected from a rejected event or known limit texts
   (`quotaText`), because the CLI can report it as a `success` result with
   `is_error`. It surfaces as `agent.QuotaError`: neither the work's fault nor
@@ -41,13 +48,14 @@ Gating with `ai.quota`:
 
 - `quota.Evaluate` blocks only when a cap is configured: a window at or above
   its cap, or a window the provider marked `rejected`. With no caps
-  (`Caps.Zero`) nothing blocks, and an unknown quota never blocks. This is the
+  (`Caps.Zero`) nothing blocks, and an unknown usage % never blocks. This is the
   opposite of the autopilot guard ([ADR 12](0012-autopilot-cycles.md)).
 - `window` falls back to the legacy `Usage.Pct/ResetsAt/Window` fields when the
-  reading names that window, and treats a window past `ResetsAt` (or older than
-  `StaleAfter` without a reset) as 0%.
+  reading names that window, and treats a window past `ResetsAt` (or no longer
+  `Usage.Fresh`, 5 h, without a reset) as 0%.
 - The USD budget (`Budget.Active`) applies only to logins without any %
-  reading.
+  reading. If the 24-hour spend cannot be read (`SpentUnknown`), an active
+  budget blocks.
 - `Caps.Min` (used by `subscriptionCaps`) combines the projects on one
   subscription per field as the smallest positive value; 0 means unset.
 - `quotaStates` excludes blocked subscriptions from leasing while their runs

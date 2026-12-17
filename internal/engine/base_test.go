@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/model"
-	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 const baseProject = `
@@ -87,7 +86,7 @@ func TestRefineSetsRunBase(t *testing.T) {
 	var prompts []string
 	e, rep, _ := setup(t, refineBaseFlow, map[string]string{"project.yaml": baseProject}, fv, baseAgent(t, "release/1.0", &prompts))
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if e.State.Base != "release/1.0" || fv.pr.Base != "release/1.0" {
@@ -107,7 +106,7 @@ func TestRefineBaseNotAllowed(t *testing.T) {
 	var prompts []string
 	e, rep, _ := setup(t, refineBaseFlow, map[string]string{"project.yaml": baseProject}, fv, baseAgent(t, "hotfix/x", &prompts))
 	status, _ := e.Execute(context.Background())
-	if status != protocol.StatusFailed {
+	if status != model.StatusFailed {
 		t.Fatalf("status=%s\n%s", status, strings.Join(rep.events, "\n"))
 	}
 	if !strings.Contains(strings.Join(rep.events, "\n"), `cannot move the run to base "hotfix/x"`) {
@@ -141,7 +140,7 @@ func TestRetargetedPRMovesRun(t *testing.T) {
 		}
 	}()
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if e.State.Base != "release/1.0" {
@@ -149,9 +148,6 @@ func TestRetargetedPRMovesRun(t *testing.T) {
 	}
 	if got := filesOn(t, origin, e.State.Branch); got != "README.md feature.txt release.txt" {
 		t.Errorf("branch files = %q, want the release's plus feature.txt (no main-only.txt)", got)
-	}
-	if !strings.Contains(strings.Join(rep.events, "\n"), "force-pushed") {
-		t.Errorf("no force push event:\n%s", strings.Join(rep.events, "\n"))
 	}
 	if head := headOf(origin, e.State.Branch); !strings.HasPrefix(head, e.State.LastPushSHA) || e.State.LastPushSHA == "" {
 		t.Errorf("LastPushSHA %q, origin head %q", e.State.LastPushSHA, head)
@@ -180,12 +176,14 @@ func TestRetargetMovesByMergeWhenReplayConflicts(t *testing.T) {
 	}
 	flow := strings.Replace(refineBaseFlow, `with: {prompt: "refine", output: json, set_base: true}`, `with: {prompt: "refine", output: json}`, 1)
 	e, rep, _ := setup(t, flow, map[string]string{"project.yaml": baseProject}, fv, ag)
+	retargeted := make(chan string, 1)
 	go func() {
 		for {
 			time.Sleep(5 * time.Millisecond)
 			fv.mu.Lock()
 			if fv.pr != nil {
 				fv.pr.Base = "release/1.0"
+				retargeted <- headOf(origin, fv.pr.Branch)
 				fv.mu.Unlock()
 				return
 			}
@@ -194,21 +192,54 @@ func TestRetargetMovesByMergeWhenReplayConflicts(t *testing.T) {
 	}()
 	status, err := e.Execute(context.Background())
 	events := strings.Join(rep.events, "\n")
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, events)
 	}
 	if e.State.Base != "release/1.0" || fv.pr.Base != "release/1.0" {
 		t.Errorf("state base %q, PR base %q; want release/1.0", e.State.Base, fv.pr.Base)
 	}
-	if !strings.Contains(events, "moving it by merge") || !strings.Contains(events, "merged release/1.0 into") {
-		t.Errorf("no merge fallback events:\n%s", events)
+	pushed := <-retargeted
+	head := headOf(origin, e.State.Branch)
+	if pushed == "" || head == pushed || !isAncestor(origin, pushed, head) {
+		t.Errorf("branch on origin not fast-forwarded with the merge: was %q, now %q\n%s", pushed, head, events)
 	}
-	if strings.Contains(events, "force-pushed") {
-		t.Errorf("history rewritten:\n%s", events)
+	if e.State.LastPushSHA == "" || !strings.HasPrefix(head, e.State.LastPushSHA) {
+		t.Errorf("LastPushSHA %q, origin head %q", e.State.LastPushSHA, head)
+	}
+	merges, _ := exec.Command("git", "-C", origin, "rev-list", "--merges", pushed+".."+head).Output()
+	if !isAncestor(origin, "release/1.0", head) || len(strings.TrimSpace(string(merges))) == 0 {
+		t.Errorf("release/1.0 not merged into the pushed branch\n%s", events)
 	}
 	for _, f := range []string{"feature.txt", "main-only.txt", "release.txt"} {
 		if _, err := os.Stat(filepath.Join(e.State.Dir, f)); err != nil {
 			t.Errorf("%s missing after the merge: %v", f, err)
 		}
+	}
+}
+
+func TestNoCodeCheckedAgainstRunBase(t *testing.T) {
+	origin := newOriginWithRelease(t)
+	fv := &fakeVCS{origin: origin}
+	ag := &fakeAgent{}
+	ag.act = func(dir, prompt string) string {
+		return "```json\n{\"base_branch\": \"release/1.0\", \"no_code\": true, \"reason\": \"already fixed there\"}\n```"
+	}
+	flow := `
+steps:
+  - {id: prepare, type: workspace.prepare}
+  - id: refine
+    type: agent
+    with: {prompt: "refine", output: json, set_base: true}
+    on_no_code: done
+  - {id: push, type: git.commit_push}
+  - {id: done, type: log, with: {message: "ok"}, next: end}
+`
+	e, rep, _ := setup(t, flow, map[string]string{"project.yaml": baseProject}, fv, ag)
+	status, err := e.Execute(context.Background())
+	if err != nil || status != model.StatusSucceeded {
+		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
+	}
+	if _, pushed := e.State.Steps["push"]; pushed {
+		t.Errorf("push ran: no_code did not route to on_no_code")
 	}
 }

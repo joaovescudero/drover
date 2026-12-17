@@ -5,55 +5,51 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 func leaseTo(t *testing.T, s *Store, id, workerID string) {
 	t.Helper()
-	now := time.Now()
-	res, err := s.db.Exec(`UPDATE runs SET status='running', waiting_for='', worker_id=?, lease_until=?, updated_at=? WHERE id=? AND status='queued'`,
-		workerID, now.Add(time.Minute).UnixMilli(), now.UnixMilli(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		t.Fatalf("lease %s: run not queued", id)
+	got, err := s.Lease(workerID, "", []string{"acme"}, time.Minute, 0, nil, Yield{})
+	if err != nil || got == nil || got.ID != id {
+		t.Fatalf("lease %s = %+v, %v", id, got, err)
 	}
 }
 
 func TestSetStatusCAS(t *testing.T) {
 	s := openTest(t)
-	idle := []string{protocol.StatusPending, protocol.StatusQueued}
+	idle := []string{model.StatusPending, model.StatusQueued}
 
-	p, err := s.CreateRun("acme", "A-1", "t", "", "", protocol.StatusPending, nil)
+	p, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusPending})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetStatus(p.ID, []string{protocol.StatusPending}, protocol.StatusQueued, "", ""); err != nil {
+	if err := s.SetStatus(p.ID, []string{model.StatusPending}, model.StatusQueued, ""); err != nil {
 		t.Fatalf("pending->queued: %v", err)
 	}
-	if got, _ := s.GetRun(p.ID); got.Status != protocol.StatusQueued {
+	if got, _ := s.GetRun(p.ID); got.Status != model.StatusQueued {
 		t.Fatalf("status = %s", got.Status)
 	}
 
 	leaseTo(t, s, p.ID, "w1")
 	before, _ := s.GetRun(p.ID)
-	if err := s.SetStatus(p.ID, idle, protocol.StatusCancelled, "x", "cancelled"); !errors.Is(err, ErrConflict) {
+	if err := s.SetStatus(p.ID, idle, model.StatusCancelled, "cancelled"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflict err = %v", err)
 	}
 	after, _ := s.GetRun(p.ID)
-	if after.Status != protocol.StatusRunning || after.WorkerID != "w1" || after.StartStep != before.StartStep || after.Message != before.Message {
+	if after.Status != model.StatusRunning || after.WorkerID != "w1" || after.StartStep != before.StartStep || after.Message != before.Message {
 		t.Fatalf("row changed: before %+v after %+v", before, after)
 	}
 
-	if err := s.SetStatus("nope", idle, protocol.StatusCancelled, "", ""); !errors.Is(err, ErrNotFound) {
+	if err := s.SetStatus("nope", idle, model.StatusCancelled, ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("not found err = %v", err)
 	}
 }
 
 func TestRetryAtomic(t *testing.T) {
 	s := openTest(t)
-	r, err := s.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +63,11 @@ func TestRetryAtomic(t *testing.T) {
 	if c, _ := s.Control(r.ID); !c.Cancelled {
 		t.Fatal("failed retry cleared the cancel flag")
 	}
-	if got, _ := s.GetRun(r.ID); got.Status != protocol.StatusRunning || got.StartStep != "" {
+	if got, _ := s.GetRun(r.ID); got.Status != model.StatusRunning || got.StartStep != "" {
 		t.Fatalf("after failed retry: %+v", got)
 	}
 
-	if err := s.UpdateRun(r.ID, "w1", protocol.RunUpdate{Status: protocol.StatusCancelled}); err != nil {
+	if err := s.UpdateRun(r.ID, "w1", protocol.RunUpdate{Status: model.StatusCancelled}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.RetryRun(r.ID, "build"); err != nil {
@@ -80,10 +76,27 @@ func TestRetryAtomic(t *testing.T) {
 	if c, _ := s.Control(r.ID); c.Cancelled {
 		t.Fatal("retry kept the cancel flag")
 	}
-	if got, _ := s.GetRun(r.ID); got.Status != protocol.StatusQueued || got.StartStep != "build" || got.Message != "retry" {
+	if got, _ := s.GetRun(r.ID); got.Status != model.StatusQueued || got.StartStep != "build" || got.Message != "retry" {
 		t.Fatalf("after retry: %+v", got)
 	}
 	if _, err := s.RetryRun("nope", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("retry unknown err = %v", err)
+	}
+}
+
+func TestCancelOnlyWhileRunning(t *testing.T) {
+	s := openTest(t)
+	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusFailed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Cancel(r.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("cancel finished run: %v", err)
+	}
+	if c, err := s.Control(r.ID); err != nil || c.Cancelled {
+		t.Fatalf("finished run got a cancel: %+v %v", c, err)
+	}
+	if err := s.Cancel("nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cancel missing run: %v", err)
 	}
 }

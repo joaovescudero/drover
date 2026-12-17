@@ -6,17 +6,19 @@ import (
 	"time"
 )
 
+const DefaultGrace = 10 * time.Second
+
 var pending sync.Map
 
 func Configure(cmd *exec.Cmd, grace time.Duration) {
 	Set(cmd)
 	cmd.WaitDelay = grace
 	cmd.Cancel = func() error {
-		err := Term(cmd)
+		err := term(cmd)
 		pending.Store(cmd, struct{}{})
 		time.AfterFunc(grace, func() {
 			if _, ok := pending.LoadAndDelete(cmd); ok {
-				_ = Kill(cmd)
+				_ = kill(cmd)
 			}
 		})
 		return err
@@ -26,8 +28,21 @@ func Configure(cmd *exec.Cmd, grace time.Duration) {
 func KillPending() {
 	pending.Range(func(k, _ any) bool {
 		if _, ok := pending.LoadAndDelete(k); ok {
-			_ = Kill(k.(*exec.Cmd))
+			_ = kill(k.(*exec.Cmd))
 		}
 		return true
 	})
+}
+
+func Stop(cmd *exec.Cmd, done <-chan struct{}, grace time.Duration) {
+	_ = term(cmd)
+	select {
+	case <-done:
+	case <-time.After(grace):
+	}
+	_ = kill(cmd)
+	select {
+	case <-done:
+	case <-time.After(grace):
+	}
 }

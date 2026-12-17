@@ -14,11 +14,13 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/buildinfo"
+	"github.com/joaovescudero/drover/internal/fsutil"
 	"github.com/joaovescudero/drover/internal/procgroup"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const (
@@ -73,49 +75,22 @@ func newUpdater(w *Worker) *updater {
 	if p, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = p
 	}
-	sha, _, err := fileSHA(exe)
+	sha, _, err := fsutil.FileSHA256(exe)
 	if err != nil {
 		w.log.Warn("self-update off: cannot hash executable", "path", exe, "err", err)
 		return nil
 	}
 	u := &updater{w: w, exe: exe, selfSHA: sha, file: filepath.Join(w.cfg.DataDir, "update.json"),
-		now: time.Now, rename: os.Rename, exec: syscall.Exec, exit: os.Exit}
-	if w.Exec != nil {
-		u.exec = w.Exec
-	}
-	if w.Exit != nil {
-		u.exit = w.Exit
-	}
+		now: time.Now, rename: os.Rename, exec: w.Exec, exit: w.Exit}
 	if b, err := os.ReadFile(u.file); err == nil {
 		json.Unmarshal(b, &u.rec)
 	}
 	if u.rec.Target != "" && u.rec.Target == sha {
-		w.log.Info("worker binary updated", "version", Version, "sha256", short(sha))
+		w.log.Info("worker binary updated", "version", buildinfo.Version(), "sha256", textutil.ShortSHA(sha))
 		u.rec = updateRecord{}
 		os.Remove(u.file)
 	}
 	return u
-}
-
-func fileSHA(path string) (string, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", 0, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return "", 0, err
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
-}
-
-func short(sha string) string {
-	if len(sha) > 12 {
-		return sha[:12]
-	}
-	return sha
 }
 
 func (u *updater) isDraining() bool { return u != nil && u.draining.Load() }
@@ -179,9 +154,9 @@ func (u *updater) offer(ctx context.Context, up *protocol.WorkerUpdate) {
 		u.st.Force = true
 		u.rec.Attempts, u.rec.RetryAt = 0, time.Time{}
 		u.save()
-		u.w.log.Info("self-update forced from the server", "target", short(up.SHA256))
+		u.w.log.Info("self-update forced from the server", "target", textutil.ShortSHA(up.SHA256))
 	}
-	if !u.force && !u.w.wantsAutoUpdate() {
+	if !u.force && !u.w.config().AutoUpdate {
 		u.abortLocked()
 		return
 	}
@@ -242,19 +217,23 @@ func (u *updater) fail(target, code string, err error) {
 	}
 	u.force = false
 	u.st.Force = false
+	u.countAttemptLocked(target, code, err.Error())
+	u.failedLocked()
+	if u.rec.Attempts >= updateMaxAttempts {
+		u.w.log.Error("self-update failed; giving up on this binary", "target", textutil.ShortSHA(target), "attempts", u.rec.Attempts, "err", err)
+	} else {
+		u.w.log.Warn("self-update failed; will retry", "target", textutil.ShortSHA(target), "attempt", u.rec.Attempts, "retry_at", u.rec.RetryAt, "err", err)
+	}
+}
+
+func (u *updater) countAttemptLocked(target, code, msg string) {
 	if u.rec.Target != target {
 		u.rec = updateRecord{Target: target}
 	}
 	u.rec.Attempts++
-	u.rec.Code, u.rec.Error = code, err.Error()
+	u.rec.Code, u.rec.Error = code, msg
 	u.rec.RetryAt = u.now().Add(updateBackoff[min(u.rec.Attempts, len(updateBackoff))-1])
 	u.save()
-	u.failedLocked()
-	if u.rec.Attempts >= updateMaxAttempts {
-		u.w.log.Error("self-update failed; giving up on this binary", "target", short(target), "attempts", u.rec.Attempts, "err", err)
-	} else {
-		u.w.log.Warn("self-update failed; will retry", "target", short(target), "attempt", u.rec.Attempts, "retry_at", u.rec.RetryAt, "err", err)
-	}
 }
 
 func (u *updater) stopped() {
@@ -268,7 +247,7 @@ func (u *updater) run(ctx context.Context, target, version string) {
 		u.stopped()
 		return
 	}
-	u.w.log.Info("self-update: downloading", "version", version, "target", short(target))
+	u.w.log.Info("self-update: downloading", "version", version, "target", textutil.ShortSHA(target))
 	tmp, code, err := u.download(ctx, target)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -289,11 +268,11 @@ func (u *updater) run(ctx context.Context, target, version string) {
 	u.draining.Store(true)
 	u.mu.Unlock()
 	u.w.cancelLease()
-	u.w.log.Info("self-update: downloaded; draining (no new work) until nothing executes", "target", short(target))
+	u.w.log.Info("self-update: downloaded; draining (no new work) until nothing executes", "target", textutil.ShortSHA(target))
 	t := time.NewTicker(updatePoll)
 	defer t.Stop()
 	for {
-		n := u.w.pendingWork()
+		n := u.w.workload().pending()
 		u.mu.Lock()
 		force := u.force
 		if u.st.Target == target {
@@ -307,7 +286,7 @@ func (u *updater) run(ctx context.Context, target, version string) {
 		case <-ctx.Done():
 			os.Remove(tmp)
 			u.stopped()
-			u.w.log.Info("self-update: cancelled", "target", short(target))
+			u.w.log.Info("self-update: cancelled", "target", textutil.ShortSHA(target))
 			return
 		case <-t.C:
 		}
@@ -338,7 +317,7 @@ func (u *updater) download(ctx context.Context, target string) (string, string, 
 		return "", protocol.UpdateErrDownload, fmt.Errorf("download: %w", err)
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != target {
-		return "", protocol.UpdateErrSHA, fmt.Errorf("sha256 mismatch: got %s, want %s", short(got), short(target))
+		return "", protocol.UpdateErrSHA, fmt.Errorf("sha256 mismatch: got %s, want %s", textutil.ShortSHA(got), textutil.ShortSHA(target))
 	}
 	if err := f.Chmod(0o755); err != nil {
 		return "", protocol.UpdateErrApply, err
@@ -371,15 +350,11 @@ func (u *updater) apply(ctx context.Context, target, tmp string) {
 		return
 	}
 	u.mu.Lock()
-	u.rec.Target = target
-	u.rec.Attempts++
-	u.rec.RetryAt = u.now().Add(updateBackoff[min(u.rec.Attempts, len(updateBackoff))-1])
-	u.rec.Code, u.rec.Error = protocol.UpdateErrApply, "the new binary did not start"
-	u.save()
+	u.countAttemptLocked(target, protocol.UpdateErrApply, "the new binary did not start")
 	done := make(chan struct{})
 	u.applied = done
 	u.mu.Unlock()
-	u.w.log.Info("self-update: restarting into the new binary", "target", short(target), "forced", force, "path", u.exe)
+	u.w.log.Info("self-update: restarting into the new binary", "target", textutil.ShortSHA(target), "forced", force, "path", u.exe)
 	u.w.stopForExec(updateStopWait)
 	err := u.exec(u.exe, os.Args, os.Environ())
 	if err != nil {
@@ -396,46 +371,6 @@ func (u *updater) applying() chan struct{} {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.applied
-}
-
-func (w *Worker) wantsAutoUpdate() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if a := w.settings.AutoUpdate; a != nil {
-		return *a
-	}
-	return w.cfg.AutoUpdate == nil || *w.cfg.AutoUpdate
-}
-
-func (w *Worker) pendingWork() int {
-	w.mu.Lock()
-	var reps []*reporter
-	n := len(w.cycles) + len(w.pinging)
-	for id := range w.active {
-		if r := w.reps[id]; r != nil {
-			reps = append(reps, r)
-		} else {
-			n++
-		}
-	}
-	w.mu.Unlock()
-	for _, r := range reps {
-		r.mu.Lock()
-		if r.last.WaitingFor == "" {
-			n++
-		}
-		r.mu.Unlock()
-	}
-	if w.ingestBusy.Load() {
-		n++
-	}
-	if w.closeBusy.Load() {
-		n++
-	}
-	if n == 0 {
-		n = w.slots.busy()
-	}
-	return n
 }
 
 func (w *Worker) cancelLease() {
@@ -457,13 +392,7 @@ func (w *Worker) stopForExec(d time.Duration) {
 		stop()
 	}
 	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		w.mu.Lock()
-		n := len(w.active) + len(w.cycles)
-		w.mu.Unlock()
-		if n == 0 && !w.ingestBusy.Load() && !w.closeBusy.Load() {
-			break
-		}
+	for time.Now().Before(deadline) && w.workload().running() > 0 {
 		time.Sleep(100 * time.Millisecond)
 	}
 	procgroup.KillPending()

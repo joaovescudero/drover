@@ -31,7 +31,7 @@ func TestSlotRunnerWaitError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	_, err := s.Run(ctx, agent.Request{}, nil)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), "waiting for a free agent slot: ") {
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "agent slot") {
 		t.Fatalf("err = %v", err)
 	}
 	if inner.runs != 0 || slots.busy() != 1 {

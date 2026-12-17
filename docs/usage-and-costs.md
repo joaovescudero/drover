@@ -19,6 +19,14 @@ ai:
   subscription: { id: acme-max, monthly_usd: 200 }  # id: projects on the same login share it (default: the project id)
 ```
 
+All projects sharing an `ai.subscription.id` must declare the same
+`monthly_usd`, or set it in just one of them (0/absent means "not set" and
+takes the others' value). When they declare different values, drover logs a
+warning, shows it on each affected project (`subscription_warning` in
+`GET /api/projects`), sends one `subscription_fee` error report per project
+after `config_grace`, and the usage report uses the largest value, listing the
+declared values in `fee_conflict`. The projects keep running normally.
+
 The worker records each agent call (per step and per model) and sends it with
 the run update or the autopilot cycle result. Runs and cycles
 prior to this show up with only the total cost, without tokens, step or model.
@@ -85,7 +93,7 @@ ai:
 - Waiting on the configured ceiling does not have the 8h limit of exhausted quota: a
   7-day window can take days. With no known reset, it re-evaluates every 30s.
 - The US$/day budget only applies when the login does not report %: it holds until the
-  oldest spend leaves the rolling 24h window.
+  oldest spend leaves the rolling 24h window. If the 24h spend cannot be read, the budget holds.
 - `status: rejected` on a window is still a real exhaustion; with
   `ai.quota` configured it also holds leases. `allowed_warning` does not
   hold normal runs (only the autopilot).

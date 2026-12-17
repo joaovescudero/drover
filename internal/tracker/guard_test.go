@@ -10,8 +10,14 @@ import (
 )
 
 type spyTracker struct {
-	None
+	none
 	calls []string
+}
+
+type ghSpy struct{ *spyTracker }
+
+func (ghSpy) splitTransition(to string) []transitionPart {
+	return (&GitHubIssues{}).splitTransition(to)
 }
 
 func (s *spyTracker) Transition(_ context.Context, k, to string) error {
@@ -40,7 +46,7 @@ func TestGuardPolicy(t *testing.T) {
 	rec := func(kind, what, content string) { kept = append(kept, kind+":"+content) }
 
 	spy := &spyTracker{}
-	g := Guard(spy, config.TrackerConfig{Type: "github_issues"}, config.ExternalWrites{Mode: "internal", TaskStatus: yes()}, rec)
+	g := Guard(ghSpy{spy}, config.ExternalWrites{Mode: "internal", TaskStatus: yes()}, rec)
 	g.Transition(ctx, "1", "label:in-progress,-label:ai-agent,close")
 	g.Comment(ctx, "1", "questions")
 	title := "T"
@@ -51,12 +57,12 @@ func TestGuardPolicy(t *testing.T) {
 	if got := strings.Join(spy.calls, "|"); got != "transition close" {
 		t.Errorf("sent = %s", got)
 	}
-	if got := strings.Join(kept, "|"); got != "task_labels:label:in-progress|task_labels:-label:ai-agent|task_comments:questions|task_fields:title: T\n\n" {
+	if got := strings.Join(kept, "|"); got != "task_labels:label:in-progress|task_labels:-label:ai-agent|task_comments:questions|task_fields:title: T\n\n|task_create:" {
 		t.Errorf("kept = %q", got)
 	}
 
 	spy, kept = &spyTracker{}, nil
-	g = Guard(spy, config.TrackerConfig{Type: "jira"}, config.ExternalWrites{TaskLabels: no()}, rec)
+	g = Guard(spy, config.ExternalWrites{TaskLabels: no()}, rec)
 	g.Transition(ctx, "H-1", "In Progress")
 	g.Create(ctx, model.TaskDraft{Labels: []string{"ai-agent"}})
 	if got := strings.Join(spy.calls, "|"); got != "transition In Progress|create labels=" {
@@ -64,7 +70,7 @@ func TestGuardPolicy(t *testing.T) {
 	}
 
 	spy, kept = &spyTracker{}, nil
-	g = Guard(spy, config.TrackerConfig{Type: "jira"}, config.ExternalWrites{Mode: "internal"}, rec)
+	g = Guard(spy, config.ExternalWrites{Mode: "internal"}, rec)
 	g.Transition(ctx, "H-1", "Done")
 	if len(spy.calls) != 0 || len(kept) != 1 {
 		t.Errorf("sent=%v kept=%v", spy.calls, kept)
@@ -78,5 +84,27 @@ func TestPolicySummary(t *testing.T) {
 	}
 	if !(config.ExternalWrites{}).Allow(config.WriteTaskFields) {
 		t.Error("default must allow")
+	}
+}
+
+func TestGuardForwardsRelationsOnly(t *testing.T) {
+	if _, ok := Guard(&spyTracker{}, config.ExternalWrites{}, nil).(Relations); ok {
+		t.Error("a tracker without Relations must not gain it through Guard")
+	}
+	if _, ok := Guard(&Jira{}, config.ExternalWrites{}, nil).(Relations); !ok {
+		t.Error("Guard must keep Relations")
+	}
+}
+
+func TestInternalTracker(t *testing.T) {
+	var kept []string
+	tr := Internal(model.Task{Key: "IN-1", Title: "T"}, func(kind, what, content string) { kept = append(kept, kind) })
+	if got, _ := tr.Get(context.Background(), "other"); got.Key != "IN-1" || got.Title != "T" {
+		t.Errorf("get = %+v", got)
+	}
+	tr.Comment(context.Background(), "IN-1", "x")
+	tr.Transition(context.Background(), "IN-1", "Done")
+	if strings.Join(kept, ",") != "task_comments,task_status" {
+		t.Errorf("kept = %v", kept)
 	}
 }

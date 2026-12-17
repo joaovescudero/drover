@@ -1,4 +1,4 @@
-package main
+package buildinfo
 
 import (
 	"runtime/debug"
@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestResolveVersion(t *testing.T) {
+func TestResolve(t *testing.T) {
 	vcs := func(rev, modified string) *debug.BuildInfo {
 		return &debug.BuildInfo{
 			Main: debug.Module{Version: "(devel)"},
@@ -35,15 +35,15 @@ func TestResolveVersion(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := resolveVersion(c.ldflags, c.bi, c.ok); got != c.want {
-				t.Fatalf("resolveVersion() = %q, want %q", got, c.want)
+			if got := resolve(c.ldflags, c.bi, c.ok); got != c.want {
+				t.Fatalf("resolve() = %q, want %q", got, c.want)
 			}
 		})
 	}
 }
 
-func TestVersionString(t *testing.T) {
-	s := versionString()
+func TestString(t *testing.T) {
+	s := String()
 	if !strings.HasPrefix(s, "drover ") || !strings.Contains(s, "/") || strings.Contains(s, "\n") {
 		t.Fatalf("unexpected version string %q", s)
 	}

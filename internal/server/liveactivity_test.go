@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/push"
 	"github.com/joaovescudero/drover/internal/store"
@@ -89,7 +90,7 @@ func (e *pushEnv) laDevice(tok, run string, at time.Time) {
 	e.t.Helper()
 	d := store.Device{Token: tok, Platform: "ios", Environment: "sandbox", BundleID: pushBundle,
 		Kind: protocol.DeviceKindLiveActivity, RunID: run}
-	if err := e.s.store.UpsertDevice(d, at); err != nil {
+	if _, err := e.s.store.ReplaceDevice(d, "", at); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -120,7 +121,7 @@ func TestLiveActivityDispatch(t *testing.T) {
 	}
 	checkHeaders(t, reqs[0], "5", time.Hour)
 
-	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "coding"})
+	e.update(run.ID, protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "implement", Message: "coding"})
 	j, reqs = e.nextLA()
 	if j.event != push.LAEventUpdate || len(reqs) != 1 || reqs[0].token != "aa01" || reqs[0].env != "sandbox" {
 		t.Fatalf("step: %s, %d requests", j.event, len(reqs))
@@ -136,7 +137,7 @@ func TestLiveActivityDispatch(t *testing.T) {
 		t.Fatalf("timestamp %v", b.Timestamp)
 	}
 
-	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "still coding"})
+	e.update(run.ID, protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "implement", Message: "still coding"})
 	e.expectNoLA()
 
 	e.update(run.ID, waiting("gate", "approval", 1))
@@ -149,10 +150,9 @@ func TestLiveActivityDispatch(t *testing.T) {
 	if n, err := e.s.store.RequeueExpired(); err != nil || n != 0 {
 		t.Fatalf("requeue before expiry: %d %v", n, err)
 	}
-	if err := e.s.store.RenewLeases("w1", []string{run.ID}, time.Millisecond); err != nil {
+	if err := e.s.store.RenewLeases("w1", []string{run.ID}, -time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(20 * time.Millisecond)
 	if n, err := e.s.store.RequeueExpired(); err != nil || n != 1 {
 		t.Fatalf("requeue: %d %v", n, err)
 	}
@@ -217,7 +217,7 @@ func TestLiveActivityPreviousToken(t *testing.T) {
 	if _, reqs := e.nextLA(); len(reqs) != 1 || reqs[0].token != "bb02" {
 		t.Fatalf("after replace: %v", reqs)
 	}
-	ds, _ := e.s.store.ListDevices(protocol.DeviceKindLiveActivity)
+	ds, _ := e.s.store.ListDevices(protocol.DeviceKindLiveActivity, pushBundle)
 	if len(ds) != 1 || ds[0].Token != "bb02" || !ds[0].CreatedAt.Equal(old) {
 		t.Fatalf("tokens: %+v", ds)
 	}
@@ -226,14 +226,14 @@ func TestLiveActivityPreviousToken(t *testing.T) {
 func TestLiveActivityExpiry(t *testing.T) {
 	e := newPushEnv(t)
 	run := e.leased("A-1")
-	e.update(run.ID, protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement"})
+	e.update(run.ID, protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "implement"})
 	e.settleLA()
 	now := time.Now()
 	old := now.Add(-laMaxAge - time.Minute)
 	e.laDevice("aa01", run.ID, old)
 	e.laDevice("bb02", run.ID, now.Add(-laMaxAge+time.Minute))
 	pts := store.Device{Token: "cc03", Platform: "ios", Environment: "sandbox", BundleID: pushBundle, Kind: protocol.DeviceKindPushToStart}
-	if err := e.s.store.UpsertDevice(pts, old); err != nil {
+	if _, err := e.s.store.ReplaceDevice(pts, "", old); err != nil {
 		t.Fatal(err)
 	}
 	e.s.expireLiveActivities(now)
@@ -263,17 +263,17 @@ func TestLiveActivityExpiry(t *testing.T) {
 
 func TestLiveActivityPushOff(t *testing.T) {
 	e := newAdminStatusEnv(t)
-	run, err := e.s.store.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := store.Device{Token: "aa01", Platform: "ios", Environment: "sandbox", BundleID: "com.example.app",
 		Kind: protocol.DeviceKindLiveActivity, RunID: run.ID}
-	if err := e.s.store.UpsertDevice(d, time.Now().Add(-9*time.Hour)); err != nil {
+	if _, err := e.s.store.ReplaceDevice(d, "", time.Now().Add(-9*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	e.s.expireLiveActivities(time.Now())
-	if ds, _ := e.s.store.ListDevices(""); len(ds) != 1 {
+	if ds, _ := appDevices(e.s.store); len(ds) != 1 {
 		t.Fatalf("tokens: %+v", ds)
 	}
 }

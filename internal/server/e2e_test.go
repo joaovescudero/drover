@@ -10,15 +10,19 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/client"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/worker"
 )
+
+var anyStatus = slices.Concat(model.ActiveStatuses, model.TerminalStatuses)
 
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
@@ -96,25 +100,38 @@ steps:
 		return detail{}
 	}
 	d := waitFor("approval", func(d detail) bool { return d.ApprovalKey != "" })
-	if d.Run.WorkerID != "w1" || d.ApprovalKey != "gate#1" || d.Run.Status != protocol.StatusRunning {
+	if d.Run.WorkerID != "w1" || d.ApprovalKey != "gate#1" || d.Run.Status != model.StatusRunning {
 		t.Fatalf("unexpected run: %+v key=%s", d.Run, d.ApprovalKey)
 	}
 	if _, err := admin.Do(ctx, "POST", "/api/runs/"+run.ID+"/decision", protocol.Decision{Approved: true, Comment: "ship"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	d = waitFor("success", func(d detail) bool { return d.Run.Status == protocol.StatusSucceeded })
+	d = waitFor("success", func(d detail) bool { return d.Run.Status == model.StatusSucceeded })
 	if !strings.Contains(string(d.Run.State), `"feedback":"ship"`) {
 		t.Fatalf("state missing feedback: %s", d.Run.State)
 	}
-	var evs []protocol.Event
-	time.Sleep(1500 * time.Millisecond)
-	admin.Do(ctx, "GET", "/api/runs/"+run.ID+"/events", nil, &evs)
-	var all []string
-	for _, e := range evs {
-		all = append(all, e.Message)
+	wantEvents := []string{"leased by worker w1", "working on ACME-9", "gate#1 approved: ship"}
+	var joined string
+	hasAll := func() bool {
+		var evs []protocol.Event
+		admin.Do(ctx, "GET", "/api/runs/"+run.ID+"/events", nil, &evs)
+		var all []string
+		for _, e := range evs {
+			all = append(all, e.Message)
+		}
+		joined = strings.Join(all, "\n")
+		for _, want := range wantEvents {
+			if !strings.Contains(joined, want) {
+				return false
+			}
+		}
+		return true
 	}
-	joined := strings.Join(all, "\n")
-	for _, want := range []string{"leased by worker w1", "working on ACME-9", "gate#1 approved: ship"} {
+	deadline := time.Now().Add(10 * time.Second)
+	for !hasAll() && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	for _, want := range wantEvents {
 		if !strings.Contains(joined, want) {
 			t.Errorf("events missing %q:\n%s", want, joined)
 		}
@@ -211,7 +228,7 @@ steps:
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.TitleAgent = titleAgent("Title: \"Add dark theme to the app\".")
+	w.QuickAgent = titleAgent("Title: \"Add dark theme to the app\".")
 	go w.Run(ctx)
 
 	admin := client.New(ts.URL, adminTok)
@@ -270,12 +287,12 @@ steps:
 	}
 	for time.Now().Before(deadline) {
 		admin.Do(ctx, "GET", "/api/runs/"+runID, nil, &d)
-		if protocol.Terminal(d.Run.Status) {
+		if model.Terminal(d.Run.Status) {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if d.Run.Status != protocol.StatusSucceeded {
+	if d.Run.Status != model.StatusSucceeded {
 		t.Fatalf("run = %+v", d.Run)
 	}
 	if !strings.Contains(string(d.Run.State), `"origin":"ingest"`) {
@@ -331,7 +348,7 @@ steps:
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w, _ := worker.New(&worker.Config{Server: ts.URL, Token: "osenv:T_WK3", Name: "wk", DataDir: filepath.Join(root, "wk")}, log)
-	w.TitleAgent = titleAgent("")
+	w.QuickAgent = titleAgent("")
 	go w.Run(ctx)
 	admin := client.New(ts.URL, adminTok)
 	admin.Do(ctx, "POST", "/api/ingest", protocol.CreateIngestRequest{Project: "secret", Briefing: "Confidential feature"}, nil)
@@ -364,12 +381,12 @@ steps:
 	admin.Do(ctx, "POST", "/api/runs/"+in.RunID+"/decision", protocol.Decision{Approved: true, Answers: []string{"all"}}, nil)
 	for time.Now().Before(deadline) {
 		admin.Do(ctx, "GET", "/api/runs/"+in.RunID, nil, &d)
-		if protocol.Terminal(d.Run.Status) {
+		if model.Terminal(d.Run.Status) {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if d.Run.Status != protocol.StatusSucceeded {
+	if d.Run.Status != model.StatusSucceeded {
 		t.Fatalf("run = %+v", d.Run)
 	}
 	st := string(d.Run.State)
@@ -378,4 +395,9 @@ steps:
 			t.Errorf("state missing %s: %s", want, st)
 		}
 	}
+}
+
+func advanceClock(s *Server, d time.Duration) {
+	prev := s.opts.now
+	s.opts.now = func() time.Time { return prev().Add(d) }
 }

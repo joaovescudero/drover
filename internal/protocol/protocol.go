@@ -9,23 +9,6 @@ import (
 	"github.com/joaovescudero/drover/internal/quota"
 )
 
-const (
-	StatusPending   = "pending"
-	StatusQueued    = "queued"
-	StatusRunning   = "running"
-	StatusSucceeded = "succeeded"
-	StatusFailed    = "failed"
-	StatusCancelled = "cancelled"
-)
-
-func Terminal(s string) bool {
-	return s == StatusSucceeded || s == StatusFailed || s == StatusCancelled
-}
-
-func WorkerReportable(s string) bool {
-	return s == StatusRunning || Terminal(s)
-}
-
 type Run struct {
 	ID            string          `json:"id"`
 	Project       string          `json:"project"`
@@ -62,7 +45,7 @@ type Event struct {
 	RunID   string    `json:"run_id"`
 	TS      time.Time `json:"ts"`
 	Step    string    `json:"step"`
-	Kind    string    `json:"kind"` // info | step | agent | tool | error | warn
+	Kind    string    `json:"kind"`
 	Message string    `json:"message"`
 }
 
@@ -101,7 +84,11 @@ type Worker struct {
 	AutoUpdate    bool           `json:"auto_update"`
 	ServerVersion string         `json:"server_version,omitempty"`
 	ServerSHA256  string         `json:"server_sha256,omitempty"`
+	Source        string         `json:"source,omitempty"`
+	Revoked       bool           `json:"revoked,omitempty"`
 }
+
+const WorkerSourcePaired = "paired"
 
 const (
 	WorkerUpdated  = "up_to_date"
@@ -114,7 +101,6 @@ const (
 )
 
 const (
-	UpdateIdle        = ""
 	UpdateDownloading = "downloading"
 	UpdateDraining    = "draining"
 	UpdateApplying    = "applying"
@@ -199,9 +185,16 @@ type WorkerSettings struct {
 	UpdatedAt  time.Time                   `json:"updated_at,omitempty"`
 }
 
+func (s WorkerSettings) Empty() bool {
+	return s.Capacity == nil && s.AgentSlots == nil && s.KeepAwake == nil && s.AutoUpdate == nil &&
+		s.Projects == nil && len(s.Skills) == 0 && len(s.MCPServers) == 0
+}
+
 type Skill = config.Skill
 
 type ProjectSettings = config.ProjectSettings
+
+const HeartbeatInterval = 10 * time.Second
 
 type HeartbeatRequest struct {
 	Hostname        string                  `json:"hostname"`
@@ -254,6 +247,7 @@ type PingStatus struct {
 }
 
 type HeartbeatResponse struct {
+	Worker     string                   `json:"worker"`
 	Projects   map[string]string        `json:"projects"`
 	Intake     []string                 `json:"intake"`
 	Ingest     bool                     `json:"ingest"`
@@ -268,6 +262,8 @@ type HeartbeatResponse struct {
 	Quota      map[string]*quota.State  `json:"quota,omitempty"`
 	QuotaSubs  map[string]string        `json:"quota_subs,omitempty"`
 }
+
+const LeaseLongPoll = 20 * time.Second
 
 type LeaseRequest struct {
 	Projects []string `json:"projects"`
@@ -307,18 +303,36 @@ const (
 
 const (
 	SourceInbox       = "inbox"
-	SourceErrorReport = "error_report"
-	SourceAutopilot   = "autopilot"
+	SourceErrorReport = model.OriginErrorReport
+	SourceAutopilot   = model.OriginAutopilot
+)
+
+const SourceManual = "manual"
+
+const (
+	IngestPending    = "pending"
+	IngestProcessing = "processing"
+	IngestDone       = "done"
+	IngestFailed     = "failed"
+	IngestRunFailed  = "run_failed"
+)
+
+type ProcessErrorKind string
+
+const (
+	ProcessErrorProcess ProcessErrorKind = "process"
+	ProcessErrorIngest  ProcessErrorKind = "ingest"
 )
 
 type ProcessError struct {
-	Kind    string    `json:"kind"`
-	Project string    `json:"project,omitempty"`
-	Op      string    `json:"op"`
-	Message string    `json:"message"`
-	Count   int       `json:"count"`
-	FirstAt time.Time `json:"first_at"`
-	LastAt  time.Time `json:"last_at"`
+	Kind     ProcessErrorKind `json:"kind"`
+	Project  string           `json:"project,omitempty"`
+	Op       string           `json:"op"`
+	IngestID string           `json:"ingest_id,omitempty"`
+	Message  string           `json:"message"`
+	Count    int              `json:"count"`
+	FirstAt  time.Time        `json:"first_at"`
+	LastAt   time.Time        `json:"last_at"`
 }
 
 type Control struct {
@@ -327,29 +341,30 @@ type Control struct {
 }
 
 type ProjectInfo struct {
-	ID              string               `json:"id"`
-	Name            string               `json:"name"`
-	Version         string               `json:"version"`
-	Error           string               `json:"error,omitempty"`
-	Tracker         string               `json:"tracker"`
-	Repos           []string             `json:"repos"`
-	Hosts           []string             `json:"hosts"`
-	Provider        string               `json:"provider"`
-	MCPServers      []string             `json:"mcp_servers,omitempty"`
-	Workflow        []config.Step        `json:"workflow"`
-	Counts          map[string]int       `json:"counts"`
-	Ingest          bool                 `json:"ingest"`
-	Autopilot       bool                 `json:"autopilot"`
-	ExternalWrites  map[string]bool      `json:"external_writes"`
-	CloseTransition string               `json:"close_transition,omitempty"`
-	Extra           map[string]string    `json:"extra,omitempty"`
-	Settings        ProjectSettings      `json:"settings"`
-	Base            *ProjectConfigFields `json:"base,omitempty"`
-	Effective       *ProjectConfigFields `json:"effective,omitempty"`
-	Ping            *PingStatus          `json:"ping,omitempty"`
-	Quota           *quota.State         `json:"quota,omitempty"`
-	Source          string               `json:"source,omitempty"`
-	Conflict        string               `json:"conflict,omitempty"`
+	ID                  string               `json:"id"`
+	Name                string               `json:"name"`
+	Version             string               `json:"version"`
+	Error               string               `json:"error,omitempty"`
+	Tracker             string               `json:"tracker"`
+	Repos               []string             `json:"repos"`
+	Hosts               []string             `json:"hosts"`
+	Provider            string               `json:"provider"`
+	MCPServers          []string             `json:"mcp_servers,omitempty"`
+	Workflow            []config.Step        `json:"workflow"`
+	Counts              map[string]int       `json:"counts"`
+	Ingest              bool                 `json:"ingest"`
+	Autopilot           bool                 `json:"autopilot"`
+	ExternalWrites      map[string]bool      `json:"external_writes"`
+	CloseTransition     string               `json:"close_transition,omitempty"`
+	Extra               map[string]string    `json:"extra,omitempty"`
+	Settings            ProjectSettings      `json:"settings"`
+	Base                *ProjectConfigFields `json:"base,omitempty"`
+	Effective           *ProjectConfigFields `json:"effective,omitempty"`
+	Ping                *PingStatus          `json:"ping,omitempty"`
+	Quota               *quota.State         `json:"quota,omitempty"`
+	Source              string               `json:"source,omitempty"`
+	Conflict            string               `json:"conflict,omitempty"`
+	SubscriptionWarning string               `json:"subscription_warning,omitempty"`
 }
 
 const (
@@ -387,11 +402,11 @@ type ProjectConfigFields struct {
 }
 
 type ProjectAIFields struct {
-	Model         string             `json:"model"`
-	FallbackModel string             `json:"fallback_model"`
-	Timeout       config.Duration    `json:"timeout"`
-	Ping          config.PingConfig  `json:"ping"`
-	Quota         config.QuotaConfig `json:"quota"`
+	Model         string            `json:"model"`
+	FallbackModel string            `json:"fallback_model"`
+	Timeout       config.Duration   `json:"timeout"`
+	Ping          config.PingConfig `json:"ping"`
+	Quota         quota.Caps        `json:"quota"`
 }
 
 type ProjectIngestFields struct {
@@ -403,43 +418,6 @@ type ProjectIngestFields struct {
 type ProjectAutopilotFields struct {
 	Enabled bool `json:"enabled"`
 	config.AutopilotLimits
-}
-
-func pingFields(c *config.PingConfig) config.PingConfig {
-	out := config.PingConfig{TZ: "UTC", Times: []string{}}
-	if c != nil {
-		out.Enabled, out.TZ = c.Enabled, c.TZ
-		out.Times = append(out.Times, c.Times...)
-		if out.TZ == "" {
-			out.TZ = "UTC"
-		}
-	}
-	skip := c.SkipActive()
-	out.SkipIfActive = &skip
-	return out
-}
-
-func quotaFields(c *config.QuotaConfig) config.QuotaConfig {
-	if c == nil {
-		return config.QuotaConfig{}
-	}
-	return *c
-}
-
-func ProjectFields(p *config.Project) *ProjectConfigFields {
-	f := &ProjectConfigFields{
-		Hosts:          append([]string{}, p.Hosts...),
-		AI:             ProjectAIFields{p.AI.Model, p.AI.FallbackModel, p.AI.Timeout, pingFields(p.AI.Ping), quotaFields(p.AI.Quota)},
-		Intake:         p.Intake,
-		Ingest:         ProjectIngestFields{p.Ingest.Enabled, p.Ingest.StartRun, p.Ingest.ReviewSpecEnabled()},
-		Autopilot:      ProjectAutopilotFields{p.Autopilot.Enabled, p.Autopilot.Limits()},
-		ExternalWrites: p.ExternalWrites,
-		MCPServers:     p.AI.MCPServers,
-	}
-	for _, s := range p.Skills {
-		f.Skills = append(f.Skills, s.Name)
-	}
-	return f
 }
 
 type CreateRunRequest struct {
@@ -457,6 +435,7 @@ type RetryFailedRequest struct {
 	IDs     []string `json:"ids,omitempty"`
 	Project string   `json:"project,omitempty"`
 	Source  string   `json:"source,omitempty"`
+	DryRun  bool     `json:"dry_run,omitempty"`
 }
 
 type RetrySkip struct {
@@ -467,9 +446,12 @@ type RetrySkip struct {
 type RetryFailedResponse struct {
 	Retried []string    `json:"retried"`
 	Skipped []RetrySkip `json:"skipped"`
+	Runs    []*Run      `json:"runs,omitempty"`
 }
 
 const MaxRetryFailedIDs = 1000
+
+const WorkerOnlineWindow = 45 * time.Second
 
 type CloseRequest struct {
 	Comment string `json:"comment,omitempty"`
@@ -477,7 +459,6 @@ type CloseRequest struct {
 }
 
 const (
-	CloseNone       = ""
 	ClosePending    = "pending"
 	CloseProcessing = "processing"
 	CloseDone       = "done"
@@ -498,14 +479,6 @@ const (
 	CloseStepPRClosed    = "pr_closed"
 )
 
-type Note struct {
-	At      time.Time `json:"at"`
-	Step    string    `json:"step"`
-	Kind    string    `json:"kind"`
-	What    string    `json:"what"`
-	Content string    `json:"content"`
-}
-
 type CloseResult struct {
 	OK    bool     `json:"ok"`
 	Error string   `json:"error,omitempty"`
@@ -518,8 +491,8 @@ type SetRepoRequest struct {
 }
 
 type LeaseResponse struct {
-	Run  *Run            `json:"run"`
-	Task json.RawMessage `json:"task"`
+	Run  *Run        `json:"run"`
+	Task *model.Task `json:"task"`
 }
 
 type Ingest struct {
@@ -531,7 +504,8 @@ type Ingest struct {
 	Source         string    `json:"source"`
 	Repo           string    `json:"repo,omitempty"`
 	TitleAuto      bool      `json:"title_auto,omitempty"`
-	Status         string    `json:"status"` // pending | processing | done | failed | run_failed
+	InternalKey    string    `json:"internal_key,omitempty"`
+	Status         string    `json:"status"`
 	WorkerID       string    `json:"worker_id"`
 	TaskKey        string    `json:"task_key"`
 	TaskURL        string    `json:"task_url"`
@@ -542,6 +516,8 @@ type Ingest struct {
 	ReportCount    int       `json:"report_count,omitempty"`
 	ReportProjects []string  `json:"report_projects,omitempty"`
 }
+
+const MaxTitleRunes = 80
 
 type CreateIngestRequest struct {
 	Project  string   `json:"project"`
@@ -564,6 +540,7 @@ const (
 )
 
 const (
+	ReasonDisabled     = "disabled"
 	ReasonPaused       = "paused"
 	ReasonRunning      = "running"
 	ReasonWaitingTasks = "waiting_tasks"
@@ -583,6 +560,14 @@ type AutopilotFinding struct {
 	Outcome     string `json:"outcome,omitempty"`
 	IngestID    string `json:"ingest_id,omitempty"`
 }
+
+const (
+	OutcomeCreated   = "created"
+	OutcomeDuplicate = "duplicate"
+	OutcomeInvalid   = "invalid"
+	OutcomeOverLimit = "over_limit"
+	OutcomeBlocked   = "blocked"
+)
 
 type AutopilotTask struct {
 	Title     string `json:"title"`
@@ -643,7 +628,7 @@ type AutopilotStatus struct {
 	Today        int                    `json:"today"`
 	Limits       config.AutopilotLimits `json:"limits"`
 	YAMLLimits   config.AutopilotLimits `json:"yaml_limits"`
-	Sources      map[string]string      `json:"sources"` // limit -> yaml | override
+	Sources      map[string]string      `json:"sources"`
 	Cycles       []*AutopilotCycle      `json:"cycles"`
 }
 
@@ -725,11 +710,12 @@ type UsageTask struct {
 }
 
 type UsageSubscription struct {
-	ID         string   `json:"id"`
-	Projects   []string `json:"projects"`
-	MonthlyUSD float64  `json:"monthly_usd"`
-	FeeUSD     float64  `json:"fee_usd"`
-	CostUSD    float64  `json:"cost_usd"`
+	ID          string    `json:"id"`
+	Projects    []string  `json:"projects"`
+	MonthlyUSD  float64   `json:"monthly_usd"`
+	FeeUSD      float64   `json:"fee_usd"`
+	CostUSD     float64   `json:"cost_usd"`
+	FeeConflict []float64 `json:"fee_conflict,omitempty"`
 }
 
 type UsageOptions struct {
@@ -829,4 +815,94 @@ type DeviceRegistration struct {
 	Kind          string `json:"kind,omitempty"`
 	RunID         string `json:"run_id,omitempty"`
 	PreviousToken string `json:"previous_token,omitempty"`
+}
+
+type BundleResponse struct {
+	Version string            `json:"version"`
+	Files   map[string]string `json:"files"`
+}
+
+type IntakeResponse struct {
+	Created int `json:"created"`
+}
+
+type IDResponse struct {
+	ID string `json:"id"`
+}
+
+type RunDetail struct {
+	Run             *Run             `json:"run"`
+	Control         Control          `json:"control"`
+	ApprovalKey     string           `json:"approval_key"`
+	DecisionPending *DecisionPending `json:"decision_pending,omitempty"`
+}
+
+type DecisionPending struct {
+	Key      string    `json:"key"`
+	Approved bool      `json:"approved"`
+	Changes  bool      `json:"changes"`
+	At       time.Time `json:"at"`
+}
+
+type PingQueued struct {
+	Queued bool   `json:"queued"`
+	Worker string `json:"worker"`
+}
+
+const (
+	StreamHello    = "hello"
+	StreamReset    = "reset"
+	StreamProjects = "projects"
+	StreamEvent    = "event"
+	StreamRun      = "run"
+	StreamQueue    = "queue"
+	StreamWorker   = "worker"
+	StreamPairing  = "pairing"
+)
+
+func StepErrorPrefix(stepID string) string { return "step " + stepID + ": " }
+
+type PairingRequest struct {
+	WorkerID string   `json:"worker_id"`
+	Projects []string `json:"projects"`
+	TTL      string   `json:"ttl,omitempty"`
+}
+
+type PairingResponse struct {
+	ID        string    `json:"id"`
+	Code      string    `json:"code"`
+	WorkerID  string    `json:"worker_id"`
+	Projects  []string  `json:"projects"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+const (
+	PairingPending   = "pending"
+	PairingUsed      = "used"
+	PairingExpired   = "expired"
+	PairingCancelled = "cancelled"
+)
+
+type PairingInfo struct {
+	ID        string     `json:"id"`
+	WorkerID  string     `json:"worker_id"`
+	Projects  []string   `json:"projects"`
+	Status    string     `json:"status"`
+	Attempts  int        `json:"attempts"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	CreatedAt time.Time  `json:"created_at"`
+	UsedAt    *time.Time `json:"used_at,omitempty"`
+}
+
+type PairRedeemRequest struct {
+	Code     string `json:"code"`
+	Hostname string `json:"hostname"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+}
+
+type PairRedeemResponse struct {
+	WorkerID string   `json:"worker_id"`
+	Token    string   `json:"token"`
+	Projects []string `json:"projects"`
 }

@@ -35,7 +35,7 @@ func TestPingConfigValidation(t *testing.T) {
 		`{ping: {times: ["06:00", "06:00"]}}`:                                        "ai.ping.times[1]: duplicate",
 		`{ping: {enabled: true, times: ["06:00"], tz: Mars/Olympus}}`:                "ai.ping.tz: unknown time zone",
 		`{ping: {enabled: true, times: ["06:00"], tz: Local}}`:                       "ai.ping.tz: unknown time zone",
-		`{provider: command, command: [x], ping: {enabled: true, times: ["06:00"]}}`: "requires ai.provider: claude-code",
+		`{provider: command, command: [x], ping: {enabled: true, times: ["06:00"]}}`: "requires a subscription login (ai.provider: claude-code",
 		`{api_key: secret:K, ping: {enabled: true, times: ["06:00"]}}`:               "remove ai.api_key",
 		`{ping: {enabled: true}}`:                                                    "at least one time",
 	}

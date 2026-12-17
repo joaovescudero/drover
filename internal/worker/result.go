@@ -2,8 +2,7 @@ package worker
 
 import (
 	"context"
-	"errors"
-	"net/http"
+	"log/slog"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/client"
@@ -11,24 +10,25 @@ import (
 
 const (
 	resultAttempts       = 5
+	finalizeAttempts     = 10
 	resultTimeout        = 30 * time.Second
 	defaultResultBackoff = 2 * time.Second
 )
 
 func (w *Worker) postResult(ctx context.Context, path string, body any) error {
-	unit := defaultResultBackoff
-	if w.cfg != nil && w.cfg.ResultBackoff > 0 {
-		unit = w.cfg.ResultBackoff
-	}
+	return deliver(ctx, w.api, w.log, path, body, resultAttempts, w.cfg.ResultBackoff)
+}
+
+func deliver(ctx context.Context, api *client.Client, log *slog.Logger, path string, body any, attempts int, unit time.Duration) error {
 	var err error
-	for i := 0; i < resultAttempts; i++ {
+	for i := range attempts {
 		rctx, cancel := context.WithTimeout(context.Background(), resultTimeout)
-		_, err = w.api.Do(rctx, "POST", path, body, nil)
+		_, err = api.Do(rctx, "POST", path, body, nil)
 		cancel()
-		if err == nil || !temporaryResultErr(err) || i == resultAttempts-1 {
+		if !client.IsTemporary(err) || i == attempts-1 {
 			return err
 		}
-		w.log.Warn("result post failed; retrying", "path", path, "attempt", i+1, "err", err)
+		log.Warn("result post failed; retrying", "path", path, "attempt", i+1, "err", err)
 		t := time.NewTimer(time.Duration(i+1) * unit)
 		select {
 		case <-ctx.Done():
@@ -38,17 +38,4 @@ func (w *Worker) postResult(ctx context.Context, path string, body any) error {
 		}
 	}
 	return err
-}
-
-func temporaryResultErr(err error) bool {
-	var se *client.StatusError
-	if errors.As(err, &se) {
-		return se.Code >= 500 || se.Code == http.StatusTooManyRequests
-	}
-	return true
-}
-
-func isConflict(err error) bool {
-	var se *client.StatusError
-	return errors.As(err, &se) && se.Code == http.StatusConflict
 }

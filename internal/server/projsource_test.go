@@ -252,7 +252,7 @@ func TestProjectsSourceGit(t *testing.T) {
 	if ps["alpha"].Source != "local" || !strings.Contains(ps["alpha"].Conflict, "using the local one") {
 		t.Fatalf("alpha: source=%s conflict=%q", ps["alpha"].Source, ps["alpha"].Conflict)
 	}
-	st := e.s.sourceStatus()
+	st := e.s.src.status()
 	if !st.Configured || st.Type != "git" || st.Ref != "main" || st.Version == "" || st.LastError != "" ||
 		strings.Join(st.Conflicts, ",") != "alpha" || strings.Join(st.Projects, ",") != "beta,gama" {
 		t.Fatalf("status: %+v", st)
@@ -277,16 +277,16 @@ func TestProjectsSourceGit(t *testing.T) {
 	if e.s.projGen.Load() == gen {
 		t.Fatal("no projects notification after a change")
 	}
-	if st2 := e.s.sourceStatus(); st2.Version == st.Version || st2.LastChangeAt.IsZero() {
+	if st2 := e.s.src.status(); st2.Version == st.Version || st2.LastChangeAt.IsZero() {
 		t.Fatalf("status after change: %+v", st2)
 	}
 
-	head := e.s.sourceStatus().Version
+	head := e.s.src.status().Version
 	r.commit(map[string]string{"projects": ""})
 	if err := e.s.syncSource(t.Context(), false); err == nil || !strings.Contains(err.Error(), `path "projects" not found`) {
 		t.Fatalf("missing path: %v", err)
 	}
-	if st := e.s.sourceStatus(); st.Version != head || st.LastError == "" {
+	if st := e.s.src.status(); st.Version != head || st.LastError == "" {
 		t.Fatalf("status after missing path: %+v", st)
 	}
 	if _, ok := e.s.bundle("beta"); !ok {
@@ -297,7 +297,7 @@ func TestProjectsSourceGit(t *testing.T) {
 	if err := e.s.syncSource(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
-	if st := e.s.sourceStatus(); st.LastError != "" || strings.Join(st.Projects, ",") != "beta" {
+	if st := e.s.src.status(); st.LastError != "" || strings.Join(st.Projects, ",") != "beta" {
 		t.Fatalf("status after fix: %+v", st)
 	}
 	os.RemoveAll(filepath.Join(e.root, "data", "projects-source", "git", ".git", "objects"))
@@ -323,7 +323,7 @@ func TestProjectsSourceGitBadRef(t *testing.T) {
 	if len(ps) != 1 || ps["alpha"].Source != "local" {
 		t.Fatalf("projects: %+v", ps)
 	}
-	st := e.s.sourceStatus()
+	st := e.s.src.status()
 	if st.LastError == "" || !strings.Contains(st.LastError, "git clone") || st.Version != "" {
 		t.Fatalf("status: %+v", st)
 	}
@@ -387,7 +387,7 @@ func TestProjectsSourceGitNoTokenLeak(t *testing.T) {
 			t.Errorf("git env missing %q", want)
 		}
 	}
-	st := e.s.sourceStatus()
+	st := e.s.src.status()
 	if st.LastError == "" {
 		t.Fatal("expected a failed first sync")
 	}
@@ -551,7 +551,7 @@ func TestProjectsSourceArchive(t *testing.T) {
 	if b, _ := e.s.bundle("beta"); b.Files[".env"] != "" {
 		t.Fatal(".env made it into the bundle")
 	}
-	st := e.s.sourceStatus()
+	st := e.s.src.status()
 	if st.Version != "v1" || strings.Contains(st.URL, "QUERYSECRET") || st.Ref != "" {
 		t.Fatalf("status: %+v", st)
 	}
@@ -569,7 +569,7 @@ func TestProjectsSourceArchive(t *testing.T) {
 	if err := e.s.syncSource(t.Context(), false); err == nil || !strings.Contains(err.Error(), "invalid archive") {
 		t.Fatalf("corrupted: %v", err)
 	}
-	if st := e.s.sourceStatus(); st.Version != "v2" || st.LastError == "" {
+	if st := e.s.src.status(); st.Version != "v2" || st.LastError == "" {
 		t.Fatalf("status after corrupted: %+v", st)
 	}
 	if b, _ := e.s.bundle("beta"); b.Workflows[b.Project.Workflow].Steps[0].ID != "gate2" {
@@ -612,7 +612,7 @@ func TestProjectsSourceArchiveZipNoAuth(t *testing.T) {
 	if ps["beta"].Source != "archive" || ps["gama"].Source != "archive" || host.lastAuth != "" {
 		t.Fatalf("projects: %+v auth=%q", ps, host.lastAuth)
 	}
-	if v := e.s.sourceStatus().Version; len(v) != 12 {
+	if v := e.s.src.status().Version; len(v) != 12 {
 		t.Fatalf("version without ETag should be a short sha256: %q", v)
 	}
 	gen := e.s.projGen.Load()
@@ -646,7 +646,7 @@ func TestProjectsSourceArchiveRedirect(t *testing.T) {
 		t.Fatalf("redirect target got the credential: %q", dl.lastAuth)
 	}
 	if _, ok := e.s.bundle("beta"); !ok {
-		t.Fatalf("not loaded through the redirect: %+v", e.s.sourceStatus())
+		t.Fatalf("not loaded through the redirect: %+v", e.s.src.status())
 	}
 }
 
@@ -715,9 +715,21 @@ func TestProjectsSourceDownloadLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st := e.s.sourceStatus(); !strings.Contains(st.LastError, "limit") {
+	if st := e.s.src.status(); !strings.Contains(st.LastError, "limit") {
 		t.Fatalf("status: %+v", st)
 	}
+}
+
+func getProjectsSource(ctx context.Context, c *client.Client) (protocol.ProjectsSourceStatus, error) {
+	var st protocol.ProjectsSourceStatus
+	_, err := c.Do(ctx, http.MethodGet, "/api/projects/source", nil, &st)
+	return st, err
+}
+
+func refreshProjects(ctx context.Context, c *client.Client) (protocol.ProjectsSourceStatus, error) {
+	var st protocol.ProjectsSourceStatus
+	_, err := c.NoTimeout().Do(ctx, http.MethodPost, "/api/projects/refresh", nil, &st)
+	return st, err
 }
 
 func TestProjectsSourceAPI(t *testing.T) {
@@ -728,24 +740,24 @@ func TestProjectsSourceAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	anon := client.New(e.ts.URL, "nope-nope-nope-nope")
-	if _, err := anon.ProjectsSource(t.Context()); err == nil {
+	if _, err := getProjectsSource(t.Context(), anon); err == nil {
 		t.Fatal("GET /api/projects/source without admin accepted")
 	}
-	if _, err := anon.RefreshProjects(t.Context()); err == nil {
+	if _, err := refreshProjects(t.Context(), anon); err == nil {
 		t.Fatal("POST /api/projects/refresh without admin accepted")
 	}
 	wk := client.New(e.ts.URL, e.toks["T_SW1"])
-	if _, err := wk.RefreshProjects(t.Context()); err == nil {
+	if _, err := refreshProjects(t.Context(), wk); err == nil {
 		t.Fatal("refresh with a worker token accepted")
 	}
-	st, err := e.admin.ProjectsSource(t.Context())
+	st, err := getProjectsSource(t.Context(), e.admin)
 	if err != nil || !st.Configured || st.URL != r.url() || st.Version == "" {
 		t.Fatalf("source: %+v %v", st, err)
 	}
 	r.commit(map[string]string{"projects/beta/workflow.yaml": "steps:\n  - {id: now, type: approval}\n"})
 	sig, unsub := e.s.hub.Subscribe()
 	defer unsub()
-	st2, err := e.admin.RefreshProjects(t.Context())
+	st2, err := refreshProjects(t.Context(), e.admin)
 	if err != nil || st2.Version == st.Version || st2.LastError != "" {
 		t.Fatalf("refresh: %+v %v", st2, err)
 	}
@@ -758,7 +770,7 @@ func TestProjectsSourceAPI(t *testing.T) {
 		t.Fatal("no notify after refresh")
 	}
 	r.commit(map[string]string{"projects": ""})
-	st3, err := e.admin.RefreshProjects(t.Context())
+	st3, err := refreshProjects(t.Context(), e.admin)
 	if err != nil || st3.LastError == "" || st3.Version != st2.Version {
 		t.Fatalf("failed refresh: %+v %v", st3, err)
 	}
@@ -766,11 +778,11 @@ func TestProjectsSourceAPI(t *testing.T) {
 
 func TestProjectsSourceAbsent(t *testing.T) {
 	e := newProjEnv(t)
-	st, err := e.admin.ProjectsSource(e.ctx)
+	st, err := getProjectsSource(e.ctx, e.admin)
 	if err != nil || st.Configured {
 		t.Fatalf("source: %+v %v", st, err)
 	}
-	if st, err = e.admin.RefreshProjects(e.ctx); err != nil || st.Configured {
+	if st, err = refreshProjects(e.ctx, e.admin); err != nil || st.Configured {
 		t.Fatalf("refresh: %+v %v", st, err)
 	}
 	if p := e.info(t); p.Source != "local" || p.Conflict != "" {
@@ -811,10 +823,20 @@ func TestProjectsSourceGitSSHEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := strings.Join(g.env(""), "\n")
-	want := "GIT_SSH_COMMAND=ssh -i '/k/key' -o IdentitiesOnly=yes -o UserKnownHostsFile='/k/kh' -o StrictHostKeyChecking=yes -o BatchMode=yes"
-	if !strings.Contains(env, want) || strings.Contains(env, "GIT_ASKPASS") {
-		t.Fatalf("env:\n%s", env)
+	env := g.env("")
+	var sshCmd string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "GIT_SSH_COMMAND="); ok {
+			sshCmd = v
+		}
+		if strings.HasPrefix(kv, "GIT_ASKPASS=") {
+			t.Fatalf("askpass set for an ssh source: %q", kv)
+		}
+	}
+	for _, want := range []string{"-i '/k/key'", "IdentitiesOnly=yes", "UserKnownHostsFile='/k/kh'", "StrictHostKeyChecking=yes", "BatchMode=yes"} {
+		if !strings.Contains(sshCmd, want) {
+			t.Errorf("GIT_SSH_COMMAND %q missing %q", sshCmd, want)
+		}
 	}
 }
 
@@ -854,7 +876,7 @@ func TestProjectsStreamEvent(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("no hello on the stream")
 	}
-	if _, err := e.admin.RefreshProjects(e.ctx); err != nil {
+	if _, err := refreshProjects(e.ctx, e.admin); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -946,6 +968,21 @@ func (b *blockingSource) fetch(context.Context, string) (func(context.Context) (
 	return nil, nil
 }
 
+type doneProbe struct {
+	context.Context
+	once   sync.Once
+	at     func()
+	called chan struct{}
+}
+
+func (p *doneProbe) Done() <-chan struct{} {
+	p.once.Do(func() {
+		p.at()
+		close(p.called)
+	})
+	return p.Context.Done()
+}
+
 func TestProjectsSourceRefreshDuringSync(t *testing.T) {
 	r := newGitRepo(t)
 	r.commit(map[string]string{"projects/beta/project.yaml": projYAMLFor("beta"), "projects/beta/workflow.yaml": wfYAML})
@@ -958,8 +995,27 @@ func TestProjectsSourceRefreshDuringSync(t *testing.T) {
 	tick, refresh := make(chan error), make(chan error)
 	go func() { tick <- e.s.syncSource(context.Background(), false) }()
 	<-b.started
-	go func() { refresh <- e.s.syncSource(context.Background(), true) }()
-	time.Sleep(100 * time.Millisecond)
+	m := e.s.src
+	m.flight.Lock()
+	inflight := m.cur
+	m.flight.Unlock()
+	var waitedOn *sourceCall
+	probe := &doneProbe{Context: context.Background(), called: make(chan struct{}), at: func() {
+		m.flight.Lock()
+		waitedOn = m.cur
+		m.flight.Unlock()
+	}}
+	go func() { refresh <- e.s.syncSource(probe, true) }()
+	select {
+	case <-probe.called:
+	case <-time.After(5 * time.Second):
+		close(b.release)
+		t.Fatal("refresh never waited on the in-flight sync")
+	}
+	if inflight == nil || waitedOn != inflight {
+		close(b.release)
+		t.Fatal("refresh did not wait on the in-flight sync")
+	}
 	close(b.release)
 	if err := <-tick; err == nil {
 		t.Fatal("ticker sync should fail")
@@ -981,15 +1037,20 @@ func TestProjectsSourceBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 10*time.Second || e.s.src.booted || e.s.sourceStatus().LastError == "" {
-		t.Fatalf("boot took %s, booted=%v, status %+v", d, e.s.src.booted, e.s.sourceStatus())
+	if d := time.Since(start); d > 10*time.Second || e.s.src.booted || e.s.src.status().LastError == "" {
+		t.Fatalf("boot took %s, booted=%v, status %+v", d, e.s.src.booted, e.s.src.status())
 	}
 	base := filepath.Join(e.root, "data", "projects-source")
 	left := []string{"git-tmp-1/f", "archive/extract-1/f", "archive/download-1"}
 	for _, p := range left {
 		writeFile(t, filepath.Join(base, p), "x")
 	}
-	removeSourceLeftovers(base)
+	e.s.src.src.load()
+	g, err := newGitSource(&ProjectsSourceConfig{Type: "git", URL: "file:///none", Ref: "main", Path: "."}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.load()
 	for _, p := range []string{"git-tmp-1", "archive/extract-1", "archive/download-1"} {
 		if _, err := os.Stat(filepath.Join(base, p)); !os.IsNotExist(err) {
 			t.Errorf("%s not removed", p)

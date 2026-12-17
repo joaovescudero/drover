@@ -60,7 +60,7 @@ autopilot: {enabled: true}
 	t.Cleanup(func() { db.Close() })
 	e.db = db
 	now := time.Now()
-	if err := s.store.SetUsage("auto", &model.Usage{Pct: 10, HasPct: true, Status: "allowed", ResetsAt: now.Add(time.Hour), At: now}); err != nil {
+	if err := s.store.SetUsage("auto", &model.Usage{Pct: 10, HasPct: true, Window: "five_hour", Status: "allowed", ResetsAt: now.Add(time.Hour), At: now}); err != nil {
 		t.Fatal(err)
 	}
 	return e
@@ -127,8 +127,7 @@ func twoFindings() protocol.AutopilotResult {
 func TestAutopilotResultLostLease(t *testing.T) {
 	e := newAPResultEnv(t)
 
-	c := e.claim("w1", time.Millisecond)
-	time.Sleep(5 * time.Millisecond)
+	c := e.claim("w1", -time.Millisecond)
 	if code, body := e.post("w1", c.ID, twoFindings()); code != 409 {
 		t.Fatalf("expired lease: %d %s", code, body)
 	}

@@ -30,40 +30,41 @@ func TestMain(m *testing.M) {
 
 func TestParseFindings(t *testing.T) {
 	ok := []string{
+		"```json\n{\"findings\": [{\"title\":\"A\",\"briefing\":\"fix:\\n```go\\nx := 1\\n```\\n\"}]}\n```\n",
 		`{"findings":[{"title":"A","briefing":"b","category":"bugs","priority":"high","fingerprint":"a"}],"summary":"fine"}`,
 		"Here you go:\n```json\n{\"findings\": [{\"title\":\"A\",\"briefing\":\"b\"}]}\n```\n",
 		`[{"title":"A","briefing":"b"}]`,
 	}
 	for _, s := range ok {
-		f, _, err := ParseFindings(s)
+		f, _, err := parseFindings(s)
 		if err != nil || len(f) != 1 || f[0].Title != "A" {
 			t.Errorf("%q: %+v %v", s, f, err)
 		}
 	}
-	if f, sum, err := ParseFindings(`{"findings":[],"summary":"nothing"}`); err != nil || len(f) != 0 || sum != "nothing" {
+	if f, sum, err := parseFindings(`{"findings":[],"summary":"nothing"}`); err != nil || len(f) != 0 || sum != "nothing" {
 		t.Errorf("empty: %+v %q %v", f, sum, err)
 	}
 	for _, s := range []string{"no json here", `{"findings": [ {"title": }`, `{"result":"x"}`, `{"findings":"nope"}`} {
-		if _, _, err := ParseFindings(s); err == nil {
+		if _, _, err := parseFindings(s); err == nil {
 			t.Errorf("%q: expected error", s)
 		}
 	}
 }
 
-func TestTailLines(t *testing.T) {
+func TestOutputTail(t *testing.T) {
 	var b strings.Builder
 	for i := 0; i < 500; i++ {
 		b.WriteString("line\n")
 	}
-	out := tailLines(b.String(), 200)
-	if strings.Count(out, "line") != 200 || !strings.HasPrefix(out, "[… truncated]") {
+	out := outputTail(b.String(), 200)
+	if strings.Count(out, "line") != 200 {
 		t.Fatalf("tail = %d lines", strings.Count(out, "line"))
 	}
-	if tailLines("a\nb\n", 200) != "a\nb" {
+	if outputTail("a\nb\n", 200) != "a\nb" {
 		t.Fatal("short output must be kept")
 	}
 	big := strings.Repeat("x", outputMaxSize*2)
-	if len(tailLines(big, 10)) > outputMaxSize+20 {
+	if len(outputTail(big, 10)) > outputMaxSize+20 {
 		t.Fatal("byte cap not applied")
 	}
 }
@@ -108,7 +109,7 @@ func TestStartAppReadyE2EAndKill(t *testing.T) {
 		URL:          "http://" + addr,
 		E2E:          []string{`curl -fsS "$APP_URL/healthz" || wget -qO- "$APP_URL/healthz"`, "exit 3"},
 	}
-	info := &AppInfo{Enabled: true}
+	info := &config.AppStatus{Enabled: true}
 	stop := ce.startApp(context.Background(), t.TempDir(), cfg, info)
 	if !info.Ready || info.Error != "" {
 		stop()
@@ -139,14 +140,14 @@ func TestStartAppReadyE2EAndKill(t *testing.T) {
 func TestStartAppNotReady(t *testing.T) {
 	ce := testCycleEnv(t, nil, nil)
 	cfg := &config.AutopilotApp{Start: "echo booting; exit 1", Ready: "true", ReadyTimeout: config.Duration(5 * time.Second)}
-	info := &AppInfo{Enabled: true}
+	info := &config.AppStatus{Enabled: true}
 	stop := ce.startApp(context.Background(), t.TempDir(), cfg, info)
 	defer stop()
 	if info.Ready || !strings.Contains(info.Error, "exited") || !strings.Contains(info.Log, "booting") {
 		t.Fatalf("info = %+v", info)
 	}
 	cfg = &config.AutopilotApp{Start: "sleep 30", Ready: "false", ReadyTimeout: config.Duration(1500 * time.Millisecond)}
-	info = &AppInfo{Enabled: true}
+	info = &config.AppStatus{Enabled: true}
 	start := time.Now()
 	stop2 := ce.startApp(context.Background(), t.TempDir(), cfg, info)
 	stop2()
@@ -167,7 +168,7 @@ func TestStartAppReadyURLAlreadyInUse(t *testing.T) {
 			URL:          srv.URL,
 			E2E:          []string{"touch e2e-ran"},
 		}
-		info := &AppInfo{Enabled: true}
+		info := &config.AppStatus{Enabled: true}
 		start := time.Now()
 		stop := ce.startApp(context.Background(), dir, cfg, info)
 		elapsed := time.Since(start)

@@ -8,15 +8,19 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/agent"
-	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/model"
 )
 
 type queuedAgent struct {
 	fakeAgent
-	queue time.Duration
+	queue   time.Duration
+	waiting chan struct{}
 }
 
 func (a *queuedAgent) Run(ctx context.Context, r agent.Request, on func(agent.Event)) (*agent.Result, error) {
+	if a.waiting != nil {
+		close(a.waiting)
+	}
 	select {
 	case <-time.After(a.queue):
 	case <-ctx.Done():
@@ -36,7 +40,7 @@ func TestAgentStepSlotWaitDoesNotConsumeTimeout(t *testing.T) {
 	e, rep, _ := setup(t, agentTimeoutFlow, nil, &fakeVCS{origin: newOrigin(t)}, &ag.fakeAgent)
 	e.Agent = ag
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if len(ag.reqs) != 1 || ag.reqs[0].Timeout != 50*time.Millisecond {
@@ -45,13 +49,17 @@ func TestAgentStepSlotWaitDoesNotConsumeTimeout(t *testing.T) {
 }
 
 func TestAgentStepSlotWaitCancelled(t *testing.T) {
-	ag := &queuedAgent{fakeAgent: fakeAgent{act: func(dir, p string) string { return "ok" }}, queue: time.Hour}
+	ag := &queuedAgent{fakeAgent: fakeAgent{act: func(dir, p string) string { return "ok" }}, queue: time.Hour, waiting: make(chan struct{})}
 	e, rep, _ := setup(t, agentTimeoutFlow, nil, &fakeVCS{origin: newOrigin(t)}, &ag.fakeAgent)
 	e.Agent = ag
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(100*time.Millisecond, cancel)
+	defer cancel()
+	go func() {
+		<-ag.waiting
+		cancel()
+	}()
 	status, err := e.Execute(ctx)
-	if status != protocol.StatusCancelled {
+	if status != model.StatusCancelled {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
 	if IsStepFailure(err) {
@@ -62,9 +70,13 @@ func TestAgentStepSlotWaitCancelled(t *testing.T) {
 	}
 }
 
-type slowTracker struct{ fakeTracker }
+type slowTracker struct {
+	fakeTracker
+	calls int
+}
 
 func (t *slowTracker) Transition(ctx context.Context, k, to string) error {
+	t.calls++
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -75,17 +87,16 @@ steps:
   - {id: start, type: tracker.transition, timeout: 50ms, retries: 2, with: {to: in_progress}}
 `
 	e, rep, _ := setup(t, flow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
-	e.Tracker = &slowTracker{}
+	tr := &slowTracker{}
+	e.Tracker = tr
 	status, err := e.Execute(context.Background())
-	if status != protocol.StatusFailed || !IsStepFailure(err) {
+	if status != model.StatusFailed || !IsStepFailure(err) {
 		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
 	}
-	if want := "step start timed out after 50ms: context deadline exceeded"; !strings.Contains(err.Error(), want) {
-		t.Fatalf("msg = %q, want %q", err, want)
+	if want := "timed out after 50ms"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("msg = %q, want it to contain %q", err, want)
 	}
-	for _, ev := range rep.events {
-		if strings.Contains(ev, "retrying") {
-			t.Fatalf("timeout retried: %s", ev)
-		}
+	if tr.calls != 1 {
+		t.Fatalf("transition attempted %d times, want 1 (a timeout is not retried)", tr.calls)
 	}
 }

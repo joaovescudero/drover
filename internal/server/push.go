@@ -1,14 +1,14 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"math/rand/v2"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/push"
 	"github.com/joaovescudero/drover/internal/store"
@@ -27,12 +27,9 @@ type APNsConfig struct {
 }
 
 const (
-	pushQueueSize     = 256
-	pushRetries       = 3
-	pushBackoffBase   = time.Second
-	maxPushRetryAfter = time.Minute
-	pushApprovalTTL   = 24 * time.Hour
-	pushStatusTTL     = time.Hour
+	pushQueueSize   = 256
+	pushApprovalTTL = 24 * time.Hour
+	pushStatusTTL   = time.Hour
 )
 
 type pushJob struct {
@@ -47,40 +44,16 @@ type pushJob struct {
 }
 
 type pusher struct {
-	sender   push.Sender
+	apns     *push.APNs
 	bundleID string
 	queue    chan pushJob
 
 	la liveActivities
 
-	backoff func(n int, retryAfter time.Duration) time.Duration
-	sleep   func(ctx context.Context, d time.Duration) error
-
-	done func(pushJob)
-
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	once   sync.Once
-}
-
-func defaultPushBackoff(n int, retryAfter time.Duration) time.Duration {
-	if retryAfter > 0 {
-		return min(retryAfter, maxPushRetryAfter)
-	}
-	d := pushBackoffBase << (n - 1)
-	return d/2 + rand.N(d)
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
 }
 
 func setupPush(cfg *Config) (*pusher, error) {
@@ -107,8 +80,7 @@ func setupPush(cfg *Config) (*pusher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("push.apns: %w", err)
 	}
-	return &pusher{sender: a, bundleID: c.BundleID, queue: make(chan pushJob, pushQueueSize),
-		backoff: defaultPushBackoff, sleep: sleepCtx}, nil
+	return &pusher{apns: a, bundleID: c.BundleID, queue: make(chan pushJob, pushQueueSize)}, nil
 }
 
 func (s *Server) startPush() {
@@ -131,8 +103,8 @@ func (s *Server) startPush() {
 				} else {
 					s.notifyRun(p.ctx, j)
 				}
-				if p.done != nil {
-					p.done(j)
+				if s.opts.pushDone != nil {
+					s.opts.pushDone(j)
 				}
 			}
 		}
@@ -161,22 +133,33 @@ func (s *Server) enqueuePush(j pushJob) {
 	}
 }
 
-func (s *Server) pushAfterUpdate(id string, u protocol.RunUpdate, prevKey string) {
-	if s.push == nil {
-		return
-	}
-	var event string
+func pushEvent(u protocol.RunUpdate) string {
 	switch {
-	case u.Status == protocol.StatusRunning && (u.WaitingFor == "approval" || u.WaitingFor == "input"):
-		event = push.EventApproval
-		if u.WaitingFor == "input" {
-			event = push.EventInput
-		}
-	case u.Status == protocol.StatusFailed:
-		event = push.EventFailed
-	case u.Status == protocol.StatusSucceeded:
-		event = push.EventSucceeded
-	default:
+	case u.Status == model.StatusRunning && protocol.WaitsForPerson(u.WaitingFor):
+		return u.WaitingFor
+	case u.Status == model.StatusFailed:
+		return push.EventFailed
+	case u.Status == model.StatusSucceeded:
+		return push.EventSucceeded
+	}
+	return ""
+}
+
+func (s *Server) pushPrevKey(id string, u protocol.RunUpdate) string {
+	if s.push == nil || !protocol.WaitsForPerson(pushEvent(u)) {
+		return ""
+	}
+	prev, err := s.store.GetRun(id)
+	if err != nil {
+		s.log.Warn("push: read run before update", "run", id, "err", err)
+		return ""
+	}
+	return prev.PendingKey()
+}
+
+func (s *Server) pushAfterUpdate(id string, u protocol.RunUpdate, prevKey string) {
+	event := pushEvent(u)
+	if s.push == nil || event == "" {
 		return
 	}
 	run, err := s.store.GetRun(id)
@@ -184,8 +167,8 @@ func (s *Server) pushAfterUpdate(id string, u protocol.RunUpdate, prevKey string
 		s.log.Warn("push: read run", "run", id, "err", err)
 		return
 	}
-	if push.WaitsForPerson(event) {
-		if k := approvalKey(run); k == "" || k == prevKey {
+	if protocol.WaitsForPerson(event) {
+		if k := run.PendingKey(); k == "" || k == prevKey {
 			return
 		}
 	}
@@ -199,20 +182,18 @@ func (s *Server) pushMessage(j pushJob) push.Message {
 		project = b.Project.Name
 	}
 	title := project
-	if t := firstNonEmpty(run.TaskKey, run.TaskTitle); t != "" {
+	if t := cmp.Or(run.TaskKey, run.TaskTitle); t != "" {
 		title += " · " + t
 	}
-	m := push.Message{Event: event, RunID: run.ID, Title: title}
+	m := push.Message{Event: event, RunID: run.ID, Title: title, ApprovalKey: run.PendingKey()}
 	switch event {
-	case push.EventApproval:
+	case protocol.WaitingApproval:
 		m.Body = "Waiting for approval in " + run.CurrentStep
-		m.ApprovalKey = approvalKey(run)
-	case push.EventInput:
+	case protocol.WaitingInput:
 		m.Body = "Waiting for answers in " + run.CurrentStep
-		m.ApprovalKey = approvalKey(run)
 	case push.EventFailed:
 		m.Body = "Failed"
-		if step := firstNonEmpty(j.errorStep, run.CurrentStep); step != "" {
+		if step := cmp.Or(j.errorStep, run.CurrentStep); step != "" {
 			m.Body += " in " + step
 		}
 		if msg := strings.TrimSpace(run.Message); msg != "" {
@@ -227,18 +208,9 @@ func (s *Server) pushMessage(j pushJob) push.Message {
 	return m
 }
 
-func firstNonEmpty(v ...string) string {
-	for _, s := range v {
-		if s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
 func (s *Server) notifyRun(ctx context.Context, j pushJob) {
 	p := s.push
-	devices, err := s.store.ListDevices(protocol.DeviceKindDevice)
+	devices, err := s.store.ListDevices(protocol.DeviceKindDevice, p.bundleID)
 	if err != nil {
 		s.log.Error("push: list devices", "err", err)
 		s.report(errorReport{Kind: reportProcess, Op: "apns", Message: "list devices: " + err.Error()})
@@ -246,9 +218,6 @@ func (s *Server) notifyRun(ctx context.Context, j pushJob) {
 	}
 	var payload []byte
 	for _, d := range devices {
-		if d.BundleID != p.bundleID {
-			continue
-		}
 		if payload == nil {
 			if payload, err = push.Payload(s.pushMessage(j)); err != nil {
 				s.log.Error("push: payload", "run", j.run.ID, "err", err)
@@ -257,11 +226,11 @@ func (s *Server) notifyRun(ctx context.Context, j pushJob) {
 			}
 		}
 		ttl := pushStatusTTL
-		if push.WaitsForPerson(j.event) {
+		if protocol.WaitsForPerson(j.event) {
 			ttl = pushApprovalTTL
 		}
 		n := push.Notification{Token: d.Token, Environment: d.Environment, CollapseID: j.run.ID,
-			Expiration: time.Now().Add(ttl), Payload: payload}
+			Expiration: s.opts.now().Add(ttl), Payload: payload}
 		s.sendPush(ctx, n, j)
 		if ctx.Err() != nil {
 			return
@@ -272,42 +241,33 @@ func (s *Server) notifyRun(ctx context.Context, j pushJob) {
 func (s *Server) sendPush(ctx context.Context, n push.Notification, j pushJob) {
 	p := s.push
 	tok := tokenPrefix(n.Token)
-	var res push.Result
-	var err error
-	for attempt := 0; ; attempt++ {
-		res, err = p.sender.Send(ctx, n)
-		if ctx.Err() != nil {
-			return
-		}
-		retryable := err != nil || res.Status == http.StatusTooManyRequests || res.Status >= 500
-		if !retryable || attempt == pushRetries {
-			break
-		}
-		d := p.backoff(attempt+1, res.RetryAfter)
+	res, out, err := p.apns.Deliver(ctx, n, func(res push.Result, err error, d time.Duration) {
 		s.log.Warn("push: APNs failed; retrying", "token", tok, "status", res.Status, "reason", res.Reason, "err", err, "in", d)
-		if p.sleep(ctx, d) != nil {
-			return
-		}
+	})
+	if ctx.Err() != nil {
+		return
 	}
 	rep := func(what string) {
 		s.log.Error("push: "+what, "token", tok, "run", j.run.ID, "event", j.event)
 		s.report(errorReport{Kind: reportProcess, Op: "apns", Message: what})
 	}
-	switch {
-	case err != nil:
-		rep(fmt.Sprintf("APNs send failed after %d attempts: %v", pushRetries+1, err))
-	case res.Status == http.StatusOK:
+	switch out {
+	case push.Delivered:
 		s.log.Info("push sent", "token", tok, "run", j.run.ID, "event", j.event, "apns_id", res.APNsID)
-	case res.Status == http.StatusGone && (res.Reason == push.ReasonUnregistered || res.Reason == push.ReasonExpiredToken):
+	case push.DropIfStale:
 		ts := res.Timestamp
 		if ts.IsZero() {
-			ts = time.Now()
+			ts = s.opts.now()
 		}
 		s.dropDevice(n.Token, res.Reason, func() (bool, error) { return s.store.DeleteDeviceIfStale(n.Token, ts) })
-	case res.Status == http.StatusBadRequest && (res.Reason == push.ReasonBadDeviceToken || res.Reason == push.ReasonDeviceTokenNotForTopic):
+	case push.DropToken:
 		s.dropDevice(n.Token, res.Reason, func() (bool, error) { return s.store.DeleteDevice(n.Token) })
-	case res.Status == http.StatusTooManyRequests || res.Status >= 500:
-		rep(fmt.Sprintf("APNs rejected push after %d attempts: %d %s", pushRetries+1, res.Status, res.Reason))
+	case push.Retry:
+		if err != nil {
+			rep(fmt.Sprintf("APNs send failed after %d attempts: %v", push.MaxRetries+1, err))
+		} else {
+			rep(fmt.Sprintf("APNs rejected push after %d attempts: %d %s", push.MaxRetries+1, res.Status, res.Reason))
+		}
 	default:
 		rep(fmt.Sprintf("APNs rejected push: %d %s", res.Status, res.Reason))
 	}

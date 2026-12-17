@@ -1,14 +1,13 @@
 package store
 
 import (
-	"strings"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/quota"
 )
 
-const usageSchema = `
+var usageSchema = schema{ddl: `
 CREATE TABLE IF NOT EXISTS usage (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL DEFAULT '',
@@ -29,16 +28,16 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE INDEX IF NOT EXISTS usage_at ON usage(at);
 CREATE INDEX IF NOT EXISTS usage_run ON usage(run_id);
 CREATE INDEX IF NOT EXISTS usage_cycle ON usage(cycle_id);
-`
+`}
 
-func insertCalls(db execer, runID, cycleID, project, workerID string, calls []protocol.UsageRecord) error {
+func (s *Store) insertCalls(db execer, runID, cycleID, project, workerID string, calls []protocol.UsageRecord) error {
 	for _, c := range calls {
 		if c.ID == "" {
 			continue
 		}
 		at := c.At
 		if at.IsZero() {
-			at = time.Now()
+			at = s.now()
 		}
 		_, err := db.Exec(`INSERT OR IGNORE INTO usage (id, run_id, cycle_id, project, worker_id, step, provider, model,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, measured, at)
@@ -52,7 +51,7 @@ func insertCalls(db execer, runID, cycleID, project, workerID string, calls []pr
 	return nil
 }
 
-func (s *Store) AddCycleCalls(cycleID, project, workerID string, calls []protocol.UsageRecord) error {
+func (s *Store) AddCalls(cycleID, project, workerID string, calls []protocol.UsageRecord) error {
 	if len(calls) == 0 {
 		return nil
 	}
@@ -61,22 +60,7 @@ func (s *Store) AddCycleCalls(cycleID, project, workerID string, calls []protoco
 		return err
 	}
 	defer tx.Rollback()
-	if err := insertCalls(tx, "", cycleID, project, workerID, calls); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func (s *Store) AddIngestCalls(project, workerID string, calls []protocol.UsageRecord) error {
-	if len(calls) == 0 {
-		return nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := insertCalls(tx, "", "", project, workerID, calls); err != nil {
+	if err := s.insertCalls(tx, "", cycleID, project, workerID, calls); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -91,82 +75,47 @@ type UsageRow struct {
 	TaskKey, TaskTitle, Status                                   string
 }
 
-func (s *Store) UsageRows(from, to time.Time) ([]UsageRow, error) {
-	f, t := from.UnixMilli(), to.UnixMilli()
-	rows, err := s.db.Query(`
+const costRows = `
 SELECT u.run_id, u.cycle_id, u.project, u.worker_id, u.step, u.provider, u.model,
-  u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd, u.measured, 0, u.at,
-  COALESCE(r.task_key, ''), COALESCE(r.task_title, ''), COALESCE(r.status, c.status, '')
+  u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd, u.measured, 0 AS legacy, u.at,
+  COALESCE(r.task_key, '') AS task_key, COALESCE(r.task_title, '') AS task_title, COALESCE(r.status, c.status, '') AS status
 FROM usage u
 LEFT JOIN runs r ON u.run_id != '' AND r.id = u.run_id
 LEFT JOIN autopilot_cycles c ON u.cycle_id != '' AND c.id = u.cycle_id
-WHERE u.at >= ? AND u.at < ?
 UNION ALL
 SELECT r.id, '', r.project, r.worker_id, '', '', '', 0, 0, 0, 0, r.cost_usd, 1, 1, r.updated_at,
   r.task_key, r.task_title, r.status
 FROM runs r
-WHERE r.cost_usd > 0 AND r.updated_at >= ? AND r.updated_at < ?
-  AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.run_id = r.id)
+WHERE r.cost_usd > 0 AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.run_id = r.id)
 UNION ALL
-SELECT '', c.id, c.project, c.worker_id, 'autopilot', '', '', 0, 0, 0, 0, c.cost_usd, 1, 1, c.started_at,
+SELECT '', c.id, c.project, c.worker_id, '` + protocol.StepAutopilot + `', '', '', 0, 0, 0, 0, c.cost_usd, 1, 1, c.started_at,
   '', '', c.status
 FROM autopilot_cycles c
-WHERE c.cost_usd > 0 AND c.started_at >= ? AND c.started_at < ?
-  AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.cycle_id = c.id)
-ORDER BY 15`, f, t, f, t, f, t)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []UsageRow
-	for rows.Next() {
+WHERE c.cost_usd > 0 AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.cycle_id = c.id)`
+
+func (s *Store) UsageRows(from, to time.Time) ([]UsageRow, error) {
+	return queryAll(s.db, func(sc scanner) (UsageRow, error) {
 		var r UsageRow
 		var at int64
-		if err := rows.Scan(&r.RunID, &r.CycleID, &r.Project, &r.WorkerID, &r.Step, &r.Provider, &r.Model,
+		err := sc.Scan(&r.RunID, &r.CycleID, &r.Project, &r.WorkerID, &r.Step, &r.Provider, &r.Model,
 			&r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.CostUSD, &r.Measured, &r.Legacy, &at,
-			&r.TaskKey, &r.TaskTitle, &r.Status); err != nil {
-			return nil, err
-		}
+			&r.TaskKey, &r.TaskTitle, &r.Status)
 		r.At = time.UnixMilli(at).UTC()
-		out = append(out, r)
-	}
-	return out, rows.Err()
+		return r, err
+	}, `SELECT * FROM (`+costRows+`) WHERE at >= ? AND at < ? ORDER BY at`, from.UnixMilli(), to.UnixMilli())
 }
 
 func (s *Store) SpentSince(projects []string, since time.Time) ([]quota.Spend, error) {
 	if len(projects) == 0 {
 		return nil, nil
 	}
-	in := "(" + strings.TrimSuffix(strings.Repeat("?,", len(projects)), ",") + ")"
-	f := since.UnixMilli()
 	var args []any
-	for range 3 {
-		for _, p := range projects {
-			args = append(args, p)
-		}
-		args = append(args, f)
-	}
-	rows, err := s.db.Query(`
-SELECT u.at, u.cost_usd FROM usage u WHERE u.project IN `+in+` AND u.at >= ? AND u.cost_usd > 0
-UNION ALL
-SELECT r.updated_at, r.cost_usd FROM runs r WHERE r.project IN `+in+` AND r.updated_at >= ? AND r.cost_usd > 0
-  AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.run_id = r.id)
-UNION ALL
-SELECT c.started_at, c.cost_usd FROM autopilot_cycles c WHERE c.project IN `+in+` AND c.started_at >= ? AND c.cost_usd > 0
-  AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.cycle_id = c.id)
-ORDER BY 1`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []quota.Spend
-	for rows.Next() {
+	q := `SELECT at, cost_usd FROM (` + costRows + `) WHERE project IN (` + placeholders(projects, &args) + `) AND at >= ? AND cost_usd > 0 ORDER BY at`
+	return queryAll(s.db, func(sc scanner) (quota.Spend, error) {
 		var at int64
-		var c float64
-		if err := rows.Scan(&at, &c); err != nil {
-			return nil, err
-		}
-		out = append(out, quota.Spend{At: time.UnixMilli(at).UTC(), USD: c})
-	}
-	return out, rows.Err()
+		var sp quota.Spend
+		err := sc.Scan(&at, &sp.USD)
+		sp.At = time.UnixMilli(at).UTC()
+		return sp, err
+	}, q, append(args, since.UnixMilli())...)
 }

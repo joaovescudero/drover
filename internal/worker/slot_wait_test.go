@@ -7,9 +7,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/joaovescudero/drover/internal/agent"
 	"github.com/joaovescudero/drover/internal/client"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
@@ -146,13 +148,14 @@ func TestReporterSlotWait(t *testing.T) {
 	}
 	t.Run("on then off", func(t *testing.T) {
 		rs := newResultServer(t, "/api/worker/runs/r1/update")
-		rep := newReporter(client.New(rs.srv.URL, strings.Repeat("t", 20)), "r1")
+		rep := newReporter(client.New(rs.srv.URL, strings.Repeat("t", 20)), "r1", noRedact, quietLog(), time.Millisecond)
 		defer rep.Close()
-		rep.last = protocol.RunUpdate{Status: protocol.StatusRunning, CurrentStep: "implement", Message: "implementing", CostUSD: 1.5}
-		w := &Worker{reps: map[string]*reporter{"r1": rep}}
+		rep.last = protocol.RunUpdate{Status: model.StatusRunning, CurrentStep: "implement", Message: "implementing", CostUSD: 1.5}
+		w := newWorker(&Config{}, nil, quietLog())
+		w.active["r1"] = &activeRun{rep: rep}
 
 		rep.SlotWait(true)
-		if n := w.busyRuns(); n != 1 {
+		if n := w.workload().busyRuns; n != 1 {
 			t.Fatalf("busyRuns = %d, want 1", n)
 		}
 		rep.SlotWait(false)
@@ -162,10 +165,10 @@ func TestReporterSlotWait(t *testing.T) {
 			t.Fatalf("updates = %+v", ups)
 		}
 		on, off := ups[0], ups[1]
-		if on.WaitingFor != "slot" || on.Message != slotWaitMessage || on.Status != protocol.StatusRunning || on.CurrentStep != "implement" || on.CostUSD != 1.5 {
+		if on.WaitingFor != "slot" || on.Message != slotWaitMessage || on.Status != model.StatusRunning || on.CurrentStep != "implement" || on.CostUSD != 1.5 {
 			t.Fatalf("on = %+v", on)
 		}
-		if off.WaitingFor != "" || off.Message != "implementing" || off.Status != protocol.StatusRunning || off.CurrentStep != "implement" {
+		if off.WaitingFor != "" || off.Message != "implementing" || off.Status != model.StatusRunning || off.CurrentStep != "implement" {
 			t.Fatalf("off = %+v", off)
 		}
 	})
@@ -174,12 +177,12 @@ func TestReporterSlotWait(t *testing.T) {
 		last protocol.RunUpdate
 	}{
 		{"not started", protocol.RunUpdate{}},
-		{"terminal", protocol.RunUpdate{Status: protocol.StatusCancelled}},
-		{"other wait", protocol.RunUpdate{Status: protocol.StatusRunning, WaitingFor: "quota"}},
+		{"terminal", protocol.RunUpdate{Status: model.StatusCancelled}},
+		{"other wait", protocol.RunUpdate{Status: model.StatusRunning, WaitingFor: "quota"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rs := newResultServer(t, "/api/worker/runs/r1/update")
-			rep := newReporter(client.New(rs.srv.URL, strings.Repeat("t", 20)), "r1")
+			rep := newReporter(client.New(rs.srv.URL, strings.Repeat("t", 20)), "r1", noRedact, quietLog(), time.Millisecond)
 			defer rep.Close()
 			rep.last = tc.last
 			rep.SlotWait(true)
@@ -191,9 +194,9 @@ func TestReporterSlotWait(t *testing.T) {
 	}
 	t.Run("send failure is ignored", func(t *testing.T) {
 		rs := newResultServer(t, "/api/worker/runs/r1/update", 500, 500)
-		rep := newReporter(client.New(rs.srv.URL, strings.Repeat("t", 20)), "r1")
+		rep := newReporter(client.New(rs.srv.URL, strings.Repeat("t", 20)), "r1", noRedact, quietLog(), time.Millisecond)
 		defer rep.Close()
-		rep.last = protocol.RunUpdate{Status: protocol.StatusRunning}
+		rep.last = protocol.RunUpdate{Status: model.StatusRunning}
 		rep.SlotWait(true)
 		rep.SlotWait(false)
 		if n := rs.count(); n != 2 {

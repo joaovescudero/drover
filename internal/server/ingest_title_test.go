@@ -12,6 +12,7 @@ import (
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 type fakeTitleAgent struct{ out string }
@@ -53,7 +54,7 @@ func TestIngestResultGeneratedTitle(t *testing.T) {
 			InputTokens: 50, OutputTokens: 8, CostUSD: 0.002, Measured: true, At: time.Now()}}
 	}
 
-	auto, _ := e.s.store.CreateInboxIngest("acme", "first line", "first line\nmore", nil, true)
+	auto, _ := e.s.store.CreateIngest(store.NewIngest{Project: "acme", Title: "first line", Briefing: "first line\nmore", TitleAuto: true})
 	e.expectClaimed("w1", auto.ID)
 	res := protocol.IngestResult{Task: &model.Task{Key: "IN-1", Title: "Generated title", Internal: true}, Calls: call("u1")}
 	if code, body := e.post("w1", auto.ID, res); code != 204 {
@@ -67,11 +68,14 @@ func TestIngestResultGeneratedTitle(t *testing.T) {
 	if len(runs) != 1 || runs[0].TaskTitle != "Generated title" || runs[0].ID != in.RunID {
 		t.Fatalf("runs = %+v", runs)
 	}
-	if code, _ := e.post("w1", auto.ID, res); code != 409 {
+	if code, _ := e.post("w1", auto.ID, res); code != 204 {
 		t.Fatalf("resend: %d", code)
 	}
+	if runs := e.runs("acme"); len(runs) != 1 {
+		t.Fatalf("runs after resend = %+v", runs)
+	}
 
-	typed, _ := e.s.store.CreateInboxIngest("acme", "Typed", "b", nil, false)
+	typed, _ := e.s.store.CreateIngest(store.NewIngest{Project: "acme", Title: "Typed", Briefing: "b"})
 	e.expectClaimed("w1", typed.ID)
 	if code, _ := e.post("w1", typed.ID, protocol.IngestResult{Task: &model.Task{Key: "IN-2", Title: "Other", Internal: true}}); code != 204 {
 		t.Fatal(code)
@@ -80,7 +84,7 @@ func TestIngestResultGeneratedTitle(t *testing.T) {
 		t.Fatalf("typed ingest = %+v", in)
 	}
 
-	failed, _ := e.s.store.CreateInboxIngest("acme", "x", "x", nil, true)
+	failed, _ := e.s.store.CreateIngest(store.NewIngest{Project: "acme", Title: "x", Briefing: "x", TitleAuto: true})
 	e.expectClaimed("w1", failed.ID)
 	if code, _ := e.post("w1", failed.ID, protocol.IngestResult{Error: "tracker down", Calls: call("u2")}); code != 204 {
 		t.Fatal(code)

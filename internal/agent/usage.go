@@ -7,8 +7,6 @@ import (
 	"github.com/joaovescudero/drover/internal/model"
 )
 
-type Usage = model.Usage
-
 type rateWindow struct {
 	Utilization *float64 `json:"utilization"`
 	ResetsAt    int64    `json:"resetsAt"`
@@ -23,12 +21,7 @@ type rateLimitInfo struct {
 	UnifiedWindows map[string]rateWindow `json:"unifiedWindows"`
 }
 
-func pct(v float64) float64 {
-	if v <= 1 {
-		return v * 100
-	}
-	return v
-}
+func pct(v float64) float64 { return v * 100 }
 
 func unixTime(s int64) time.Time {
 	if s <= 0 {
@@ -40,16 +33,16 @@ func unixTime(s int64) time.Time {
 	return time.Unix(s, 0).UTC()
 }
 
-func ParseRateLimit(raw json.RawMessage) *Usage {
+func parseRateLimit(raw json.RawMessage) *model.Usage {
 	var info rateLimitInfo
 	if len(raw) == 0 || json.Unmarshal(raw, &info) != nil {
 		return nil
 	}
-	u := &Usage{Window: info.RateLimitType, Status: info.Status, ResetsAt: unixTime(info.ResetsAt), At: time.Now().UTC()}
+	u := &model.Usage{Window: info.RateLimitType, Status: info.Status, ResetsAt: unixTime(info.ResetsAt), At: time.Now().UTC()}
 	if info.Utilization != nil {
 		u.Pct, u.HasPct = pct(*info.Utilization), true
 	}
-	if info.RateLimitType == "five_hour" {
+	if info.RateLimitType == model.WindowFiveHour {
 		u.FiveHourResetsAt, u.FiveHourStatus = unixTime(info.ResetsAt), info.Status
 		if info.Utilization != nil {
 			u.FiveHourPct, u.FiveHourHasPct = u.Pct, true
@@ -63,7 +56,7 @@ func ParseRateLimit(raw json.RawMessage) *Usage {
 	}
 	sevenFromWindows := u.SevenDayHasPct
 	for name, w := range info.UnifiedWindows {
-		if name == "five_hour" {
+		if name == model.WindowFiveHour {
 			if t := unixTime(w.ResetsAt); !t.IsZero() {
 				u.FiveHourResetsAt = t
 			}
@@ -91,13 +84,13 @@ func ParseRateLimit(raw json.RawMessage) *Usage {
 				u.ResetsAt = t
 			}
 		}
-		if w.Status == "rejected" || (w.Status == "allowed_warning" && u.Status != "rejected") {
+		if w.Status == model.UsageRejected || (w.Status == model.UsageAllowedWarning && u.Status != model.UsageRejected) {
 			u.Status = w.Status
 		}
 	}
 	for name, w := range info.UnifiedWindows {
-		if model.IsSevenDay(name) && w.Status == "rejected" {
-			u.SevenDayStatus = "rejected"
+		if model.IsSevenDay(name) && w.Status == model.UsageRejected {
+			u.SevenDayStatus = model.UsageRejected
 			if t := unixTime(w.ResetsAt); !t.IsZero() && u.SevenDayResetsAt.IsZero() {
 				u.SevenDayResetsAt = t
 			}
@@ -108,5 +101,3 @@ func ParseRateLimit(raw json.RawMessage) *Usage {
 	}
 	return u
 }
-
-func mergeUsage(prev, next *Usage) *Usage { return model.MergeUsage(prev, next, next.At) }

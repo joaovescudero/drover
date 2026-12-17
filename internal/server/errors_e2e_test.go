@@ -116,7 +116,7 @@ steps:
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.syncReports = true
+	s.opts.syncReports = true
 	e.s = s
 	e.ts = httptest.NewServer(s.routes())
 	t.Cleanup(e.ts.Close)
@@ -136,18 +136,18 @@ func enabledReports(max int) *ErrorReportsConfig {
 
 func (e *errEnv) failRun(project, key, origin string, u protocol.RunUpdate) string {
 	e.t.Helper()
-	tj, _ := json.Marshal(model.Task{Key: key, Title: "Confidential title", Description: "Confidential description", Origin: origin})
-	run, err := e.s.store.CreateRun(project, key, "Confidential title", "", "app", protocol.StatusQueued, tj)
+	task := model.Task{Key: key, Title: "Confidential title", Description: "Confidential description", Origin: origin}
+	run, err := e.s.store.CreateRun(store.NewRun{Project: project, Task: task, Repo: "app", Status: model.StatusQueued})
 	if err != nil || run == nil {
 		e.t.Fatalf("create run: %v", err)
 	}
-	leased, err := e.s.store.Lease("fake", "", []string{project}, time.Minute, time.Minute, nil)
+	leased, err := e.s.store.Lease("fake", "", []string{project}, time.Minute, time.Minute, nil, store.Yield{})
 	if err != nil || leased == nil || leased.ID != run.ID {
 		e.t.Fatalf("lease: %v %+v", err, leased)
 	}
-	e.s.store.AddEvents(run.ID, []protocol.Event{{Kind: "warn", Step: "hello", Message: "slow tracker at attempt 3"}, {Kind: "info", Message: "noise"}})
+	e.s.store.AddEvents(run.ID, []protocol.Event{{Kind: "warn", Step: "hello", Message: "slow tracker at attempt 3"}, {Kind: protocol.EventInfo, Message: "noise"}})
 	if u.Status == "" {
-		u.Status = protocol.StatusFailed
+		u.Status = model.StatusFailed
 	}
 	if _, err := e.fake.Do(e.ctx, "POST", "/api/worker/runs/"+run.ID+"/update", u, nil); err != nil {
 		e.t.Fatal(err)
@@ -230,7 +230,7 @@ func TestErrorReportsRunFailures(t *testing.T) {
 
 	e.failRun("acme", "ACME-3", "", protocol.RunUpdate{Message: "step ci: CI failed: build", FailureKind: protocol.FailureTask, ErrorStep: "ci", ErrorStepType: "ci.wait"})
 	e.failRun("acme", "ACME-4", "", protocol.RunUpdate{Message: "step x: boom"})
-	e.failRun("acme", "ACME-5", "", protocol.RunUpdate{Status: protocol.StatusCancelled, Message: "cancelled"})
+	e.failRun("acme", "ACME-5", "", protocol.RunUpdate{Status: model.StatusCancelled, Message: "cancelled"})
 	if n := len(e.reports()); n != 1 {
 		t.Fatalf("expected failures reported: %d reports", n)
 	}
@@ -249,12 +249,11 @@ func TestErrorReportsRunFailures(t *testing.T) {
 	}
 	got, _ := e.s.store.GetIngest(in.ID)
 	run, err := e.s.store.GetRun(got.RunID)
-	if err != nil || run.Status != protocol.StatusQueued || run.Project != "drover" {
+	if err != nil || run.Status != model.StatusQueued || run.Project != "drover" {
 		t.Fatalf("report run = %+v err=%v", run, err)
 	}
-	tj, _ := e.s.store.TaskJSON(run.ID)
-	if !strings.Contains(string(tj), `"origin":"error_report"`) {
-		t.Errorf("task = %s", tj)
+	if task, _ := e.s.store.RunTask(run.ID); task.Origin != model.OriginErrorReport {
+		t.Errorf("task = %+v", task)
 	}
 	var list []protocol.Ingest
 	e.admin.Do(e.ctx, "GET", "/api/ingest?project=drover", nil, &list)
@@ -266,11 +265,11 @@ func TestErrorReportsRunFailures(t *testing.T) {
 		t.Errorf("run events:\n%s", ev)
 	}
 
-	leased, _ := e.s.store.Lease("fake", "", []string{"drover"}, time.Minute, time.Minute, nil)
+	leased, _ := e.s.store.Lease("fake", "", []string{"drover"}, time.Minute, time.Minute, nil, store.Yield{})
 	if leased == nil || leased.ID != run.ID {
 		t.Fatalf("lease report run: %+v", leased)
 	}
-	e.fake.Do(e.ctx, "POST", "/api/worker/runs/"+run.ID+"/update", protocol.RunUpdate{Status: protocol.StatusFailed,
+	e.fake.Do(e.ctx, "POST", "/api/worker/runs/"+run.ID+"/update", protocol.RunUpdate{Status: model.StatusFailed,
 		Message: "step implement: something completely different", FailureKind: protocol.FailureInternal, ErrorStepType: "agent",
 		State: json.RawMessage(`{"task":{"key":"77","origin":"error_report"}}`)}, nil)
 	if n := len(e.reports()); n != 1 {
@@ -314,8 +313,7 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 	}
 
 	pes := []protocol.ProcessError{
-		{Kind: "process", Project: "acme", Op: "bundle", Message: "invalid bundle: project.yaml: line 3", Count: 1},
-		{Kind: "process", Op: "error_reports", Message: "could not send"},
+		{Kind: protocol.ProcessErrorProcess, Project: "acme", Op: "bundle", Message: "invalid bundle: project.yaml: line 3", Count: 1},
 	}
 	if _, err := e.fake.Do(e.ctx, "POST", "/api/worker/errors", pes, nil); err != nil {
 		t.Fatal(err)
@@ -327,18 +325,16 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 
 	writeFile(t, filepath.Join(e.root, "projects", "broken", "project.yaml"), "id: broken\nnot valid: [\n")
 	e.s.cfg.ErrorReports.ConfigGrace = config.Duration(20 * time.Millisecond)
-	if got := e.s.reloadProjects(); len(got) != 0 {
+	if got := e.s.loadProjects(); len(got) != 0 {
 		t.Fatalf("config error reported before grace: %+v", got)
 	}
-	time.Sleep(30 * time.Millisecond)
-	for _, r := range e.s.reloadProjects() {
-		e.s.report(r)
-	}
+	advanceClock(e.s, 30*time.Millisecond)
+	e.s.reloadProjects()
 	reps = e.reports()
 	if len(reps) != 3 || !strings.Contains(reps[0].Title, "project_config") || !strings.Contains(reps[0].Briefing, "**Project:** broken") {
 		t.Fatalf("config report = %+v", reps)
 	}
-	if got := e.s.reloadProjects(); len(got) != 0 {
+	if got := e.s.loadProjects(); len(got) != 0 {
 		t.Errorf("unchanged error reported again: %+v", got)
 	}
 
@@ -349,13 +345,32 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 	if ev := e.events(r); !strings.Contains(ev, "daily limit (3) reached") {
 		t.Errorf("run events:\n%s", ev)
 	}
-	norm := normalizeError("step x: claude exited: signal killed", "acme")
-	if _, err := e.s.store.GetErrorReport(fingerprint(reportRun, "agent", norm)); err != store.ErrNotFound {
-		t.Errorf("limited error recorded: %v", err)
+	norm := normalizeError("step x: claude exited: signal killed", "x", "acme")
+	if out, _, err := e.s.store.RecordError(store.ErrorOccurrence{Fingerprint: fingerprint(reportRun, "agent", norm)}, time.Hour, 3); out != store.ErrorLimited {
+		t.Errorf("limited error recorded: %s %v", out, err)
 	}
 	e.s.report(errorReport{Kind: reportProcess, Project: "broken", Op: "project_config", Message: "project config invalid: " + e.s.projects["broken"].err.Error()})
 	if rep, _ := e.s.store.ErrorReportByIngest(reps[0].ID); rep == nil || rep.Count != 2 {
 		t.Errorf("config report not deduplicated: %+v", rep)
+	}
+}
+
+func TestWorkerErrorsAcceptsLegacyKind(t *testing.T) {
+	e := newErrEnv(t, enabledReports(5))
+	var hb protocol.HeartbeatResponse
+	e.fake.Do(e.ctx, "POST", "/api/worker/heartbeat", protocol.HeartbeatRequest{Hostname: "h"}, &hb)
+	body := json.RawMessage(`[{"kind":"process","project":"acme","op":"bundle","message":"invalid bundle: project.yaml: line 3","count":1}]`)
+	if got, err := e.fake.Do(e.ctx, "POST", "/api/worker/errors", body, nil); err != nil || got {
+		t.Fatalf("post = %v, %v", got, err)
+	}
+	reps := e.reports()
+	if len(reps) != 1 || !strings.Contains(reps[0].Briefing, "**Type:** process") {
+		t.Fatalf("reports = %+v", reps)
+	}
+	rep, err := e.s.store.ErrorReportByIngest(reps[0].ID)
+	want := fingerprint(reportProcess, "bundle", normalizeError("invalid bundle: project.yaml: line 3", "", "acme"))
+	if err != nil || rep == nil || rep.Kind != reportProcess || rep.Fingerprint != want {
+		t.Fatalf("report = %+v, %v", rep, err)
 	}
 }
 
@@ -406,8 +421,8 @@ func TestErrorReportE2EWorker(t *testing.T) {
 	}
 	go w.Run(e.ctx)
 
-	tj, _ := json.Marshal(model.Task{Key: "ACME-1", Title: "Confidential title", Description: "Confidential description"})
-	failed, _ := e.s.store.CreateRun("acme", "ACME-1", "Confidential title", "", "app", protocol.StatusQueued, tj)
+	task := model.Task{Key: "ACME-1", Title: "Confidential title", Description: "Confidential description"}
+	failed, _ := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: task, Repo: "app", Status: model.StatusQueued})
 	deadline := time.Now().Add(30 * time.Second)
 	var in *protocol.Ingest
 	for in == nil || in.RunID == "" {
@@ -421,7 +436,7 @@ func TestErrorReportE2EWorker(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	r, _ := e.s.store.GetRun(failed.ID)
-	if r.Status != protocol.StatusFailed || r.FailureKind != protocol.FailureInternal || strings.Contains(r.Message, secretValue) {
+	if r.Status != model.StatusFailed || r.FailureKind != protocol.FailureInternal || strings.Contains(r.Message, secretValue) {
 		t.Fatalf("failed run = %+v", r)
 	}
 	e.mu.Lock()
@@ -441,19 +456,22 @@ func TestErrorReportE2EWorker(t *testing.T) {
 	var d struct {
 		Run protocol.Run `json:"run"`
 	}
-	for !protocol.Terminal(d.Run.Status) && time.Now().Before(deadline) {
+	for !model.Terminal(d.Run.Status) && time.Now().Before(deadline) {
 		e.admin.Do(e.ctx, "GET", "/api/runs/"+in.RunID, nil, &d)
 		time.Sleep(100 * time.Millisecond)
 	}
-	if d.Run.Status != protocol.StatusSucceeded || !strings.Contains(string(d.Run.State), `"origin":"error_report"`) ||
+	if d.Run.Status != model.StatusSucceeded || !strings.Contains(string(d.Run.State), `"origin":"error_report"`) ||
 		!strings.Contains(string(d.Run.State), `"implemented":"yes"`) {
 		t.Fatalf("report run = %+v\n%s", d.Run, e.events(in.RunID))
 	}
 	if ev := e.events(in.RunID); !strings.Contains(ev, "[go_ahead] step: skipped") {
 		t.Errorf("go_ahead not skipped:\n%s", ev)
 	}
-	time.Sleep(1200 * time.Millisecond)
-	if ev := e.events(failed.ID); !strings.Contains(ev, "error reported to drover: ingest "+in.ID) || strings.Contains(ev, secretValue) {
+	reported := "error reported to drover: ingest " + in.ID
+	for !strings.Contains(e.events(failed.ID), reported) && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if ev := e.events(failed.ID); !strings.Contains(ev, reported) || strings.Contains(ev, secretValue) {
 		t.Errorf("failed run events:\n%s", ev)
 	}
 }
@@ -480,11 +498,10 @@ func TestInboxIngestKeepsOrigin(t *testing.T) {
 	e.fake.Do(e.ctx, "POST", "/api/worker/ingest/"+in.ID+"/result", protocol.IngestResult{Task: &model.Task{Key: "10"}}, nil)
 	got, _ = e.s.store.GetIngest(in.ID)
 	run, err := e.s.store.GetRun(got.RunID)
-	if err != nil || run.Status != protocol.StatusPending {
+	if err != nil || run.Status != model.StatusPending {
 		t.Fatalf("run = %+v err=%v", run, err)
 	}
-	tj, _ := e.s.store.TaskJSON(run.ID)
-	if !strings.Contains(string(tj), `"origin":"ingest"`) {
-		t.Errorf("task = %s", tj)
+	if task, _ := e.s.store.RunTask(run.ID); task.Origin != model.OriginIngest {
+		t.Errorf("task = %+v", task)
 	}
 }

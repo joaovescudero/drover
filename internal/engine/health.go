@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,17 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/clock"
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
-
-func envf(format string, a ...any) error {
-	return &stepFailure{msg: fmt.Sprintf(format, a...), env: true}
-}
-
-func isEnvFailure(err error) bool {
-	var sf *stepFailure
-	return errors.As(err, &sf) && sf.env
-}
 
 var healthLocks sync.Map
 
@@ -41,11 +36,8 @@ func (e *Engine) healthGuard(ctx context.Context, step config.Step) (func(), err
 			m.RUnlock()
 		}
 	}
-	if e.Project == nil {
-		return release, nil
-	}
 	var checks []config.HealthCheck
-	for _, h := range e.Project.Health {
+	for _, h := range e.Bundle.Project.Health {
 		if slices.Contains(h.Steps, step.ID) && h.AppliesTo(e.Worker, runtime.GOOS) {
 			checks = append(checks, h)
 		}
@@ -75,13 +67,7 @@ func acquireHealthLock(ctx context.Context, deadline time.Time, try func() bool)
 		if left <= 0 {
 			return errHealthLockTimeout
 		}
-		t := time.NewTimer(min(healthLockPoll, left))
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return ErrCancelled
-		case <-t.C:
-		}
+		clock.Sleep(ctx, min(healthLockPoll, left))
 	}
 	return nil
 }
@@ -96,23 +82,23 @@ func (e *Engine) ensureHealthy(ctx context.Context, stepID string, h config.Heal
 	var lastErr error = errHealthLockTimeout
 	lastOut := ""
 	stillFailing := func() error {
-		return envf("host environment %q still failing after %s (check: %v): %s", h.Name, wait, lastErr, tailStr(lastOut, 500))
+		return envf("host environment %q still failing after %s (check: %v): %s", h.Name, wait, lastErr, textutil.Tail(lastOut, 500))
 	}
 	lockErr := func(err error) error {
 		if errors.Is(err, ErrCancelled) {
 			return ErrCancelled
 		}
-		e.Reporter.Event(stepID, "warn", fmt.Sprintf("health %s: timed out waiting for steps in use", h.Name))
+		e.Reporter.Event(stepID, protocol.EventWarn, fmt.Sprintf("health %s: timed out waiting for steps in use", h.Name))
 		return stillFailing()
 	}
 	for attempt := 0; ; attempt++ {
 		if err := acquireHealthLock(ctx, deadline, m.TryRLock); err != nil {
 			return lockErr(err)
 		}
-		out, err := e.healthCmd(ctx, h, h.Check)
+		out, err := e.hostCmd(ctx, h.Check, healthTimeout(h))
 		if err == nil {
 			if attempt > 0 {
-				e.Reporter.Event(stepID, "info", "health "+h.Name+": ok")
+				e.Reporter.Event(stepID, protocol.EventInfo, "health "+h.Name+": ok")
 			}
 			return nil
 		}
@@ -121,17 +107,17 @@ func (e *Engine) ensureHealthy(ctx context.Context, stepID string, h config.Heal
 			return ErrCancelled
 		}
 		lastErr, lastOut = err, out
-		e.Reporter.Event(stepID, "warn", fmt.Sprintf("health %s failing: %v\n%s", h.Name, err, tailStr(out, 1500)))
+		e.Reporter.Event(stepID, protocol.EventWarn, fmt.Sprintf("health %s failing: %v\n%s", h.Name, err, textutil.Tail(out, 1500)))
 		if h.Repair != "" && repairs < healthMaxRepairs {
 			if err := acquireHealthLock(ctx, deadline, m.TryLock); err != nil {
 				return lockErr(err)
 			}
-			if _, cerr := e.healthCmd(ctx, h, h.Check); cerr != nil && ctx.Err() == nil {
+			if _, cerr := e.hostCmd(ctx, h.Check, healthTimeout(h)); cerr != nil && ctx.Err() == nil {
 				repairs++
-				e.Reporter.Event(stepID, "info", fmt.Sprintf("health %s: repairing (attempt %d)", h.Name, repairs))
-				rout, rerr := e.healthCmd(ctx, h, h.Repair)
+				e.Reporter.Event(stepID, protocol.EventInfo, fmt.Sprintf("health %s: repairing (attempt %d)", h.Name, repairs))
+				rout, rerr := e.hostCmd(ctx, h.Repair, healthTimeout(h))
 				if rerr != nil {
-					e.Reporter.Event(stepID, "warn", fmt.Sprintf("health %s: repair failed: %v\n%s", h.Name, rerr, tailStr(rout, 1500)))
+					e.Reporter.Event(stepID, protocol.EventWarn, fmt.Sprintf("health %s: repair failed: %v\n%s", h.Name, rerr, textutil.Tail(rout, 1500)))
 				}
 			}
 			m.Unlock()
@@ -143,26 +129,18 @@ func (e *Engine) ensureHealthy(ctx context.Context, stepID string, h config.Heal
 		if time.Now().After(deadline) {
 			return stillFailing()
 		}
-		select {
-		case <-ctx.Done():
+		if clock.Sleep(ctx, healthRecheck) != nil {
 			return ErrCancelled
-		case <-time.After(healthRecheck):
 		}
 	}
 }
 
-func (e *Engine) healthCmd(ctx context.Context, h config.HealthCheck, script string) (string, error) {
-	timeout := h.Timeout.D()
-	if timeout == 0 {
-		timeout = 5 * time.Minute
-	}
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	dir := e.Layout.Root
-	out, err := e.sh(cctx, dir, script, nil, timeout)
-	if err == nil && cctx.Err() != nil {
-		err = cctx.Err()
-	}
+func healthTimeout(h config.HealthCheck) time.Duration {
+	return cmp.Or(h.Timeout.D(), 5*time.Minute)
+}
+
+func (e *Engine) hostCmd(ctx context.Context, script string, timeout time.Duration) (string, error) {
+	out, err := e.sh(ctx, e.Layout.Root, script, nil, timeout)
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		err = fmt.Errorf("exit %d", ee.ExitCode())

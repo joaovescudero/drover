@@ -6,9 +6,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/store"
 )
+
+func appDevices(st *store.Store) ([]store.Device, error) {
+	var all []store.Device
+	for _, kind := range []string{protocol.DeviceKindDevice, protocol.DeviceKindLiveActivity, protocol.DeviceKindPushToStart} {
+		ds, err := st.ListDevices(kind, pushBundle)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, ds...)
+	}
+	return all, nil
+}
 
 func storeDevice(tok, kind, run string) store.Device {
 	return store.Device{Token: tok, Platform: "ios", Environment: "sandbox", BundleID: "com.example.app", Kind: kind, RunID: run}
@@ -35,7 +48,7 @@ func TestRegisterDevice(t *testing.T) {
 	if code := e.post(e.adminTok, "/api/devices", validReg(), nil); code != 204 {
 		t.Fatalf("POST = %d, want 204", code)
 	}
-	ds, err := e.s.store.ListDevices("")
+	ds, err := appDevices(e.s.store)
 	if err != nil || len(ds) != 1 {
 		t.Fatalf("devices = %v, %v", ds, err)
 	}
@@ -44,7 +57,7 @@ func TestRegisterDevice(t *testing.T) {
 		t.Fatalf("stored %+v", d)
 	}
 
-	run, err := e.s.store.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +66,7 @@ func TestRegisterDevice(t *testing.T) {
 	if code := e.post(e.adminTok, "/api/devices", body, nil); code != 204 {
 		t.Fatalf("POST liveactivity = %d", code)
 	}
-	ds, _ = e.s.store.ListDevices("")
+	ds, _ = appDevices(e.s.store)
 	if len(ds) != 1 || ds[0].Kind != protocol.DeviceKindLiveActivity || ds[0].RunID != run.ID || !ds[0].CreatedAt.Equal(d.CreatedAt) {
 		t.Fatalf("after upsert %+v", ds)
 	}
@@ -61,7 +74,7 @@ func TestRegisterDevice(t *testing.T) {
 
 func TestRegisterDeviceValidation(t *testing.T) {
 	e := newAdminStatusEnv(t)
-	run, err := e.s.store.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,18 +129,18 @@ func TestRegisterDeviceRunChecks(t *testing.T) {
 	if code := e.post(e.adminTok, "/api/devices", body, nil); code != 404 {
 		t.Errorf("missing run: %d, want 404", code)
 	}
-	run, err := e.s.store.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := e.s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.s.store.SetStatus(run.ID, []string{protocol.StatusQueued}, protocol.StatusCancelled, "", ""); err != nil {
+	if err := e.s.store.SetStatus(run.ID, []string{model.StatusQueued}, model.StatusCancelled, ""); err != nil {
 		t.Fatal(err)
 	}
 	body["run_id"] = run.ID
 	if code := e.post(e.adminTok, "/api/devices", body, nil); code != 409 {
 		t.Errorf("terminal run: %d, want 409", code)
 	}
-	if ds, _ := e.s.store.ListDevices(""); len(ds) != 0 {
+	if ds, _ := appDevices(e.s.store); len(ds) != 0 {
 		t.Errorf("stored %+v", ds)
 	}
 }
@@ -140,7 +153,7 @@ func TestDeleteDeviceEndpoint(t *testing.T) {
 	if code := e.del(e.adminTok, "/api/devices/ABCDEF0123"); code != 204 {
 		t.Errorf("DELETE = %d, want 204", code)
 	}
-	if ds, _ := e.s.store.ListDevices(""); len(ds) != 0 {
+	if ds, _ := appDevices(e.s.store); len(ds) != 0 {
 		t.Errorf("not deleted: %+v", ds)
 	}
 	if code := e.del(e.adminTok, "/api/devices/abcdef0123"); code != 204 {
@@ -168,30 +181,30 @@ func TestSweepDevicesHourly(t *testing.T) {
 	e := newAdminStatusEnv(t)
 	st := e.s.store
 	now := time.Now()
-	run, err := st.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := st.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
 	old := now.Add(-61 * 24 * time.Hour)
-	if err := st.UpsertDevice(storeDevice("01", protocol.DeviceKindDevice, ""), old); err != nil {
+	if _, err := st.ReplaceDevice(storeDevice("01", protocol.DeviceKindDevice, ""), "", old); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpsertDevice(storeDevice("02", protocol.DeviceKindLiveActivity, run.ID), now); err != nil {
+	if _, err := st.ReplaceDevice(storeDevice("02", protocol.DeviceKindLiveActivity, run.ID), "", now); err != nil {
 		t.Fatal(err)
 	}
 	e.s.sweepDevices(now)
-	if ds, _ := st.ListDevices(""); len(ds) != 1 || ds[0].Token != "02" {
+	if ds, _ := appDevices(st); len(ds) != 1 || ds[0].Token != "02" {
 		t.Fatalf("after first sweep %+v", ds)
 	}
-	if err := st.SetStatus(run.ID, []string{protocol.StatusQueued}, protocol.StatusCancelled, "", ""); err != nil {
+	if err := st.SetStatus(run.ID, []string{model.StatusQueued}, model.StatusCancelled, ""); err != nil {
 		t.Fatal(err)
 	}
 	e.s.sweepDevices(now.Add(30 * time.Minute))
-	if ds, _ := st.ListDevices(""); len(ds) != 1 {
+	if ds, _ := appDevices(st); len(ds) != 1 {
 		t.Fatalf("sweep ran before an hour: %+v", ds)
 	}
 	e.s.sweepDevices(now.Add(time.Hour))
-	if ds, _ := st.ListDevices(""); len(ds) != 0 {
+	if ds, _ := appDevices(st); len(ds) != 0 {
 		t.Fatalf("live activity of finished run kept: %+v", ds)
 	}
 }

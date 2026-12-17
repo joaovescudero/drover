@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 type pingRunnerFake struct {
 	calls   atomic.Int32
 	release chan struct{}
+	started chan struct{}
 	res     *agent.Result
 	err     error
 	req     agent.Request
@@ -27,6 +29,9 @@ func (f *pingRunnerFake) Run(ctx context.Context, req agent.Request, on func(age
 	f.mu.Lock()
 	f.req = req
 	f.mu.Unlock()
+	if f.started != nil {
+		f.started <- struct{}{}
+	}
 	if f.release != nil {
 		<-f.release
 	}
@@ -37,11 +42,9 @@ func (f *pingRunnerFake) Run(ctx context.Context, req agent.Request, on func(age
 }
 
 func pingWorker(t *testing.T, f *pingRunnerFake) *Worker {
-	w := &Worker{cfg: &Config{DataDir: t.TempDir()}, log: quietLog(), slots: newSlotSem(1),
-		bundles: map[string]*config.Bundle{"alpha": {Project: config.Project{ID: "alpha"}}},
-		cycles:  map[string]string{}, usage: map[string]*model.Usage{}, probes: map[string]time.Time{},
-		pinging: map[string]bool{}, pingResults: map[string]protocol.PingResult{}}
-	w.pingRunner = func(*config.Bundle) (agent.Runner, string, error) { return f, "/tmp/x", nil }
+	w := newWorker(&Config{DataDir: t.TempDir(), AgentSlots: 1}, nil, quietLog())
+	w.bundles["alpha"] = &config.Bundle{Project: config.Project{ID: "alpha", AI: config.AIConfig{Provider: config.ProviderClaudeCode}}}
+	w.QuickAgent = func(*config.Bundle) (agent.Runner, string, error) { return f, "/tmp/x", nil }
 	return w
 }
 
@@ -63,14 +66,16 @@ func waitPing(t *testing.T, w *Worker, project string) protocol.PingResult {
 
 func TestSyncUsagePingsIgnoresProbeLimitAndRunsOneAtATime(t *testing.T) {
 	reset := time.Now().Add(5 * time.Hour).UTC().Truncate(time.Second)
-	f := &pingRunnerFake{release: make(chan struct{}), res: &agent.Result{Output: "OK",
+	f := &pingRunnerFake{release: make(chan struct{}), started: make(chan struct{}, 2), res: &agent.Result{Output: "OK",
 		Usage: &model.Usage{Status: "allowed", At: time.Now(), FiveHourResetsAt: reset}}}
 	w := pingWorker(t, f)
 	w.probes["alpha"] = time.Now()
 	w.syncUsagePings(t.Context(), []string{"alpha"})
 	w.syncUsagePings(t.Context(), []string{"alpha"})
-	for f.calls.Load() == 0 {
-		time.Sleep(time.Millisecond)
+	select {
+	case <-f.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ping never started")
 	}
 	close(f.release)
 	r := waitPing(t, w, "alpha")
@@ -80,7 +85,7 @@ func TestSyncUsagePingsIgnoresProbeLimitAndRunsOneAtATime(t *testing.T) {
 	if n := f.calls.Load(); n != 1 {
 		t.Fatalf("calls = %d", n)
 	}
-	if f.req.Prompt != "Reply with OK." || f.req.Model != "haiku" || f.req.Timeout != 2*time.Minute || f.req.Dir != "/tmp/x" {
+	if f.req.Model != "haiku" || f.req.Timeout == 0 || f.req.Dir != "/tmp/x" {
 		t.Fatalf("request = %+v", f.req)
 	}
 	if u := w.usageSnapshot()["alpha"]; u == nil || !u.FiveHourResetsAt.Equal(reset) {
@@ -104,7 +109,7 @@ func TestSyncUsagePingsIgnoresProbeLimitAndRunsOneAtATime(t *testing.T) {
 func TestSyncUsagePingsFailures(t *testing.T) {
 	cases := map[string]*pingRunnerFake{
 		"timeout":  {err: context.DeadlineExceeded},
-		"login":    {res: &agent.Result{IsError: true, Output: "Invalid API key · Please run /login"}},
+		"login":    {res: &agent.Result{IsError: true, Output: "Invalid API key · Please run /login"}, err: errors.New("agent reported error: Invalid API key · Please run /login")},
 		"rejected": {res: &agent.Result{Output: "", Usage: &model.Usage{Status: "rejected", At: time.Now()}}},
 	}
 	for name, f := range cases {

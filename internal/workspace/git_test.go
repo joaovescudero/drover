@@ -209,7 +209,6 @@ func TestCheckoutBranch(t *testing.T) {
 func TestUnpushed(t *testing.T) {
 	f := newGitFixture(t)
 	work := f.clone("work")
-	w := f.wrap(work)
 	const branch, base = "auto/unpushed", "main"
 
 	unpushed := func(want int, when string) {
@@ -233,11 +232,46 @@ func TestUnpushed(t *testing.T) {
 	f.commit(work, "3.txt", "3\n")
 	unpushed(3, "3 local commits, never pushed")
 
-	w.must("push", "-u", "origin", "HEAD:refs/heads/"+branch)
+	if err := work.PushBranch(f.ctx, branch, false); err != nil {
+		t.Fatalf("PushBranch: %v", err)
+	}
 	unpushed(0, "after push")
 
 	f.commit(work, "4.txt", "4\n")
 	unpushed(1, "one commit after push")
+}
+
+func TestPushBranch(t *testing.T) {
+	f := newGitFixture(t)
+	work := f.clone("work")
+	w := f.wrap(work)
+	const branch = "auto/push"
+
+	if err := work.CheckoutBranch(f.ctx, branch, "main"); err != nil {
+		t.Fatalf("CheckoutBranch: %v", err)
+	}
+	head := f.commit(work, "1.txt", "1\n")
+	if err := work.PushBranch(f.ctx, branch, false); err != nil {
+		t.Fatalf("PushBranch: %v", err)
+	}
+	if got := w.must("ls-remote", "origin", "refs/heads/"+branch); !strings.HasPrefix(got, head) {
+		t.Errorf("ls-remote = %q, want %s", got, head)
+	}
+	if got := w.must("rev-parse", "--abbrev-ref", "@{u}"); got != "origin/"+branch {
+		t.Errorf("upstream = %q, want origin/%s", got, branch)
+	}
+
+	w.must("reset", "--hard", "HEAD~1")
+	rewritten := f.commit(work, "2.txt", "2\n")
+	if err := work.PushBranch(f.ctx, branch, false); err == nil {
+		t.Fatal("PushBranch without force accepted a rewritten history")
+	}
+	if err := work.PushBranch(f.ctx, branch, true); err != nil {
+		t.Fatalf("PushBranch force: %v", err)
+	}
+	if got := w.must("ls-remote", "origin", "refs/heads/"+branch); !strings.HasPrefix(got, rewritten) {
+		t.Errorf("ls-remote after force = %q, want %s", got, rewritten)
+	}
 }
 
 func TestHasChanges(t *testing.T) {
@@ -276,15 +310,15 @@ func TestGitEnvUnlocalized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	genv := gitProcessEnv(t, g)
+	got := gitProcessEnv(t, g)
 	for _, k := range []string{"LC_ALL", "LANGUAGE"} {
-		if v, ok := genv[k]; ok {
+		if v, ok := got[k]; ok {
 			t.Errorf("git env keeps %s=%s", k, v)
 		}
 	}
 	for k, want := range map[string]string{"LC_MESSAGES": "C", "LANG": "pt_BR.UTF-8", "LC_CTYPE": "pt_BR.UTF-8"} {
-		if genv[k] != want {
-			t.Errorf("git env %s = %q, want %q", k, genv[k], want)
+		if got[k] != want {
+			t.Errorf("git env %s = %q, want %q", k, got[k], want)
 		}
 	}
 	if env.Get("LC_ALL") != "pt_BR.UTF-8" {

@@ -5,22 +5,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 func TestUpdateRunNotLeased(t *testing.T) {
 	s := openTest(t)
-	r, err := s.CreateRun("p", "T-1", "t", "", "", protocol.StatusQueued, nil)
+	r, err := s.CreateRun(NewRun{Project: "p", Task: model.Task{Key: "T-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
-	up := protocol.RunUpdate{Status: protocol.StatusSucceeded}
+	up := protocol.RunUpdate{Status: model.StatusSucceeded}
 	for _, id := range []string{r.ID, "nope"} {
 		if err := s.UpdateRun(id, "w1", up); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%s: err = %v, want ErrNotFound", id, err)
 		}
 	}
-	if got, err := s.Lease("w1", "", []string{"p"}, time.Minute, 0, nil); err != nil || got == nil {
+	if got, err := s.Lease("w1", "", []string{"p"}, time.Minute, 0, nil, Yield{}); err != nil || got == nil {
 		t.Fatalf("lease = %v %v", got, err)
 	}
 	if err := s.UpdateRun(r.ID, "w2", up); !errors.Is(err, ErrNotFound) {
@@ -69,53 +70,53 @@ func TestFinishCloseNotClaimed(t *testing.T) {
 
 func TestFinishIngestNotClaimed(t *testing.T) {
 	s := openTest(t)
-	in, err := s.CreateIngest("p", "t", "b", nil, "")
+	in, err := s.CreateIngest(NewIngest{Project: "p", Title: "t", Briefing: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{in.ID, "nope"} {
-		if err := s.FinishIngest(id, "w1", "K-1", "u", "", ""); !errors.Is(err, ErrNotFound) {
+		if err := s.FinishIngest(id, "w1", "K-1", "u", ""); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%s: err = %v, want ErrNotFound", id, err)
 		}
 	}
 	if _, err := s.ClaimIngests("w1", []string{"p"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishIngest(in.ID, "w2", "K-1", "u", "", ""); !errors.Is(err, ErrNotFound) {
+	if err := s.FinishIngest(in.ID, "w2", "K-1", "u", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("wrong worker: err = %v", err)
 	}
-	if err := s.FinishIngest(in.ID, "w1", "K-1", "u", "", ""); err != nil {
+	if err := s.FinishIngest(in.ID, "w1", "K-1", "u", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishIngest(in.ID, "w1", "K-1", "u", "", ""); !errors.Is(err, ErrNotFound) {
+	if err := s.FinishIngest(in.ID, "w1", "K-1", "u", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("already done: err = %v", err)
 	}
 	s.Close()
-	if err := s.FinishIngest(in.ID, "w1", "K-1", "u", "", ""); err == nil || errors.Is(err, ErrNotFound) {
+	if err := s.FinishIngest(in.ID, "w1", "K-1", "u", ""); err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("closed db: err = %v, want a non-ErrNotFound error", err)
 	}
 }
 
-func TestFinishCycleNotClaimed(t *testing.T) {
-	s := openTemp(t)
-	if err := s.FinishCycle("nope", "w1", protocol.CycleDone, "", "", nil, 0); !errors.Is(err, ErrNotFound) {
+func TestFailCycleNotClaimed(t *testing.T) {
+	s := openTest(t)
+	if err := s.FailCycle("nope", "w1", "", "", nil, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown id: err = %v", err)
 	}
 	c, err := s.ClaimCycle("p", "w1", time.Minute)
 	if err != nil || c == nil {
 		t.Fatalf("claim = %v %v", c, err)
 	}
-	if err := s.FinishCycle(c.ID, "w2", protocol.CycleDone, "", "", nil, 0); !errors.Is(err, ErrNotFound) {
+	if err := s.FailCycle(c.ID, "w2", "", "", nil, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("wrong worker: err = %v", err)
 	}
-	if err := s.FinishCycle(c.ID, "w1", protocol.CycleFailed, "", "boom", nil, 0); err != nil {
+	if err := s.FailCycle(c.ID, "w1", "", "boom", nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishCycle(c.ID, "w1", protocol.CycleDone, "", "", nil, 0); !errors.Is(err, ErrNotFound) {
+	if err := s.FailCycle(c.ID, "w1", "", "", nil, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("not running: err = %v", err)
 	}
 	s.Close()
-	if err := s.FinishCycle(c.ID, "w1", protocol.CycleDone, "", "", nil, 0); err == nil || errors.Is(err, ErrNotFound) {
+	if err := s.FailCycle(c.ID, "w1", "", "", nil, 0); err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("closed db: err = %v, want a non-ErrNotFound error", err)
 	}
 }

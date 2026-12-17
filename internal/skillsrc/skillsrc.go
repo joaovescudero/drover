@@ -13,8 +13,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,11 +20,11 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/joaovescudero/drover/internal/config"
+	"github.com/joaovescudero/drover/internal/fsutil"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const MaxBytes = 20 << 20
-
-var NameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 const markerFile = ".drover-skills.json"
 
@@ -37,6 +35,7 @@ type Skill struct {
 type Runner func(ctx context.Context, dir, script string, env map[string]string, timeout time.Duration) (string, error)
 
 func Key(src config.SkillSource) string {
+	src.Defaults()
 	sum := sha256.Sum256([]byte(strings.Join([]string{src.Type, src.Run, src.URL, src.Ref, src.Path}, "\x00")))
 	return hex.EncodeToString(sum[:8])
 }
@@ -53,7 +52,7 @@ func Cached(root string, src config.SkillSource) ([]Skill, bool) {
 	}
 	out := make([]Skill, 0, len(names))
 	for _, n := range names {
-		if !NameRe.MatchString(n) {
+		if !config.SkillNameRe.MatchString(n) {
 			return nil, false
 		}
 		if fi, err := os.Stat(filepath.Join(dir, n, "SKILL.md")); err != nil || !fi.Mode().IsRegular() {
@@ -74,6 +73,7 @@ func lockOf(k string) chan struct{} {
 }
 
 func Ensure(ctx context.Context, root string, src config.SkillSource, run Runner) ([]Skill, error) {
+	src.Defaults()
 	key := Key(src)
 	l := lockOf(filepath.Join(root, key))
 	select {
@@ -92,7 +92,7 @@ func Ensure(ctx context.Context, root string, src config.SkillSource, run Runner
 	if err != nil {
 		return nil, err
 	}
-	defer removeAll(tmp)
+	defer fsutil.RemoveTree(tmp)
 	found, err := fetch(ctx, tmp, src, run)
 	if err != nil {
 		return nil, err
@@ -110,7 +110,7 @@ func Ensure(ctx context.Context, root string, src config.SkillSource, run Runner
 		names = append(names, f.Name)
 	}
 	dst := filepath.Join(root, key)
-	removeAll(dst)
+	fsutil.RemoveTree(dst)
 	if err := os.Rename(out, dst); err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func Prune(root string, keep map[string]bool, minAge time.Duration) {
 		l := lockOf(dir)
 		select {
 		case l <- struct{}{}:
-			removeAll(dir)
+			fsutil.RemoveTree(dir)
 			<-l
 		default:
 		}
@@ -154,10 +154,7 @@ func Prune(root string, keep map[string]bool, minAge time.Duration) {
 }
 
 func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) ([]Skill, error) {
-	timeout := src.Timeout.D()
-	if timeout <= 0 {
-		timeout = config.SkillSourceDefaultTimeout
-	}
+	timeout := src.FetchTimeout()
 	cwd, home := filepath.Join(tmp, "cwd"), filepath.Join(tmp, "home")
 	for _, d := range []string{cwd, home} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -191,18 +188,11 @@ func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) 
 			}
 		}
 		if len(found) == 0 {
-			return nil, fmt.Errorf("the command produced no skill (no .claude/skills/*/SKILL.md in its dir or HOME): %s", Tail(out))
+			return nil, fmt.Errorf("the command produced no skill (no .claude/skills/*/SKILL.md in its dir or HOME): %s", tail(out))
 		}
 		return found, nil
 	case config.SkillSourceGit:
-		if slices.Contains(strings.Split(filepath.ToSlash(src.Path), "/"), "..") {
-			return nil, fmt.Errorf("path %q must be relative, without ..", src.Path)
-		}
-		ref := src.Ref
-		if ref == "" {
-			ref = "main"
-		}
-		env := map[string]string{"GIT_TERMINAL_PROMPT": "0", "DROVER_SKILL_URL": src.URL, "DROVER_SKILL_REF": ref}
+		env := map[string]string{"GIT_TERMINAL_PROMPT": "0", "DROVER_SKILL_URL": src.URL, "DROVER_SKILL_REF": src.Ref}
 		if _, err := runCmd(ctx, run, cwd,
 			`git clone --quiet --depth 1 --branch "$DROVER_SKILL_REF" -- "$DROVER_SKILL_URL" repo`, env, timeout); err != nil {
 			return nil, err
@@ -215,7 +205,7 @@ func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) 
 		target := filepath.Join(repo, filepath.FromSlash(p))
 		if real, err := filepath.EvalSymlinks(target); err != nil {
 			return nil, fmt.Errorf("path %q not found in the repository", src.Path)
-		} else if !within(repo, real) {
+		} else if !fsutil.Within(repo, real) {
 			return nil, fmt.Errorf("path %q leaves the repository", src.Path)
 		} else if fi, err := os.Lstat(target); err != nil || !fi.IsDir() {
 			return nil, fmt.Errorf("path %q is not a directory", src.Path)
@@ -225,7 +215,7 @@ func fetch(ctx context.Context, tmp string, src config.SkillSource, run Runner) 
 			if p == "" {
 				name = repoName(src.URL)
 			}
-			if !NameRe.MatchString(name) {
+			if !config.SkillNameRe.MatchString(name) {
 				return nil, fmt.Errorf("skill dir name %q invalid (lowercase letters, digits and -, up to 64)", name)
 			}
 			if err := checkSkillMD(name, target); err != nil {
@@ -259,7 +249,7 @@ func runCmd(ctx context.Context, run Runner, dir, script string, env map[string]
 		return out, ctx.Err()
 	}
 	if errors.Is(cctx.Err(), context.DeadlineExceeded) {
-		return out, fmt.Errorf("timed out after %s: %s", timeout, Tail(out))
+		return out, fmt.Errorf("timed out after %s: %s", timeout, tail(out))
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
@@ -267,9 +257,9 @@ func runCmd(ctx context.Context, run Runner, dir, script string, env map[string]
 		if ee.ExitCode() == 127 || strings.Contains(out, "command not found") {
 			hint = " (a program is missing on this worker: install it with host_setup)"
 		}
-		return out, fmt.Errorf("exit %d%s: %s", ee.ExitCode(), hint, Tail(out))
+		return out, fmt.Errorf("exit %d%s: %s", ee.ExitCode(), hint, tail(out))
 	}
-	return out, fmt.Errorf("%v: %s", err, Tail(out))
+	return out, fmt.Errorf("%v: %s", err, tail(out))
 }
 
 func collectDir(tmp, base string) ([]Skill, error) {
@@ -292,7 +282,7 @@ func collectDir(tmp, base string) ([]Skill, error) {
 		dir := filepath.Join(base, n)
 		if e.Type()&fs.ModeSymlink != 0 {
 			real, err := filepath.EvalSymlinks(dir)
-			if err != nil || !within(realTmp, real) {
+			if err != nil || !fsutil.Within(realTmp, real) {
 				continue
 			}
 			dir = real
@@ -300,7 +290,7 @@ func collectDir(tmp, base string) ([]Skill, error) {
 		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() || !isFile(filepath.Join(dir, "SKILL.md")) {
 			continue
 		}
-		if !NameRe.MatchString(n) {
+		if !config.SkillNameRe.MatchString(n) {
 			return nil, fmt.Errorf("skill dir name %q invalid (lowercase letters, digits and -, up to 64)", n)
 		}
 		if err := checkSkillMD(n, dir); err != nil {
@@ -395,22 +385,11 @@ func copyFile(from, to string, mode fs.FileMode) error {
 	return out.Close()
 }
 
-func Tail(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > 1500 {
-		s = "…" + s[len(s)-1500:]
-	}
-	return s
-}
+func tail(s string) string { return textutil.Tail(strings.TrimSpace(s), 1500) }
 
 func isFile(p string) bool {
 	fi, err := os.Lstat(p)
 	return err == nil && fi.Mode().IsRegular()
-}
-
-func within(root, p string) bool {
-	rel, err := filepath.Rel(root, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 func repoName(u string) string {
@@ -419,17 +398,4 @@ func repoName(u string) string {
 		u = u[i+1:]
 	}
 	return strings.ToLower(u)
-}
-
-func removeAll(dir string) {
-	if os.RemoveAll(dir) == nil {
-		return
-	}
-	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			os.Chmod(p, 0o700)
-		}
-		return nil
-	})
-	os.RemoveAll(dir)
 }

@@ -3,7 +3,9 @@
 ## Workflow
 
 Steps run in sequence; `next` / `on_failure` allow loops (with
-`max_visits` as a guard), `when` skips steps, `retries`/`timeout` per step.
+`max_visits` as a guard: one visit too many fails the run at that step, without
+following `on_failure`, and `retry` resumes there), `when` skips steps,
+`retries`/`timeout` per step.
 In `agent` steps, `timeout` limits each agent execution; waiting for a
 slot (`agent_slots`) does not count. A step that exceeds `timeout` fails as a
 task failure (follows `on_failure`) and is not retried.
@@ -48,6 +50,56 @@ steps:
 | `queue.propose` | reads the task's sub-tasks and their "blocked by" in the tracker, refuses an empty or cyclic plan and opens a `proposed` queue (see [Queues](queues.md#sub-task-queues)); output `queue`, `children`, `blocked` |
 | `vcs.comment`, `approval`, `log`, `set` | PR comment, human gate (approve/reject in the dashboard/CLI with feedback; `changes_to: <step>` enables "Pedir ajustes" (Request changes)), log, variables |
 
+### Step parameters
+
+`vcs.wait_review` waits for reviewer feedback after the last push:
+
+```yaml
+with:
+  authors: [coderabbitai, "copilot"]   # substring match on author (empty = anyone but us)
+  exclude_authors: [...]
+  timeout: 30m          # give up waiting (outcome per on_timeout)
+  on_timeout: continue  # continue (no comments) | fail
+  interval: 30s
+  settle: 2m            # quiet period after the latest activity before returning
+  require: activity     # activity: any new review/comment | approval: wait until approved
+  include_outdated: false
+```
+
+Output: `approved`, `changes_requested`, `count`, `comments[]`, `comments_md`.
+
+`vcs.reply_comments` answers the comments returned by a `vcs.wait_review` step:
+`from: <wait_review step id>`, `body: <template>`, `resolve: true`,
+`replies_from: <agent step id whose JSON output is {"replies":{"<id>":"text"}}>`.
+
+`ask` asks the user questions and waits for answers from the dashboard/CLI.
+Questions come from `questions` (list) and/or `questions_from` (a previous step
+whose output has a `questions` list):
+
+```yaml
+with:
+  questions_from: refine
+  questions: ["..."]
+  message: "Task needs clarification"
+  post_to_tracker: true    # also comment the questions on the task
+  timeout: 72h             # give up (fails the step); default: wait forever
+```
+
+Output: `answered`, `proceed` (the user chose to continue with assumptions),
+`answers[]`, `answers_md`, `comment`.
+
+`confluence.search` searches Confluence for pages related to the task:
+
+```yaml
+with:
+  query: "{{.Task.Title}}"   # text search (default: task title)
+  cql: "..."                 # raw CQL instead of query
+  limit: 5
+  max_chars: 4000            # per page body
+```
+
+Output: `count`, `results[]`, `md` (ready to paste into a prompt).
+
 ### Base per run
 
 The run starts from the repo's `base_branch` (or the step's `with.base`). When the
@@ -77,7 +129,8 @@ prompts use the new base. A base outside the list fails the step (via `set_base`
 produces a `warn` and is ignored (redirected PR). If redoing the commits conflicts
 (they depend on something only the old base has, such as a release cut before
 `main` moved), the rebase is aborted and the run changes base by merge: the branch
-keeps its history, receives `origin/<new base>` by merge and the PR is
+keeps its history, receives `origin/<new base>` by merge (pushed at once if the
+branch is already on origin, so CI runs on the new base) and the PR is
 redirected; the PR then also carries the old base's commits that are missing
 from the new one. If the merge conflicts, it is left to `git.sync_base` (and the
 conflicts agent).

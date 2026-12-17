@@ -3,22 +3,58 @@ package store
 import (
 	"bytes"
 	"errors"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-func TestAttachmentCRUD(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
+func TestSchemaKeepsIndexText(t *testing.T) {
+	var ddl strings.Builder
+	for _, m := range schemas {
+		ddl.WriteString(m.ddl)
+	}
+	for _, want := range []string{
+		"WHERE status IN ('pending','queued','running');",
+		"WHERE state NOT IN ('done','cancelled');",
+		"WHERE status='running';",
+	} {
+		if !strings.Contains(ddl.String(), want) {
+			t.Errorf("schema lost %q", want)
+		}
+	}
+}
+
+func TestActiveRunPerTask(t *testing.T) {
+	s := openTest(t)
+	first, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	if r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusPending}); !errors.Is(err, ErrActiveRun) || r != nil {
+		t.Fatalf("second active run = %v, %v", r, err)
+	}
+	if got, err := s.ActiveRunForTask("acme", "A-1"); err != nil || got.ID != first.ID {
+		t.Fatalf("active run = %v, %v", got, err)
+	}
+	if err := s.SetStatus(first.ID, anyStatus, model.StatusFailed, ""); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusPending})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStatus(first.ID, anyStatus, model.StatusQueued, ""); !errors.Is(err, ErrActiveRun) {
+		t.Fatalf("requeue beside %s: err = %v, want ErrActiveRun", second.ID, err)
+	}
+}
+
+func TestAttachmentCRUD(t *testing.T) {
+	s := openTest(t)
 	data := []byte("\x89PNG\r\n\x1a\nfake")
 	a, err := s.CreateAttachment("acme", "image-1.png", "image/png", data)
 	if err != nil {
@@ -37,16 +73,12 @@ func TestAttachmentCRUD(t *testing.T) {
 }
 
 func TestReclaimAndLostActive(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
+	s := openTest(t)
+	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: "queued"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	r, err := s.CreateRun("acme", "A-1", "t", "", "", "queued", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.Lease("mac", "", []string{"acme"}, -time.Second, time.Hour, nil); err != nil || got == nil || got.ID != r.ID {
+	if got, err := s.Lease("mac", "", []string{"acme"}, -time.Second, time.Hour, nil, Yield{}); err != nil || got == nil || got.ID != r.ID {
 		t.Fatalf("lease = %+v %v", got, err)
 	}
 	if n, _ := s.RequeueExpired(); n != 1 {
@@ -67,24 +99,20 @@ func TestReclaimAndLostActive(t *testing.T) {
 	if lost, _ := s.LostActive("other", []string{r.ID}); len(lost) != 1 {
 		t.Fatalf("other worker should be told to stop: %v", lost)
 	}
-	if got, _ := s.Lease("mac", "", []string{"acme"}, time.Minute, time.Hour, nil); got != nil {
+	if got, _ := s.Lease("mac", "", []string{"acme"}, time.Minute, time.Hour, nil, Yield{}); got != nil {
 		t.Fatalf("reclaimed run leased again: %+v", got)
 	}
 }
 
 func TestReclaimKeepsWaitingState(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	waitingRun := func(waiting, msg string) *protocol.Run {
 		t.Helper()
-		r, err := s.CreateRun("acme", "A-1", "t", "", "", "queued", nil)
+		r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: "queued"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := s.Lease("mac", "", []string{"acme"}, -time.Second, time.Hour, nil); err != nil || got == nil || got.ID != r.ID {
+		if got, err := s.Lease("mac", "", []string{"acme"}, -time.Second, time.Hour, nil, Yield{}); err != nil || got == nil || got.ID != r.ID {
 			t.Fatalf("lease = %+v %v", got, err)
 		}
 		if err := s.UpdateRun(r.ID, "mac", protocol.RunUpdate{Status: "running", CurrentStep: "approve", WaitingFor: waiting,
@@ -98,7 +126,7 @@ func TestReclaimKeepsWaitingState(t *testing.T) {
 	}
 	finish := func(id string) {
 		t.Helper()
-		if err := s.SetStatus(id, AnyStatus, "cancelled", "", "done"); err != nil {
+		if err := s.SetStatus(id, anyStatus, "cancelled", "done"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -129,7 +157,7 @@ func TestReclaimKeepsWaitingState(t *testing.T) {
 
 	for _, w := range []string{"mac", "other"} {
 		r = waitingRun("approval", "Approve deploy?")
-		got, err := s.Lease(w, "", []string{"acme"}, time.Minute, 0, nil)
+		got, err := s.Lease(w, "", []string{"acme"}, time.Minute, 0, nil, Yield{})
 		if err != nil || got == nil || got.ID != r.ID {
 			t.Fatalf("%s lease = %+v %v", w, got, err)
 		}
@@ -143,17 +171,13 @@ func TestReclaimKeepsWaitingState(t *testing.T) {
 func TestReclaimedWaitingRunSkipsConcurrency(t *testing.T) {
 	for _, waiting := range []string{"checks", "approval"} {
 		t.Run(waiting, func(t *testing.T) {
-			s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
+			s := openTest(t)
 			max := map[string]int{"acme": 1}
-			r, err := s.CreateRun("acme", "A-1", "t", "", "", "queued", nil)
+			r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: "queued"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := s.Lease("mac", "", []string{"acme"}, -time.Second, time.Hour, max); err != nil || got == nil || got.ID != r.ID {
+			if got, err := s.Lease("mac", "", []string{"acme"}, -time.Second, time.Hour, max, Yield{}); err != nil || got == nil || got.ID != r.ID {
 				t.Fatalf("lease = %+v %v", got, err)
 			}
 			if err := s.UpdateRun(r.ID, "mac", protocol.RunUpdate{Status: "running", WaitingFor: waiting}); err != nil {
@@ -165,11 +189,11 @@ func TestReclaimedWaitingRunSkipsConcurrency(t *testing.T) {
 			if err := s.ReclaimActive("mac", []string{r.ID}, time.Minute); err != nil {
 				t.Fatal(err)
 			}
-			r2, err := s.CreateRun("acme", "A-2", "t", "", "", "queued", nil)
+			r2, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-2", Title: "t"}, Status: "queued"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := s.Lease("mac", "", []string{"acme"}, time.Minute, time.Hour, max); err != nil || got == nil || got.ID != r2.ID {
+			if got, err := s.Lease("mac", "", []string{"acme"}, time.Minute, time.Hour, max, Yield{}); err != nil || got == nil || got.ID != r2.ID {
 				t.Fatalf("second run blocked by reclaimed waiting run: %+v %v", got, err)
 			}
 		})
@@ -177,16 +201,12 @@ func TestReclaimedWaitingRunSkipsConcurrency(t *testing.T) {
 }
 
 func TestUpdateRunRejectsInvalidStatus(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
+	s := openTest(t)
+	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: "queued"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	r, err := s.CreateRun("acme", "A-1", "t", "", "", "queued", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.Lease("mac", "", []string{"acme"}, time.Minute, time.Hour, nil); err != nil || got == nil || got.ID != r.ID {
+	if got, err := s.Lease("mac", "", []string{"acme"}, time.Minute, time.Hour, nil, Yield{}); err != nil || got == nil || got.ID != r.ID {
 		t.Fatalf("lease = %+v %v", got, err)
 	}
 	for _, st := range []string{"", "queued", "pending", "bogus"} {
@@ -206,12 +226,8 @@ func TestUpdateRunRejectsInvalidStatus(t *testing.T) {
 }
 
 func TestRetryRun(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	r, err := s.CreateRun("acme", "A-1", "t", "", "", protocol.StatusFailed, nil)
+	s := openTest(t)
+	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusFailed})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,23 +238,23 @@ func TestRetryRun(t *testing.T) {
 				t.Fatal(ok, err)
 			}
 		}
-		if err := s.Cancel(runID); err != nil {
+		if _, err := s.db.Exec(`INSERT OR IGNORE INTO cancels (run_id) VALUES (?)`, runID); err != nil {
 			t.Fatal(err)
 		}
 	}
 	seed(r.ID)
 
-	other, err := s.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	other, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil || other == nil {
 		t.Fatalf("create other: %v", err)
 	}
-	if _, err := s.RetryRun(r.ID, "@start"); err == nil {
-		t.Fatal("expected conflict with another active run")
+	if _, err := s.RetryRun(r.ID, "@start"); !errors.Is(err, ErrActiveRun) {
+		t.Fatalf("retry with another active run: err = %v, want ErrActiveRun", err)
 	}
 	if c, _ := s.Control(r.ID); len(c.Decisions) != 2 || !c.Cancelled {
 		t.Fatalf("conflicting retry changed control: %+v", c)
 	}
-	if err := s.SetStatus(other.ID, AnyStatus, protocol.StatusCancelled, "", "x"); err != nil {
+	if err := s.SetStatus(other.ID, anyStatus, model.StatusCancelled, "x"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -249,7 +265,7 @@ func TestRetryRun(t *testing.T) {
 	if c, err := s.Control(r.ID); err != nil || len(c.Decisions) != 0 || c.Cancelled {
 		t.Fatalf("control after retry = %+v %v", c, err)
 	}
-	if got, _ := s.GetRun(r.ID); got.Status != protocol.StatusQueued || got.StartStep != "@start" || got.Message != "retry" {
+	if got, _ := s.GetRun(r.ID); got.Status != model.StatusQueued || got.StartStep != "@start" || got.Message != "retry" {
 		t.Fatalf("run after retry: status=%s start=%s msg=%s", got.Status, got.StartStep, got.Message)
 	}
 
@@ -264,12 +280,8 @@ func TestRetryRun(t *testing.T) {
 }
 
 func TestDecideOnce(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	r, err := s.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	s := openTest(t)
+	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,11 +304,7 @@ func TestDecideOnce(t *testing.T) {
 }
 
 func TestCreateRunIfUnseen(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	count := func(q string, args ...any) int {
 		t.Helper()
 		var n int
@@ -315,9 +323,9 @@ func TestCreateRunIfUnseen(t *testing.T) {
 	if _, err := s.db.Exec(`CREATE TRIGGER fail_runs BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	run, first, err := s.CreateRunIfUnseen("p", "K1", "t", "u", "", protocol.StatusPending, []byte(`{}`))
-	if err == nil || run != nil || first {
-		t.Fatalf("injected failure: run=%v first=%v err=%v", run, first, err)
+	run, err := s.CreateRunIfUnseen(NewRun{Project: "p", Task: model.Task{Key: "K1", Title: "t", URL: "u"}, Status: model.StatusPending})
+	if err == nil || run != nil {
+		t.Fatalf("injected failure: run=%v err=%v", run, err)
 	}
 	if seen("K1") != 0 || runs("K1") != 0 {
 		t.Fatalf("failure left seen=%d runs=%d", seen("K1"), runs("K1"))
@@ -326,57 +334,77 @@ func TestCreateRunIfUnseen(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run, first, err = s.CreateRunIfUnseen("p", "K1", "t", "u", "", protocol.StatusPending, []byte(`{}`))
-	if err != nil || run == nil || !first || run.TaskKey != "K1" {
-		t.Fatalf("retry: run=%+v first=%v err=%v", run, first, err)
+	run, err = s.CreateRunIfUnseen(NewRun{Project: "p", Task: model.Task{Key: "K1", Title: "t", URL: "u"}, Status: model.StatusPending})
+	if err != nil || run == nil || run.TaskKey != "K1" {
+		t.Fatalf("retry: run=%+v err=%v", run, err)
 	}
 	if seen("K1") != 1 || runs("K1") != 1 {
 		t.Fatalf("retry left seen=%d runs=%d", seen("K1"), runs("K1"))
 	}
 
-	run, first, err = s.CreateRunIfUnseen("p", "K1", "t", "u", "", protocol.StatusPending, []byte(`{}`))
-	if err != nil || run != nil || first {
-		t.Fatalf("already seen: run=%v first=%v err=%v", run, first, err)
+	run, err = s.CreateRunIfUnseen(NewRun{Project: "p", Task: model.Task{Key: "K1", Title: "t", URL: "u"}, Status: model.StatusPending})
+	if err != nil || run != nil {
+		t.Fatalf("already seen: run=%v err=%v", run, err)
 	}
 	if runs("K1") != 1 {
 		t.Fatalf("already seen created a run: %d", runs("K1"))
 	}
 
-	if r, err := s.CreateRun("p", "K2", "t", "u", "", protocol.StatusPending, []byte(`{}`)); err != nil || r == nil {
+	if r, err := s.CreateRun(NewRun{Project: "p", Task: model.Task{Key: "K2", Title: "t", URL: "u"}, Status: model.StatusPending}); err != nil || r == nil {
 		t.Fatalf("CreateRun: %v %v", r, err)
 	}
-	run, first, err = s.CreateRunIfUnseen("p", "K2", "t", "u", "", protocol.StatusPending, []byte(`{}`))
-	if err != nil || run != nil || !first {
-		t.Fatalf("active run conflict: run=%v first=%v err=%v", run, first, err)
+	if seen("K2") != 1 {
+		t.Fatal("CreateRun did not mark the task seen")
+	}
+	if _, err := s.db.Exec(`DELETE FROM seen_tasks WHERE task_key='K2'`); err != nil {
+		t.Fatal(err)
+	}
+	run, err = s.CreateRunIfUnseen(NewRun{Project: "p", Task: model.Task{Key: "K2", Title: "t", URL: "u"}, Status: model.StatusPending})
+	if err != nil || run != nil {
+		t.Fatalf("active run conflict: run=%v err=%v", run, err)
 	}
 	if seen("K2") != 1 || runs("K2") != 1 {
 		t.Fatalf("conflict left seen=%d runs=%d", seen("K2"), runs("K2"))
 	}
 }
 
+func TestBadJSONColumnIsAnError(t *testing.T) {
+	s := openTest(t)
+	in, err := s.CreateIngest(NewIngest{Project: "p", Title: "t", Briefing: "b", Labels: []string{"x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE ingests SET labels='[' WHERE id=?`, in.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetIngest(in.ID); err == nil {
+		t.Fatal("malformed labels read without an error")
+	}
+}
+
 func TestIngestRunFailedRetry(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
+	s := openTest(t)
+	in, err := s.CreateIngest(NewIngest{Project: "p", Title: "t", Briefing: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	in, err := s.CreateIngest("p", "t", "b", nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.MarkIngestRunFailed(in.ID, `{"key":"K-1"}`, "boom"); !errors.Is(err, ErrNotRetryable) {
+	if err := s.MarkIngestRunFailed(in.ID, model.Task{Key: "K-1"}, "boom"); !errors.Is(err, ErrNotRetryable) {
 		t.Fatalf("mark pending: %v", err)
 	}
 	if _, _, err := s.BeginIngestRunRetry(in.ID); !errors.Is(err, ErrNotRetryable) {
 		t.Fatalf("begin pending: %v", err)
 	}
-	if _, err := s.ClaimIngests("w", []string{"p"}); err != nil {
+	claimed, err := s.ClaimIngests("w", []string{"p"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishIngest(in.ID, "w", "K-1", "u", "", ""); err != nil {
+	if len(claimed) != 1 || !regexp.MustCompile(`^IN-[0-9A-F]{6}$`).MatchString(claimed[0].InternalKey) {
+		t.Fatalf("claimed = %+v, want an IN-XXXXXX internal key", claimed)
+	}
+	if err := s.FinishIngest(in.ID, "w", "K-1", "u", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkIngestRunFailed(in.ID, `{"key":"K-1"}`, "boom"); err != nil {
+	if err := s.MarkIngestRunFailed(in.ID, model.Task{Key: "K-1"}, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.GetIngest(in.ID); got.Status != "run_failed" || got.Error != "boom" || got.TaskKey != "K-1" || got.RunID != "" {
@@ -385,9 +413,9 @@ func TestIngestRunFailedRetry(t *testing.T) {
 	if err := s.RetryIngest(in.ID); !errors.Is(err, ErrNotRetryable) {
 		t.Fatalf("retry run_failed: %v", err)
 	}
-	got, tj, err := s.BeginIngestRunRetry(in.ID)
-	if err != nil || got.Status != "done" || got.Error != "" || string(tj) != `{"key":"K-1"}` {
-		t.Fatalf("begin = %+v %s %v", got, tj, err)
+	got, task, err := s.BeginIngestRunRetry(in.ID)
+	if err != nil || got.Status != "done" || got.Error != "" || task.Key != "K-1" {
+		t.Fatalf("begin = %+v %+v %v", got, task, err)
 	}
 	if _, _, err := s.BeginIngestRunRetry(in.ID); !errors.Is(err, ErrNotRetryable) {
 		t.Fatalf("second begin: %v", err)
@@ -395,31 +423,27 @@ func TestIngestRunFailedRetry(t *testing.T) {
 	if err := s.SetIngestRun(in.ID, "r1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkIngestRunFailed(in.ID, "{}", "late"); !errors.Is(err, ErrNotRetryable) {
+	if err := s.MarkIngestRunFailed(in.ID, model.Task{}, "late"); !errors.Is(err, ErrNotRetryable) {
 		t.Fatalf("mark with run: %v", err)
 	}
 }
 
 func TestRenewIngests(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	a, _ := s.CreateIngest("p", "a", "b", nil, "")
-	b, _ := s.CreateIngest("p", "b", "b", nil, "")
+	s := openTest(t)
+	a, _ := s.CreateIngest(NewIngest{Project: "p", Title: "a", Briefing: "b"})
+	b, _ := s.CreateIngest(NewIngest{Project: "p", Title: "b", Briefing: "b"})
 	if _, err := s.ClaimIngests("w1", []string{"p"}); err != nil {
 		t.Fatal(err)
 	}
-	c, _ := s.CreateIngest("p", "c", "b", nil, "")
+	c, _ := s.CreateIngest(NewIngest{Project: "p", Title: "c", Briefing: "b"})
 	if _, err := s.ClaimIngests("w2", []string{"p"}); err != nil {
 		t.Fatal(err)
 	}
-	d, _ := s.CreateIngest("p", "d", "b", nil, "")
+	d, _ := s.CreateIngest(NewIngest{Project: "p", Title: "d", Briefing: "b"})
 	if _, err := s.ClaimIngests("w1", []string{"p"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishIngest(d.ID, "w1", "K", "u", "", ""); err != nil {
+	if err := s.FinishIngest(d.ID, "w1", "K", "u", ""); err != nil {
 		t.Fatal(err)
 	}
 	stale := time.Now().Add(-10 * time.Minute).UnixMilli()
@@ -459,25 +483,21 @@ func TestRenewIngests(t *testing.T) {
 }
 
 func TestSetRepoOnlyPendingQueued(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	for _, st := range []string{protocol.StatusPending, protocol.StatusQueued, protocol.StatusRunning,
-		protocol.StatusSucceeded, protocol.StatusFailed, protocol.StatusCancelled} {
-		r, err := s.CreateRun("acme", "R-"+st, "t", "", "old", protocol.StatusPending, nil)
+	s := openTest(t)
+	for _, st := range []string{model.StatusPending, model.StatusQueued, model.StatusRunning,
+		model.StatusSucceeded, model.StatusFailed, model.StatusCancelled} {
+		r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "R-" + st, Title: "t"}, Repo: "old", Status: model.StatusPending})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st != protocol.StatusPending {
+		if st != model.StatusPending {
 			if _, err := s.db.Exec(`UPDATE runs SET status=? WHERE id=?`, st, r.ID); err != nil {
 				t.Fatal(err)
 			}
 		}
 		err = s.SetRepo(r.ID, "new")
 		want := "old"
-		if st == protocol.StatusPending || st == protocol.StatusQueued {
+		if st == model.StatusPending || st == model.StatusQueued {
 			if err != nil {
 				t.Fatalf("%s: %v", st, err)
 			}
@@ -495,11 +515,7 @@ func TestSetRepoOnlyPendingQueued(t *testing.T) {
 }
 
 func TestRetryIngest(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	if err := s.RetryIngest("does-not-exist"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown id err = %v", err)
 	}
@@ -524,7 +540,7 @@ func TestRetryIngest(t *testing.T) {
 		}
 	}
 
-	a, err := s.CreateIngest("acme", "a", "brief", nil, "")
+	a, err := s.CreateIngest(NewIngest{Project: "acme", Title: "a", Briefing: "brief"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +552,7 @@ func TestRetryIngest(t *testing.T) {
 	if got, _ := s.GetIngest(a.ID); got.WorkerID != "w" {
 		t.Fatalf("worker_id = %q", got.WorkerID)
 	}
-	if err := s.FinishIngest(a.ID, "w", "", "", "", "boom"); err != nil {
+	if err := s.FailIngest(a.ID, "w", "boom"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.GetIngest(a.ID); got.Status != "failed" || got.WorkerID != "w" || got.Error != "boom" {
@@ -549,36 +565,36 @@ func TestRetryIngest(t *testing.T) {
 		t.Fatalf("retried ingest = %+v", got)
 	}
 
-	b, err := s.CreateIngest("beta", "b", "brief", nil, "")
+	b, err := s.CreateIngest(NewIngest{Project: "beta", Title: "b", Briefing: "brief"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if list, err := s.ClaimIngests("w2", []string{"beta"}); err != nil || len(list) != 1 {
 		t.Fatalf("claim b = %v %v", list, err)
 	}
-	if err := s.FinishIngest(b.ID, "w2", "T-1", "http://t/1", "", ""); err != nil {
+	if err := s.FinishIngest(b.ID, "w2", "T-1", "http://t/1", ""); err != nil {
 		t.Fatal(err)
 	}
 	notRetryable(b.ID, "done")
 }
 
 func TestInboxIngestTitleAuto(t *testing.T) {
-	s := openTemp(t)
-	auto, err := s.CreateInboxIngest("p", "first line", "first line\nmore", nil, true)
+	s := openTest(t)
+	auto, err := s.CreateIngest(NewIngest{Project: "p", Title: "first line", Briefing: "first line\nmore", TitleAuto: true})
 	if err != nil || !auto.TitleAuto || auto.Source != "inbox" || auto.Title != "first line" {
 		t.Fatalf("auto = %+v %v", auto, err)
 	}
-	typed, err := s.CreateInboxIngest("p", "Typed", "b", nil, false)
+	typed, err := s.CreateIngest(NewIngest{Project: "p", Title: "Typed", Briefing: "b"})
 	if err != nil || typed.TitleAuto {
 		t.Fatalf("typed = %+v %v", typed, err)
 	}
 	if _, err := s.ClaimIngests("w1", []string{"p"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishIngestTitled(auto.ID, "w1", "T-1", "", "Generated"); err != nil {
+	if err := s.FinishIngest(auto.ID, "w1", "T-1", "", "Generated"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishIngestTitled(typed.ID, "w1", "T-2", "", ""); err != nil {
+	if err := s.FinishIngest(typed.ID, "w1", "T-2", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.GetIngest(typed.ID); got.Title != "Typed" || got.Status != "done" {
@@ -589,7 +605,7 @@ func TestInboxIngestTitleAuto(t *testing.T) {
 	}
 	calls := []protocol.UsageRecord{{ID: "u1", Step: "ingest_title", Provider: "claude-code", Model: "haiku", CostUSD: 0.01, Measured: true, At: time.Now()}}
 	for range 2 {
-		if err := s.AddIngestCalls("p", "w1", calls); err != nil {
+		if err := s.AddCalls("", "p", "w1", calls); err != nil {
 			t.Fatal(err)
 		}
 	}

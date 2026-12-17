@@ -21,8 +21,7 @@ Slots:
   slot; lowering the limit never kills a running agent.
 - `slotRunner.waitSlot` sends `SlotWait(true)` asynchronously, and
   `SlotWait(false)` only after it, before the agent starts. `SlotWait` leaves
-  `reporter.last` untouched so `busyRuns` and `pendingWork` still count the
-  run.
+  `reporter.last` untouched so `Worker.workload()` still counts the run.
 - An agent step's `timeout` applies per agent execution (`Request.Timeout`),
   not around the slot wait.
 

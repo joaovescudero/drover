@@ -45,7 +45,7 @@ type decider struct {
 	mu        sync.Mutex
 	approvals []protocol.Decision
 	keys      []string
-	reviews   []ReviewState
+	reviews   []protocol.Review
 	implBy    []bool
 }
 
@@ -118,10 +118,10 @@ func implementPrompt(ag *fakeAgent) string {
 func TestSpecReviewStopsInboxRun(t *testing.T) {
 	e, ag, tr, d, status, err := runReview(t, reviewWorkflow, "", model.OriginIngest, refineThenDone,
 		protocol.Decision{Approved: true, Comment: "use the new table"})
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
-	if strings.Join(d.keys, ",") != "spec#1" || d.implBy[0] || !d.reviews[0].Changes || d.reviews[0].Message != SpecReviewMessage {
+	if strings.Join(d.keys, ",") != "spec#1" || d.implBy[0] || !d.reviews[0].Changes || d.reviews[0].Message != specReviewMessage {
 		t.Fatalf("keys=%v implBy=%v reviews=%+v", d.keys, d.implBy, d.reviews)
 	}
 	if len(tr.updates) != 1 {
@@ -138,7 +138,7 @@ func TestSpecReviewStopsInboxRun(t *testing.T) {
 
 func TestSpecReviewApproveWithoutComment(t *testing.T) {
 	_, ag, _, _, status, err := runReview(t, reviewWorkflow, "", model.OriginIngest, refineThenDone, protocol.Decision{Approved: true})
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if impl := implementPrompt(ag); strings.Contains(impl, "User notes") || !strings.Contains(impl, "the spec") {
@@ -157,7 +157,7 @@ func TestSpecReviewAfterQuestions(t *testing.T) {
 		return "done"
 	}
 	_, _, _, d, status, err := runReview(t, reviewWorkflow, "", model.OriginIngest, act, protocol.Decision{Approved: true})
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if strings.Join(d.keys, ",") != "ask#1,spec#1" || d.implBy[0] {
@@ -177,7 +177,7 @@ func TestSpecReviewRequestChanges(t *testing.T) {
 	}
 	e, ag, tr, d, status, err := runReview(t, reviewWorkflow, "", model.OriginIngest, act,
 		protocol.Decision{Changes: true, Comment: "add tests"}, protocol.Decision{Approved: true})
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if strings.Join(d.keys, ",") != "spec#1,spec#2" || d.implBy[0] || d.implBy[1] {
@@ -215,7 +215,7 @@ func TestSpecReviewChangesThenQuestions(t *testing.T) {
 	}
 	_, _, _, d, status, err := runReview(t, reviewWorkflow, "", model.OriginIngest, act,
 		protocol.Decision{Changes: true, Comment: "what about the db?"}, protocol.Decision{Approved: true})
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if strings.Join(d.keys, ",") != "spec#1,ask#1,spec#2" {
@@ -226,7 +226,7 @@ func TestSpecReviewChangesThenQuestions(t *testing.T) {
 func TestSpecReviewReject(t *testing.T) {
 	_, ag, _, _, status, err := runReview(t, reviewWorkflow, "", model.OriginIngest, refineThenDone,
 		protocol.Decision{Approved: false, Comment: "no"})
-	if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), "rejected: no") {
+	if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), "rejected: no") {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if implementPrompt(ag) != "" {
@@ -240,7 +240,7 @@ func TestSpecReviewChangesLoopLimit(t *testing.T) {
 		ds = append(ds, protocol.Decision{Changes: true, Comment: "again"})
 	}
 	_, _, _, d, status, err := runReview(t, reviewWorkflow, "", model.OriginIngest, refineThenDone, ds...)
-	if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), "loop limit: step refine") {
+	if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), "loop limit: step refine") {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if len(d.keys) != 4 {
@@ -251,7 +251,7 @@ func TestSpecReviewChangesLoopLimit(t *testing.T) {
 func TestSpecReviewSkipped(t *testing.T) {
 	for _, origin := range []string{"", model.OriginErrorReport, model.OriginAutopilot} {
 		_, ag, _, d, status, err := runReview(t, reviewWorkflow, "", origin, refineThenDone)
-		if err != nil || status != protocol.StatusSucceeded || len(d.keys) != 0 || implementPrompt(ag) == "" {
+		if err != nil || status != model.StatusSucceeded || len(d.keys) != 0 || implementPrompt(ag) == "" {
 			t.Fatalf("origin %q: status=%s err=%v keys=%v", origin, status, err, d.keys)
 		}
 	}
@@ -263,7 +263,7 @@ repos:
   - {name: app, type: github, owner: o, repo: r, token: secret:T}
 `
 	_, _, _, d, status, err := runReview(t, reviewWorkflow, project, model.OriginIngest, refineThenDone)
-	if err != nil || status != protocol.StatusSucceeded || len(d.keys) != 0 {
+	if err != nil || status != model.StatusSucceeded || len(d.keys) != 0 {
 		t.Fatalf("review_spec false: status=%s err=%v keys=%v", status, err, d.keys)
 	}
 }
@@ -283,7 +283,7 @@ func TestExplicitApprovalChangesTo(t *testing.T) {
 	}
 	_, ag, _, d, status, err := runReview(t, wf, "", model.OriginIngest, act,
 		protocol.Decision{Changes: true, Comment: "more detail"}, protocol.Decision{Approved: true, Comment: "ok"})
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if strings.Join(d.keys, ",") != "go_ahead#1,go_ahead#2" || !d.reviews[0].Changes {
@@ -294,11 +294,24 @@ func TestExplicitApprovalChangesTo(t *testing.T) {
 	}
 }
 
+func TestTemplatedJumpToUnknownStep(t *testing.T) {
+	wf := strings.Replace(reviewWorkflow, "  - id: implement\n", `  - id: go_ahead
+    type: approval
+    with: {changes_to: "{{if true}}nope{{end}}"}
+  - id: implement
+`, 1)
+	_, _, _, _, status, err := runReview(t, wf, "", model.OriginIngest, refineThenDone,
+		protocol.Decision{Changes: true, Comment: "more"})
+	if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), `step go_ahead jumps to "nope", which does not exist`) {
+		t.Fatalf("status=%s err=%v", status, err)
+	}
+}
+
 func TestExplicitApprovalWithoutChangesTo(t *testing.T) {
 	wf := strings.Replace(reviewWorkflow, "  - id: implement\n", "  - {id: go_ahead, type: approval}\n  - id: implement\n", 1)
 	_, _, _, d, status, err := runReview(t, wf, "", model.OriginIngest, refineThenDone,
 		protocol.Decision{Changes: true, Comment: "more"})
-	if status != protocol.StatusFailed || err == nil || !strings.Contains(err.Error(), "does not accept changes") {
+	if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), "does not accept changes") {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if strings.Join(d.keys, ",") != "go_ahead#1" || d.reviews[0].Changes {
@@ -316,15 +329,13 @@ func TestSpecReviewSurvivesRestart(t *testing.T) {
 		st, _ := e.Execute(ctx)
 		done <- st
 	}()
-	for !strings.Contains(strings.Join(rep.snapshot(), "\n"), "waiting for approval") {
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitForEvent(t, rep, "waiting for approval", 5*time.Second)
 	cancel()
-	if st := <-done; st != protocol.StatusCancelled {
+	if st := <-done; st != model.StatusCancelled {
 		t.Fatalf("stop status = %s", st)
 	}
 	raw, _ := json.Marshal(e.State)
-	st, err := LoadState(raw)
+	st, err := loadState(raw)
 	if err != nil || st.Review == nil || st.Review.Key != "spec#1" {
 		t.Fatalf("persisted review = %+v err=%v", st.Review, err)
 	}
@@ -333,7 +344,7 @@ func TestSpecReviewSurvivesRestart(t *testing.T) {
 	rep.control.Decisions["spec#1"] = protocol.Decision{Approved: true}
 	rep.mu.Unlock()
 	status, err := e.Execute(context.Background())
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("resume: status=%s err=%v", status, err)
 	}
 	if len(tr.updates) != 1 || e.State.Visits["spec"] != 1 {
@@ -348,14 +359,14 @@ func TestSpecReviewKeptWhenExplicitApprovalSkipped(t *testing.T) {
   - id: implement
 `, 1)
 	_, _, _, d, status, err := runReview(t, wf, "", model.OriginIngest, refineThenDone, protocol.Decision{Approved: true})
-	if err != nil || status != protocol.StatusSucceeded {
+	if err != nil || status != model.StatusSucceeded {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 	if strings.Join(d.keys, ",") != "spec#1" || d.implBy[0] {
 		t.Fatalf("keys=%v implBy=%v", d.keys, d.implBy)
 	}
 	_, _, _, d, status, err = runReview(t, wf, "", model.OriginAutopilot, refineThenDone, protocol.Decision{Approved: true})
-	if err != nil || status != protocol.StatusSucceeded || strings.Join(d.keys, ",") != "go_ahead#1" {
+	if err != nil || status != model.StatusSucceeded || strings.Join(d.keys, ",") != "go_ahead#1" {
 		t.Fatalf("autopilot: status=%s err=%v keys=%v", status, err, d.keys)
 	}
 }
@@ -367,7 +378,7 @@ func TestLaterApprovalCommentNotInSpec(t *testing.T) {
     with: {prompt: "AFTER\n{{.Task.Description}}"}
 `
 	_, ag, _, d, status, err := runReview(t, wf, "", "", refineThenDone, protocol.Decision{Approved: true, Comment: "ship it"})
-	if err != nil || status != protocol.StatusSucceeded || strings.Join(d.keys, ",") != "merge_gate#1" {
+	if err != nil || status != model.StatusSucceeded || strings.Join(d.keys, ",") != "merge_gate#1" {
 		t.Fatalf("status=%s err=%v keys=%v", status, err, d.keys)
 	}
 	last := ag.calls[len(ag.calls)-1]
@@ -380,16 +391,16 @@ func TestResetForRetryClearsFeedback(t *testing.T) {
 	for _, from := range []string{"@start", "refine"} {
 		st := NewState(model.Task{Key: "K"}, "app")
 		st.Visits["refine"], st.InStep = 2, "spec"
-		st.Review = &ReviewState{Key: "spec#2", Changes: true}
+		st.Review = &protocol.Review{Key: "spec#2", Changes: true}
 		st.SpecFeedback, st.FeedbackStep = "add tests", "refine"
-		st.ResetForRetry(from)
+		st.resetForRetry(from)
 		if st.Review != nil || st.SpecFeedback != "" || st.FeedbackStep != "" || len(st.Visits) != 0 || st.InStep != "" {
 			t.Fatalf("%s: state after reset = %+v", from, st)
 		}
 	}
 	st := NewState(model.Task{Key: "K"}, "app")
 	st.SpecFeedback, st.FeedbackStep = "x", "refine"
-	st.ResetForRetry("")
+	st.resetForRetry("")
 	if st.SpecFeedback != "x" {
 		t.Fatal("resume dropped feedback")
 	}

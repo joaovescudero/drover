@@ -1,65 +1,31 @@
 package worker
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/engine"
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/tracker"
 	"github.com/joaovescudero/drover/internal/vcs"
 )
 
-func (w *Worker) triggerClose(ctx context.Context) {
-	if w.draining() {
-		return
-	}
-	if !w.closeBusy.CompareAndSwap(false, true) {
-		return
-	}
-	go func() {
-		defer w.closeBusy.Store(false)
-		w.processClose(ctx)
-	}()
-}
-
-func (w *Worker) closeIDs() []string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	ids := make([]string, 0, len(w.closing))
-	for id := range w.closing {
-		ids = append(ids, id)
-	}
-	return ids
-}
-
-func (w *Worker) setClosing(id string, on bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if on {
-		w.closing[id] = true
-	} else {
-		delete(w.closing, id)
-	}
-}
+func (w *Worker) triggerClose(ctx context.Context) { w.startPass(ctx, &w.closes, "", w.processClose) }
 
 func (w *Worker) processClose(ctx context.Context) {
-	var jobs []protocol.CloseJob
-	if _, err := w.api.Do(ctx, "GET", "/api/worker/closes", nil, &jobs); err != nil {
-		w.log.Warn("close claim failed", "err", err)
-		if ctx.Err() == nil {
-			w.errs.failErr("close_claim", "", "close claim failed: ", err, false)
+	jobs := claimBatch(ctx, w, &w.closes, func(j protocol.CloseJob) string {
+		if j.Run == nil {
+			return ""
 		}
-		return
-	}
-	w.errs.ok("close_claim", "")
+		return j.Run.ID
+	})
 	for _, j := range jobs {
 		if j.Run != nil {
 			w.processCloseJob(ctx, j)
@@ -68,12 +34,16 @@ func (w *Worker) processClose(ctx context.Context) {
 }
 
 func (w *Worker) processCloseJob(ctx context.Context, j protocol.CloseJob) {
+	w.work(ctx, &w.closes, j.Run.ID, j.Run.Project, func() (any, []any) {
+		res := w.closeRun(ctx, j)
+		return res, []any{"result_err", res.Error}
+	})
+}
+
+func (w *Worker) closeRun(ctx context.Context, j protocol.CloseJob) protocol.CloseResult {
 	run := j.Run
-	w.setClosing(run.ID, true)
-	defer w.setClosing(run.ID, false)
-	rep := newReporter(w.api, run.ID)
 	redact := func(s string) string { return w.redactFor(run.Project, s) }
-	rep.setRedact(redact)
+	rep := newReporter(w.api, run.ID, redact, w.log, w.cfg.ResultBackoff)
 	var notes []protocol.Note
 	res := protocol.CloseResult{OK: true}
 	done := j.Done
@@ -83,21 +53,12 @@ func (w *Worker) processCloseJob(ctx context.Context, j protocol.CloseJob) {
 	} else {
 		c := &closer{job: j, project: &b.Project, redact: redact, event: func(kind, msg string) { rep.Event("close", kind, msg) }}
 		c.rec = func(kind, what, content string) {
-			notes = append(notes, protocol.Note{At: time.Now().UTC(), Step: "close", Kind: kind, What: what, Content: content})
-			rep.Event("close", "internal", fmt.Sprintf("kept internal (%s): %s", kind, what))
+			engine.RecordInternal(&notes, rep.Event, "close", kind, what, content)
 		}
-		sec, err := w.projectSecrets(b)
+		tr, sec, err := w.projectTracker(b, c.record)
 		if err == nil {
-			c.newVCS = func(rc config.RepoConfig) (vcs.Provider, error) {
-				f := w.NewVCS
-				if f == nil {
-					f = vcs.New
-				}
-				return f(rc, sec)
-			}
-			c.tracker, err = w.newTracker(b.Project.Tracker, sec)
-		}
-		if err == nil {
+			c.tracker = tr
+			c.newVCS = func(rc config.RepoConfig) (vcs.Provider, error) { return w.NewVCS(rc, sec) }
 			err = c.run(ctx)
 			done = c.doneList()
 		}
@@ -108,19 +69,7 @@ func (w *Worker) processCloseJob(ctx context.Context, j protocol.CloseJob) {
 	res.Notes = notes
 	res.Done = done
 	rep.Close()
-	if err := w.postResult(ctx, "/api/worker/closes/"+run.ID+"/result", res); err != nil {
-		if isConflict(err) {
-			w.log.Warn("close claim lost", "run", run.ID, "err", err)
-			return
-		}
-		w.log.Warn("close result failed", "run", run.ID, "err", err)
-		if ctx.Err() == nil {
-			w.errs.failErr("close_result", "", "close result failed: ", err, false)
-		}
-		return
-	}
-	w.errs.ok("close_result", "")
-	w.log.Info("close processed", "project", run.Project, "run", run.ID, "err", res.Error)
+	return res
 }
 
 type closer struct {
@@ -132,6 +81,18 @@ type closer struct {
 	redact  func(string) string
 	event   func(kind, msg string)
 	done    map[string]bool
+	kept    bool
+}
+
+func (c *closer) record(kind, what, content string) {
+	c.kept = true
+	c.rec(kind, what, content)
+}
+
+func (c *closer) write(fn func() error) (kept bool, err error) {
+	c.kept = false
+	err = fn()
+	return c.kept, err
 }
 
 func (c *closer) isDone(step string) bool {
@@ -172,125 +133,109 @@ func (c *closer) doneList() []string {
 
 func (c *closer) run(ctx context.Context) error {
 	run := c.job.Run
-	st, _ := engine.LoadState(run.State)
-	var errs []error
-	internal := strings.HasPrefix(run.TaskKey, "IN-") || (st != nil && st.Task.Internal)
-	switch {
-	case c.project.Tracker.Type == "" || c.project.Tracker.Type == "none":
-		c.event("info", "close: no tracker; nothing to update on the task")
-	case internal:
-		c.event("info", "close: internal task; nothing to update in the tracker")
-	default:
-		tr := tracker.Guard(c.tracker, c.project.Tracker, c.project.ExternalWrites, c.rec)
-		if c.isDone(protocol.CloseStepTaskComment) {
-			c.event("info", "close: comment on "+run.TaskKey+" already posted; skipped")
-		} else if err := tr.Comment(ctx, run.TaskKey, c.taskComment()); err != nil {
-			errs = append(errs, fmt.Errorf("comment on %s: %w", run.TaskKey, err))
-			c.event("error", c.redact(fmt.Sprintf("close: comment on %s failed: %v", run.TaskKey, err)))
-		} else {
-			c.markDone(protocol.CloseStepTaskComment)
-			if c.project.ExternalWrites.Allow(config.WriteTaskComments) {
-				c.event("info", "close: commented on "+run.TaskKey)
-			}
-		}
-		if to := strings.TrimSpace(c.project.Tracker.Transitions["closed"]); to != "" {
-			if c.isDone(protocol.CloseStepTransition) {
-				c.event("info", "close: transition closed on "+run.TaskKey+" already applied; skipped")
-			} else if err := tr.Transition(ctx, run.TaskKey, to); err != nil {
-				errs = append(errs, fmt.Errorf("transition %s to %q: %w", run.TaskKey, to, err))
-				c.event("error", c.redact(fmt.Sprintf("close: transition of %s failed: %v", run.TaskKey, err)))
-			} else {
-				c.markDone(protocol.CloseStepTransition)
-				c.event("info", fmt.Sprintf("close: transition closed (%s) on %s", to, run.TaskKey))
-			}
-		} else {
-			c.event("info", "close: no `closed` transition configured; task status left as is")
+	var st protocol.RunState
+	if len(run.State) > 0 {
+		if err := json.Unmarshal(run.State, &st); err != nil {
+			c.event(protocol.EventWarn, "close: could not read the run state ("+err.Error()+"); the task is treated as external and the PR is read from the run's URL")
 		}
 	}
-	if err := c.closePR(ctx, st); err != nil {
+	task := model.Task{Key: run.TaskKey, Internal: st.Task.Internal}
+	var errs []error
+	switch {
+	case !c.project.HasTracker():
+		c.event(protocol.EventInfo, "close: no tracker; nothing to update on the task")
+	case task.IsInternal():
+		c.event(protocol.EventInfo, "close: internal task; nothing to update in the tracker")
+	default:
+		tr := c.tracker
+		if c.isDone(protocol.CloseStepTaskComment) {
+			c.event(protocol.EventInfo, "close: comment on "+run.TaskKey+" already posted; skipped")
+		} else if kept, err := c.write(func() error { return tr.Comment(ctx, run.TaskKey, c.taskComment()) }); err != nil {
+			errs = append(errs, fmt.Errorf("comment on %s: %w", run.TaskKey, err))
+			c.event(protocol.EventError, c.redact(fmt.Sprintf("close: comment on %s failed: %v", run.TaskKey, err)))
+		} else {
+			c.markDone(protocol.CloseStepTaskComment)
+			if !kept {
+				c.event(protocol.EventInfo, "close: commented on "+run.TaskKey)
+			}
+		}
+		if to := c.project.Tracker.CloseTransition(); to != "" {
+			if c.isDone(protocol.CloseStepTransition) {
+				c.event(protocol.EventInfo, "close: transition closed on "+run.TaskKey+" already applied; skipped")
+			} else if kept, err := c.write(func() error { return tr.Transition(ctx, run.TaskKey, to) }); err != nil {
+				errs = append(errs, fmt.Errorf("transition %s to %q: %w", run.TaskKey, to, err))
+				c.event(protocol.EventError, c.redact(fmt.Sprintf("close: transition of %s failed: %v", run.TaskKey, err)))
+			} else {
+				c.markDone(protocol.CloseStepTransition)
+				if !kept {
+					c.event(protocol.EventInfo, fmt.Sprintf("close: transition closed (%s) on %s", to, run.TaskKey))
+				}
+			}
+		} else {
+			c.event(protocol.EventInfo, "close: no `closed` transition configured; task status left as is")
+		}
+	}
+	if err := c.closePR(ctx, st.PR); err != nil {
 		errs = append(errs, err)
-		c.event("error", c.redact("close: "+err.Error()))
+		c.event(protocol.EventError, c.redact("close: "+err.Error()))
 	}
 	return errors.Join(errs...)
 }
 
-func (c *closer) closePR(ctx context.Context, st *engine.State) error {
+func (c *closer) closePR(ctx context.Context, statePR *model.PullRequest) error {
 	run := c.job.Run
 	if !c.job.ClosePR || run.PRURL == "" {
 		if run.PRURL != "" {
-			c.event("info", "close: PR kept open (operator choice)")
+			c.event(protocol.EventInfo, "close: PR kept open (operator choice)")
 		}
 		return nil
 	}
 	repo, ok := c.project.Repo(run.Repo)
 	if !ok || run.Repo == "" {
-		c.event("warn", fmt.Sprintf("close: repo %q not configured; PR %s left as is", run.Repo, run.PRURL))
+		c.event(protocol.EventWarn, fmt.Sprintf("close: repo %q not configured; PR %s left as is", run.Repo, run.PRURL))
 		return nil
 	}
 	if c.isDone(protocol.CloseStepPRClosed) {
-		c.event("info", "close: PR "+run.PRURL+" already closed; skipped")
+		c.event(protocol.EventInfo, "close: PR "+run.PRURL+" already closed; skipped")
 		return nil
 	}
-	id := prID(st, run.PRURL)
+	id := vcs.PRID(statePR, run.PRURL)
 	if id == "" {
-		c.event("warn", "close: could not tell the PR number from "+run.PRURL+"; PR left as is")
+		c.event(protocol.EventWarn, "close: could not tell the PR number from "+run.PRURL+"; PR left as is")
 		return nil
 	}
 	p, err := c.newVCS(*repo)
 	if err != nil {
 		return fmt.Errorf("code host: %w", err)
 	}
-	p = vcs.Guard(p, c.project.ExternalWrites, c.rec)
+	p = vcs.Guard(p, c.project.ExternalWrites, c.record)
 	pr, err := p.GetPR(ctx, id)
 	if err != nil {
 		return fmt.Errorf("get PR %s: %w", run.PRURL, err)
 	}
-	if pr.Merged || (pr.State != "" && pr.State != "open") {
-		c.event("info", fmt.Sprintf("close: PR %s already %s; left as is", run.PRURL, nonEmptyStr(pr.State, "closed")))
+	if pr.Merged || (pr.State != "" && pr.State != model.PROpen) {
+		c.event(protocol.EventInfo, fmt.Sprintf("close: PR %s already %s; left as is", run.PRURL, cmp.Or(pr.State, model.PRClosed)))
 		c.markDone(protocol.CloseStepPRClosed)
 		return nil
 	}
 	if c.isDone(protocol.CloseStepPRComment) {
-		c.event("info", "close: comment on PR "+run.PRURL+" already posted; skipped")
+		c.event(protocol.EventInfo, "close: comment on PR "+run.PRURL+" already posted; skipped")
 	} else {
-		if err := p.Comment(ctx, pr, c.prComment()+"\n\n"+engine.Marker); err != nil {
+		kept, err := c.write(func() error { return p.Comment(ctx, pr, vcs.WithMarker(c.prComment())) })
+		if err != nil {
 			return fmt.Errorf("comment on PR %s: %w", run.PRURL, err)
 		}
 		c.markDone(protocol.CloseStepPRComment)
-		if c.project.ExternalWrites.Allow(config.WritePRComments) {
-			c.event("info", "close: commented on PR "+run.PRURL)
+		if !kept {
+			c.event(protocol.EventInfo, "close: commented on PR "+run.PRURL)
 		}
 	}
 	if err := p.ClosePR(ctx, pr); err != nil {
 		return fmt.Errorf("close PR %s: %w", run.PRURL, err)
 	}
 	c.markDone(protocol.CloseStepPRClosed)
-	c.event("info", "close: PR closed "+run.PRURL)
+	c.event(protocol.EventInfo, "close: PR closed "+run.PRURL)
 	return nil
-}
-
-var prNumberRe = regexp.MustCompile(`/(?:pull|pulls|pull-requests|pullrequests)/(\d+)`)
-
-func prID(st *engine.State, url string) string {
-	if st != nil && st.PR != nil {
-		if st.PR.ID != "" {
-			return st.PR.ID
-		}
-		if st.PR.Number > 0 {
-			return strconv.Itoa(st.PR.Number)
-		}
-	}
-	if m := prNumberRe.FindStringSubmatch(url); m != nil {
-		return m[1]
-	}
-	return ""
-}
-
-func nonEmptyStr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 func (c *closer) taskComment() string {
@@ -324,7 +269,7 @@ func (c *closer) prComment() string {
 
 func (c *closer) headline() string {
 	run := c.job.Run
-	if step := run.CurrentStep; step != "" && step != "end" {
+	if step := run.CurrentStep; step != "" && step != config.StepEnd {
 		return fmt.Sprintf("drover run %s failed at %s and was closed by the operator.", run.ID, step)
 	}
 	return fmt.Sprintf("drover run %s failed and was closed by the operator.", run.ID)

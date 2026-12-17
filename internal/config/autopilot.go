@@ -1,8 +1,9 @@
 package config
 
 import (
+	_ "embed"
 	"fmt"
-	"strconv"
+	"net/url"
 	"strings"
 	"text/template"
 	"time"
@@ -18,13 +19,8 @@ type AutopilotConfig struct {
 	Timeout    Duration `yaml:"timeout" json:"timeout"`
 	Labels     []string `yaml:"labels" json:"labels"`
 
-	MaxActiveTasks   int      `yaml:"max_active_tasks" json:"max_active_tasks"`
-	MaxTasksPerCycle int      `yaml:"max_tasks_per_cycle" json:"max_tasks_per_cycle"`
-	MaxTasksPerDay   int      `yaml:"max_tasks_per_day" json:"max_tasks_per_day"`
-	MaxUsagePct      float64  `yaml:"max_usage_pct" json:"max_usage_pct"`
-	BudgetUSDPerDay  float64  `yaml:"budget_usd_per_day" json:"budget_usd_per_day"`
-	IdleInterval     Duration `yaml:"idle_interval" json:"idle_interval"`
-	DedupeWindow     Duration `yaml:"dedupe_window" json:"dedupe_window"`
+	AutopilotLimits `yaml:",inline"`
+	DedupeWindow    Duration `yaml:"dedupe_window" json:"dedupe_window"`
 
 	App *AutopilotApp `yaml:"app" json:"app,omitempty"`
 }
@@ -37,11 +33,19 @@ type AutopilotApp struct {
 	E2E          []string `yaml:"e2e" json:"e2e"`
 }
 
-var DefaultAutopilotLabels = []string{"autopilot"}
+func (a *AutopilotApp) ReadyURL() string {
+	ready := strings.TrimSpace(a.Ready)
+	if strings.HasPrefix(ready, "http://") || strings.HasPrefix(ready, "https://") {
+		return ready
+	}
+	return ""
+}
+
+var defaultAutopilotLabels = []string{"autopilot"}
 
 func applyAutopilotDefaults(a *AutopilotConfig) {
 	if a.Labels == nil {
-		a.Labels = append([]string(nil), DefaultAutopilotLabels...)
+		a.Labels = append([]string(nil), defaultAutopilotLabels...)
 	}
 	if a.Timeout == 0 {
 		a.Timeout = Duration(45 * time.Minute)
@@ -69,28 +73,19 @@ func applyAutopilotDefaults(a *AutopilotConfig) {
 	}
 }
 
-func (p *Project) validateAutopilot(files map[string]string) error {
+func (p *Project) validateAutopilot() error {
 	a := &p.Autopilot
 	if !a.Enabled {
 		return nil
 	}
-	if p.Tracker.Type == "none" {
+	if !p.HasTracker() {
 		return fmt.Errorf("autopilot requires a tracker (tasks go through ingest)")
 	}
-	if err := a.Limits().Validate(); err != nil {
+	if err := a.AutopilotLimits.Validate(); err != nil {
 		return fmt.Errorf("autopilot: %w", err)
 	}
 	if a.Timeout < 0 || a.DedupeWindow <= 0 {
 		return fmt.Errorf("autopilot: timeout and dedupe_window must be > 0")
-	}
-	if a.PromptFile != "" && files != nil {
-		f, ok := files[a.PromptFile]
-		if !ok {
-			return fmt.Errorf("autopilot.prompt_file %q not found in project dir", a.PromptFile)
-		}
-		if _, err := ParseAutopilotPrompt(f); err != nil {
-			return fmt.Errorf("autopilot.prompt_file %s: %w", a.PromptFile, err)
-		}
 	}
 	for _, name := range a.Repos {
 		if _, ok := p.Repo(name); !ok {
@@ -108,6 +103,11 @@ func (p *Project) validateAutopilot(files map[string]string) error {
 		if app.Start != "" && strings.TrimSpace(app.Ready) == "" {
 			return fmt.Errorf("autopilot.app.ready is required when app.start is set")
 		}
+		if ready := app.ReadyURL(); ready != "" {
+			if u, err := url.Parse(ready); err != nil || u.Host == "" {
+				return fmt.Errorf("autopilot.app.ready: invalid URL %q", ready)
+			}
+		}
 		if app.ReadyTimeout < 0 {
 			return fmt.Errorf("autopilot.app.ready_timeout must be > 0")
 		}
@@ -115,12 +115,73 @@ func (p *Project) validateAutopilot(files map[string]string) error {
 	return nil
 }
 
-func ParseAutopilotPrompt(text string) (*template.Template, error) {
-	return template.New("autopilot").Funcs(template.FuncMap{
+func (p *Project) validateAutopilotPrompt(files map[string]string) error {
+	a := &p.Autopilot
+	if !a.Enabled || a.PromptFile == "" {
+		return nil
+	}
+	f, ok := files[a.PromptFile]
+	if !ok {
+		return fmt.Errorf("autopilot.prompt_file %q not found in project dir", a.PromptFile)
+	}
+	if _, err := RenderAutopilotPrompt(f, AutopilotPrompt{}); err != nil {
+		return fmt.Errorf("autopilot.prompt_file %s: %w", a.PromptFile, err)
+	}
+	return nil
+}
+
+//go:embed autopilot_prompt.md
+var defaultAutopilotPrompt string
+
+func (b *Bundle) AutopilotPromptTemplate() string {
+	if f := b.Project.Autopilot.PromptFile; f != "" {
+		return b.Files[f]
+	}
+	return defaultAutopilotPrompt
+}
+
+type AutopilotPrompt struct {
+	Project  string
+	Repo     RepoConfig
+	Commands []CommandOutput
+	App      AppStatus
+	Recent   []string
+	Focus    []string
+	Max      int
+}
+
+type CommandOutput struct {
+	Name     string
+	Command  string
+	ExitCode int
+	OK       bool
+	Duration string
+	Output   string
+}
+
+type AppStatus struct {
+	Enabled bool
+	URL     string
+	Ready   bool
+	Error   string
+	Log     string
+	E2E     []CommandOutput
+}
+
+func RenderAutopilotPrompt(text string, data AutopilotPrompt) (string, error) {
+	t, err := template.New("autopilot").Funcs(template.FuncMap{
 		"join":  strings.Join,
 		"lower": strings.ToLower,
 		"trim":  strings.TrimSpace,
 	}).Option("missingkey=zero").Parse(text)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	if err := t.Execute(&b, data); err != nil {
+		return "", err
+	}
+	return b.String(), nil
 }
 
 func (p *Project) AutopilotRepos() []RepoConfig {
@@ -152,18 +213,12 @@ func (p *Project) AutopilotCommands(r RepoConfig) []string {
 func (p *Project) UsesIngest() bool { return p.Ingest.Enabled || p.Autopilot.Enabled }
 
 type AutopilotLimits struct {
-	MaxActiveTasks   int      `json:"max_active_tasks"`
-	MaxTasksPerCycle int      `json:"max_tasks_per_cycle"`
-	MaxTasksPerDay   int      `json:"max_tasks_per_day"`
-	MaxUsagePct      float64  `json:"max_usage_pct"`
-	BudgetUSDPerDay  float64  `json:"budget_usd_per_day"`
-	IdleInterval     Duration `json:"idle_interval"`
-}
-
-var LimitKeys = []string{"max_active_tasks", "max_tasks_per_cycle", "max_tasks_per_day", "max_usage_pct", "budget_usd_per_day", "idle_interval"}
-
-func (a AutopilotConfig) Limits() AutopilotLimits {
-	return AutopilotLimits{a.MaxActiveTasks, a.MaxTasksPerCycle, a.MaxTasksPerDay, a.MaxUsagePct, a.BudgetUSDPerDay, a.IdleInterval}
+	MaxActiveTasks   int      `yaml:"max_active_tasks" json:"max_active_tasks"`
+	MaxTasksPerCycle int      `yaml:"max_tasks_per_cycle" json:"max_tasks_per_cycle"`
+	MaxTasksPerDay   int      `yaml:"max_tasks_per_day" json:"max_tasks_per_day"`
+	MaxUsagePct      float64  `yaml:"max_usage_pct" json:"max_usage_pct"`
+	BudgetUSDPerDay  float64  `yaml:"budget_usd_per_day" json:"budget_usd_per_day"`
+	IdleInterval     Duration `yaml:"idle_interval" json:"idle_interval"`
 }
 
 func (l AutopilotLimits) Validate() error {
@@ -191,90 +246,23 @@ type LimitOverrides struct {
 	IdleInterval     *Duration `json:"idle_interval,omitempty"`
 }
 
-func (l AutopilotLimits) Merge(o LimitOverrides) (AutopilotLimits, map[string]string) {
+const (
+	LimitFromYAML     = "yaml"
+	LimitFromOverride = "override"
+)
+
+func (o LimitOverrides) Sources() map[string]string {
 	src := map[string]string{}
-	for _, k := range LimitKeys {
-		src[k] = "yaml"
+	for _, k := range Keys(o) {
+		src[k] = LimitFromYAML
 	}
-	if o.MaxActiveTasks != nil {
-		l.MaxActiveTasks, src["max_active_tasks"] = *o.MaxActiveTasks, "override"
+	for _, k := range overlay(&AutopilotLimits{}, o) {
+		src[k] = LimitFromOverride
 	}
-	if o.MaxTasksPerCycle != nil {
-		l.MaxTasksPerCycle, src["max_tasks_per_cycle"] = *o.MaxTasksPerCycle, "override"
-	}
-	if o.MaxTasksPerDay != nil {
-		l.MaxTasksPerDay, src["max_tasks_per_day"] = *o.MaxTasksPerDay, "override"
-	}
-	if o.MaxUsagePct != nil {
-		l.MaxUsagePct, src["max_usage_pct"] = *o.MaxUsagePct, "override"
-	}
-	if o.BudgetUSDPerDay != nil {
-		l.BudgetUSDPerDay, src["budget_usd_per_day"] = *o.BudgetUSDPerDay, "override"
-	}
-	if o.IdleInterval != nil {
-		l.IdleInterval, src["idle_interval"] = *o.IdleInterval, "override"
-	}
-	return l, src
+	return src
 }
 
 func (o LimitOverrides) Update(n LimitOverrides) LimitOverrides {
-	if n.MaxActiveTasks != nil {
-		o.MaxActiveTasks = n.MaxActiveTasks
-	}
-	if n.MaxTasksPerCycle != nil {
-		o.MaxTasksPerCycle = n.MaxTasksPerCycle
-	}
-	if n.MaxTasksPerDay != nil {
-		o.MaxTasksPerDay = n.MaxTasksPerDay
-	}
-	if n.MaxUsagePct != nil {
-		o.MaxUsagePct = n.MaxUsagePct
-	}
-	if n.BudgetUSDPerDay != nil {
-		o.BudgetUSDPerDay = n.BudgetUSDPerDay
-	}
-	if n.IdleInterval != nil {
-		o.IdleInterval = n.IdleInterval
-	}
+	overlay(&o, n)
 	return o
-}
-
-func (o *LimitOverrides) Set(key, value string) error {
-	value = strings.TrimSpace(value)
-	bad := fmt.Errorf("%s: invalid value %q", key, value)
-	n, ierr := strconv.Atoi(value)
-	f, ferr := strconv.ParseFloat(strings.TrimSuffix(value, "%"), 64)
-	switch key {
-	case "max_active_tasks", "max_tasks_per_cycle", "max_tasks_per_day":
-		if ierr != nil {
-			return bad
-		}
-		switch key {
-		case "max_active_tasks":
-			o.MaxActiveTasks = &n
-		case "max_tasks_per_cycle":
-			o.MaxTasksPerCycle = &n
-		default:
-			o.MaxTasksPerDay = &n
-		}
-	case "max_usage_pct", "budget_usd_per_day":
-		if ferr != nil {
-			return bad
-		}
-		if key == "max_usage_pct" {
-			o.MaxUsagePct = &f
-		} else {
-			o.BudgetUSDPerDay = &f
-		}
-	case "idle_interval":
-		d, err := time.ParseDuration(value)
-		if err != nil {
-			return bad
-		}
-		dd := Duration(d)
-		o.IdleInterval = &dd
-	default:
-		return fmt.Errorf("unknown limit %q (one of %s)", key, strings.Join(LimitKeys, ", "))
-	}
-	return nil
 }

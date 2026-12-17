@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"sort"
+
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 func hashFiles(files map[string]string) string {
@@ -19,5 +21,5 @@ func hashFiles(files map[string]string) string {
 		h.Write([]byte(files[k]))
 		h.Write([]byte{0})
 	}
-	return hex.EncodeToString(h.Sum(nil))[:12]
+	return textutil.ShortSHA(hex.EncodeToString(h.Sum(nil)))
 }

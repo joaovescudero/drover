@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/joaovescudero/drover/internal/fsutil"
 )
 
 func mkfile(t *testing.T, path string) {
@@ -31,7 +33,7 @@ func TestDiscardRun(t *testing.T) {
 	os.Chmod(ro, 0o555)
 	os.Chmod(filepath.Dir(ro), 0o555)
 	mkfile(t, filepath.Join(l.Run("r2"), "app", "a.txt"))
-	mkfile(t, filepath.Join(l.Workspaces(), "autopilot-app", "a.txt"))
+	mkfile(t, filepath.Join(l.AutopilotCheckout("app"), "a.txt"))
 
 	trash, err := l.DiscardRun("r1")
 	if err != nil {
@@ -41,10 +43,10 @@ func TestDiscardRun(t *testing.T) {
 		!strings.HasPrefix(filepath.Base(trash), ".trash-r1-") {
 		t.Fatalf("trash = %q, run dir exists = %v", trash, exists(l.Run("r1")))
 	}
-	if err := RemoveTree(trash); err != nil || exists(trash) {
+	if err := fsutil.RemoveTree(trash); err != nil || exists(trash) {
 		t.Fatalf("RemoveTree: %v (exists %v)", err, exists(trash))
 	}
-	if !exists(l.Run("r2")) || !exists(filepath.Join(l.Workspaces(), "autopilot-app", "a.txt")) {
+	if !exists(l.Run("r2")) || !exists(filepath.Join(l.AutopilotCheckout("app"), "a.txt")) {
 		t.Fatal("other runs or the autopilot checkout were touched")
 	}
 	if trash, err := l.DiscardRun("r9"); err != nil || trash != "" {
@@ -94,7 +96,7 @@ func TestPurgeTrash(t *testing.T) {
 	os.Chmod(ro, 0o555)
 	mkfile(t, filepath.Join(l.Workspaces(), ".trash-r2-2", "f"))
 	mkfile(t, filepath.Join(l.Workspaces(), "r3", "app", "f"))
-	mkfile(t, filepath.Join(l.Workspaces(), "autopilot-app", "f"))
+	mkfile(t, filepath.Join(l.AutopilotCheckout("app"), "f"))
 	if err := l.PurgeTrash(); err != nil {
 		t.Fatal(err)
 	}

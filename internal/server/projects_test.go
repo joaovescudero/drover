@@ -109,7 +109,7 @@ func TestProjectSettingsAPI(t *testing.T) {
 		}
 		return r
 	}
-	if r := beat("w1"); strings.Join(r.Intake, ",") != "alpha" || r.Projects["alpha"] != v0 {
+	if r := beat("w1"); r.Worker != "w1" || strings.Join(r.Intake, ",") != "alpha" || r.Projects["alpha"] != v0 {
 		t.Fatalf("heartbeat before: %+v", r)
 	}
 
@@ -273,11 +273,33 @@ func TestHealthHostsValidated(t *testing.T) {
 	}
 	e.s.cfg.ErrorReports = &ErrorReportsConfig{ConfigGrace: config.Duration(time.Nanosecond)}
 	ent, fail := e.s.loadProject("alpha", projectRoot{protocol.ProjectSourceLocal, e.s.cfg.ProjectsDir}, protocol.ProjectSettings{})
-	if ent.err == nil || !strings.Contains(ent.err.Error(), `health net: unknown host "unknown-worker" (server.yaml workers)`) {
+	if ent.err == nil || !strings.Contains(ent.err.Error(), `health net: unknown host "unknown-worker" (server.yaml workers or paired workers)`) {
 		t.Fatalf("err = %v", ent.err)
 	}
 	if fail == nil || fail.Op != "project_config" || ent.bundle == nil {
 		t.Fatalf("fail = %+v, kept bundle = %v", fail, ent.bundle != nil)
+	}
+}
+
+func TestProjectHostsValidated(t *testing.T) {
+	e := newProjEnv(t)
+	base, _ := e.s.bundle("alpha")
+	for _, c := range []struct {
+		hosts string
+		ok    bool
+	}{
+		{"hosts: ['*']", true}, {"hosts: [w1, w2]", true}, {"hosts: [w1, w3]", false},
+	} {
+		files := maps.Clone(base.Files)
+		files["project.yaml"] = strings.Replace(projYAML, "hosts: [w1]", c.hosts, 1)
+		b, err := config.BundleFromFiles(files)
+		if err != nil {
+			t.Fatalf("%s: %v", c.hosts, err)
+		}
+		err = e.s.checkBundle(b, "alpha")
+		if c.ok != (err == nil) || (!c.ok && !strings.Contains(err.Error(), `hosts: unknown host "w3"`)) {
+			t.Errorf("%q: err = %v", c.hosts, err)
+		}
 	}
 }
 
@@ -300,5 +322,47 @@ func TestHostSetupHostsValidated(t *testing.T) {
 		if c.ok != (err == nil) || (!c.ok && !strings.Contains(err.Error(), "host_setup cli: unknown host")) {
 			t.Errorf("%q: err = %v", c.hosts, err)
 		}
+	}
+}
+
+func TestProjectSettingsChangeNotifiesStreams(t *testing.T) {
+	e := newProjEnv(t)
+	gen := e.s.projGen.Load()
+	if _, err := e.admin.Do(e.ctx, "PUT", "/api/projects/alpha/settings", protocol.ProjectSettings{AI: &config.AISettings{Model: ptrOf("sonnet")}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.s.projGen.Load() == gen {
+		t.Fatal("saving project settings did not notify stream clients")
+	}
+}
+
+func TestConfigErrorReportedAgainAfterProjectReturns(t *testing.T) {
+	e := newProjEnv(t)
+	e.s.cfg.ErrorReports = &ErrorReportsConfig{ConfigGrace: config.Duration(time.Nanosecond)}
+	broken := filepath.Join(e.s.cfg.ProjectsDir, "beta", "project.yaml")
+	configReports := func() int {
+		n := 0
+		for _, r := range e.s.loadProjects() {
+			if r.Op == "project_config" && r.Project == "beta" {
+				n++
+			}
+		}
+		return n
+	}
+	writeFile(t, broken, "id: beta\nnot valid: [\n")
+	configReports()
+	advanceClock(e.s, time.Millisecond)
+	if n := configReports(); n != 1 {
+		t.Fatalf("first config error reports = %d", n)
+	}
+	if err := os.RemoveAll(filepath.Dir(broken)); err != nil {
+		t.Fatal(err)
+	}
+	configReports()
+	writeFile(t, broken, "id: beta\nnot valid: [\n")
+	configReports()
+	advanceClock(e.s, time.Millisecond)
+	if n := configReports(); n != 1 {
+		t.Fatalf("returning project's config error reports = %d", n)
 	}
 }

@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/store"
 )
 
 func TestLeaseBalancesWorkers(t *testing.T) {
@@ -44,13 +46,13 @@ func TestLeaseBalancesWorkers(t *testing.T) {
 	}
 	lease := func(id string) *protocol.Run {
 		t.Helper()
-		r, err := s.store.LeaseYielding(id, osOf[id], []string{"acme"}, time.Minute, stickyFor, nil, s.leaseYield(id))
+		r, err := s.store.Lease(id, osOf[id], []string{"acme"}, time.Minute, store.RunSticky, nil, s.leaseYield(id))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r
 	}
-	run, err := s.store.CreateRun("acme", "A-1", "t", "", "", protocol.StatusQueued, nil)
+	run, err := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +80,7 @@ func TestLeaseBalancesWorkers(t *testing.T) {
 		t.Fatalf("idle w2 lease: %v", r)
 	}
 
-	run2, _ := s.store.CreateRun("acme", "A-2", "t", "", "", protocol.StatusQueued, nil)
+	run2, _ := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-2", Title: "t"}, Status: model.StatusQueued})
 	if _, err := db.Exec(`UPDATE runs SET updated_at=? WHERE id=?`, time.Now().Add(-yieldGrace-time.Second).UnixMilli(), run2.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +88,7 @@ func TestLeaseBalancesWorkers(t *testing.T) {
 		t.Fatalf("w1 after grace: %v", r)
 	}
 
-	run3, _ := s.store.CreateRun("acme", "A-3", "t", "", "", protocol.StatusQueued, nil)
+	run3, _ := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-3", Title: "t"}, Status: model.StatusQueued})
 	if _, err := db.Exec(`UPDATE runs SET worker_id='w1' WHERE id=?`, run3.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +96,7 @@ func TestLeaseBalancesWorkers(t *testing.T) {
 		t.Fatalf("pinned run: %v", r)
 	}
 
-	run4, _ := s.store.CreateRun("acme", "A-4", "t", "", "", protocol.StatusQueued, nil)
+	run4, _ := s.store.CreateRun(store.NewRun{Project: "acme", Task: model.Task{Key: "A-4", Title: "t"}, Status: model.StatusQueued})
 	if _, err := db.Exec(`UPDATE runs SET requires_os='darwin' WHERE id=?`, run4.ID); err != nil {
 		t.Fatal(err)
 	}

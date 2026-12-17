@@ -25,8 +25,11 @@ reports, autopilot findings) or exist only inside drover.
   exposed in `protocol.Ingest`.
 - `hIngestResult` answers 204 even when run creation failed: a 5xx would make
   the worker retry and create a second tracker task.
-- `Task.Internal` marks tasks that exist only inside drover (ingest with
-  external creation disabled); they are never synced with a tracker.
+- `Task.IsInternal()` (the `Internal` flag or an `IN-` key, which the store
+  assigns as `Ingest.InternalKey`) marks tasks that exist only inside drover
+  (ingest with external creation disabled: a blocked `task_create` returns
+  `tracker.ErrKeptInternal` and the worker keeps the task internal); they are
+  never synced with a tracker.
 - `Task.Origin` is set by drover, not by the tracker. The engine copies it onto
   refreshed tasks so it survives refreshes.
 - `startIngestRun` always starts runs for internal tasks, error reports and

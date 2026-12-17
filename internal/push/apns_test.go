@@ -21,6 +21,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 func writeKey(t *testing.T) (*ecdsa.PrivateKey, string) {
@@ -81,11 +83,11 @@ func (f *fakeAPNs) requests() []seen {
 	return append([]seen(nil), f.reqs...)
 }
 
-type clock struct{ t time.Time }
+type fakeClock struct{ t time.Time }
 
-func (c *clock) now() time.Time { return c.t }
+func (c *fakeClock) now() time.Time { return c.t }
 
-func newTestAPNs(t *testing.T, f *fakeAPNs) (*APNs, *ecdsa.PrivateKey, *clock) {
+func newTestAPNs(t *testing.T, f *fakeAPNs) (*APNs, *ecdsa.PrivateKey, *fakeClock) {
 	t.Helper()
 	_, path := writeKey(t)
 	k, err := LoadKey(path)
@@ -96,7 +98,7 @@ func newTestAPNs(t *testing.T, f *fakeAPNs) (*APNs, *ecdsa.PrivateKey, *clock) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &clock{t: time.Unix(1_700_000_000, 0)}
+	c := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 	a.Client, a.Now = f.Client(), c.now
 	a.ProductionURL, a.SandboxURL = f.URL+"/prod", f.URL+"/sandbox"
 	return a, k, c
@@ -159,7 +161,7 @@ func TestNewAPNsValidation(t *testing.T) {
 func TestSendRequest(t *testing.T) {
 	f := newFake(t)
 	a, k, c := newTestAPNs(t, f)
-	res, err := a.Send(context.Background(), note(EnvProduction))
+	res, err := a.Send(context.Background(), note(protocol.DeviceEnvProduction))
 	if err != nil || res.Status != 200 || res.APNsID != "id-0" {
 		t.Fatalf("send: %+v %v", res, err)
 	}
@@ -198,8 +200,8 @@ func TestSendRequest(t *testing.T) {
 
 func TestSendEnvironment(t *testing.T) {
 	f := newFake(t)
-	a, _, _ := newTestAPNs(t, f)
-	for _, env := range []string{EnvSandbox, EnvProduction} {
+	a, k, _ := newTestAPNs(t, f)
+	for _, env := range []string{protocol.DeviceEnvSandbox, protocol.DeviceEnvProduction} {
 		if _, err := a.Send(context.Background(), note(env)); err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +213,7 @@ func TestSendEnvironment(t *testing.T) {
 	if _, err := a.Send(context.Background(), note("staging")); err == nil {
 		t.Fatal("unknown environment accepted")
 	}
-	b, _ := NewAPNs(Config{TeamID: "T", KeyID: "K", BundleID: "b", Key: a.cfg.Key})
+	b, _ := NewAPNs(Config{TeamID: "T", KeyID: "K", BundleID: "b", Key: k})
 	if b.ProductionURL != "https://api.push.apple.com" || b.SandboxURL != "https://api.sandbox.push.apple.com" {
 		t.Fatalf("default URLs: %s %s", b.ProductionURL, b.SandboxURL)
 	}
@@ -222,7 +224,7 @@ func TestProviderTokenCache(t *testing.T) {
 	a, _, c := newTestAPNs(t, f)
 	send := func() string {
 		t.Helper()
-		if _, err := a.Send(context.Background(), note(EnvSandbox)); err != nil {
+		if _, err := a.Send(context.Background(), note(protocol.DeviceEnvSandbox)); err != nil {
 			t.Fatal(err)
 		}
 		rs := f.requests()
@@ -249,7 +251,7 @@ func TestExpiredProviderTokenRetriesOnce(t *testing.T) {
 			io.WriteString(w, `{"reason":"ExpiredProviderToken"}`)
 		}
 	}
-	res, err := a.Send(context.Background(), note(EnvSandbox))
+	res, err := a.Send(context.Background(), note(protocol.DeviceEnvSandbox))
 	if err != nil || res.Status != 200 {
 		t.Fatalf("send: %+v %v", res, err)
 	}
@@ -263,7 +265,7 @@ func TestExpiredProviderTokenRetriesOnce(t *testing.T) {
 		w.WriteHeader(403)
 		io.WriteString(w, `{"reason":"ExpiredProviderToken"}`)
 	}
-	res, err = a.Send(context.Background(), note(EnvSandbox))
+	res, err = a.Send(context.Background(), note(protocol.DeviceEnvSandbox))
 	if err != nil || res.Status != 403 || res.Reason != ReasonExpiredProviderToken || len(f.requests()) != 4 {
 		t.Fatalf("send: %+v %v (%d requests)", res, err, len(f.requests()))
 	}
@@ -276,8 +278,8 @@ func TestInvalidProviderTokenNoRetry(t *testing.T) {
 		w.WriteHeader(403)
 		io.WriteString(w, `{"reason":"InvalidProviderToken"}`)
 	}
-	res, err := a.Send(context.Background(), note(EnvSandbox))
-	if err != nil || res.Status != 403 || res.Reason != ReasonInvalidProviderToken || len(f.requests()) != 1 {
+	res, err := a.Send(context.Background(), note(protocol.DeviceEnvSandbox))
+	if err != nil || res.Status != 403 || res.Reason != "InvalidProviderToken" || len(f.requests()) != 1 {
 		t.Fatalf("send: %+v %v (%d requests)", res, err, len(f.requests()))
 	}
 }
@@ -296,11 +298,11 @@ func TestSendResultParsing(t *testing.T) {
 			io.WriteString(w, `{"reason":"TooManyRequests"}`)
 		}
 	}
-	res, err := a.Send(context.Background(), note(EnvSandbox))
+	res, err := a.Send(context.Background(), note(protocol.DeviceEnvSandbox))
 	if err != nil || res.Status != 410 || res.Reason != ReasonUnregistered || !res.Timestamp.Equal(time.UnixMilli(1700000123456)) {
 		t.Fatalf("410: %+v %v", res, err)
 	}
-	res, err = a.Send(context.Background(), note(EnvSandbox))
+	res, err = a.Send(context.Background(), note(protocol.DeviceEnvSandbox))
 	if err != nil || res.Status != 429 || res.RetryAfter != 7*time.Second {
 		t.Fatalf("429: %+v %v", res, err)
 	}
@@ -310,14 +312,14 @@ func TestSendNetworkErrorHidesToken(t *testing.T) {
 	f := newFake(t)
 	a, _, _ := newTestAPNs(t, f)
 	f.Close()
-	_, err := a.Send(context.Background(), note(EnvSandbox))
+	_, err := a.Send(context.Background(), note(protocol.DeviceEnvSandbox))
 	if err == nil || strings.Contains(err.Error(), "abcdef0123") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestPayload(t *testing.T) {
-	b, err := Payload(Message{Event: EventApproval, RunID: "r1", ApprovalKey: "gate#1", Title: "acme · A-1", Body: "Waiting for approval in gate"})
+	b, err := Payload(Message{Event: protocol.WaitingApproval, RunID: "r1", ApprovalKey: "gate#1", Title: "acme · A-1", Body: "Waiting for approval in gate"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +333,7 @@ func TestPayload(t *testing.T) {
 	if p["approval_key"] != nil || p["aps"].(map[string]any)["category"] != "RUN_STATUS" || p["event"] != "failed" {
 		t.Fatalf("failed payload: %s", b)
 	}
-	b, _ = Payload(Message{Event: EventInput, RunID: "r1", ApprovalKey: "ask#1", Title: "t", Body: "x"})
+	b, _ = Payload(Message{Event: protocol.WaitingInput, RunID: "r1", ApprovalKey: "ask#1", Title: "t", Body: "x"})
 	p = nil
 	json.Unmarshal(b, &p)
 	if p["approval_key"] != "ask#1" || p["aps"].(map[string]any)["category"] != "INPUT" || p["event"] != "input" {

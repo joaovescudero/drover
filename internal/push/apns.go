@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,16 +20,14 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/joaovescudero/drover/internal/clock"
+	"github.com/joaovescudero/drover/internal/protocol"
 )
 
 const (
 	ProductionURL = "https://api.push.apple.com"
 	SandboxURL    = "https://api.sandbox.push.apple.com"
-)
-
-const (
-	EnvSandbox    = "sandbox"
-	EnvProduction = "production"
 )
 
 const (
@@ -43,7 +42,6 @@ const (
 	ReasonBadDeviceToken         = "BadDeviceToken"
 	ReasonDeviceTokenNotForTopic = "DeviceTokenNotForTopic"
 	ReasonExpiredProviderToken   = "ExpiredProviderToken"
-	ReasonInvalidProviderToken   = "InvalidProviderToken"
 )
 
 const (
@@ -73,8 +71,42 @@ type Result struct {
 	RetryAfter time.Duration
 }
 
-type Sender interface {
-	Send(ctx context.Context, n Notification) (Result, error)
+type Outcome int
+
+const (
+	Delivered Outcome = iota
+	Retry
+	DropToken
+	DropIfStale
+	Fatal
+)
+
+func classify(res Result, err error) Outcome {
+	switch {
+	case err != nil, res.Status == http.StatusTooManyRequests, res.Status >= 500:
+		return Retry
+	case res.Status == http.StatusOK:
+		return Delivered
+	case res.Status == http.StatusGone && (res.Reason == ReasonUnregistered || res.Reason == ReasonExpiredToken):
+		return DropIfStale
+	case res.Status == http.StatusBadRequest && (res.Reason == ReasonBadDeviceToken || res.Reason == ReasonDeviceTokenNotForTopic):
+		return DropToken
+	}
+	return Fatal
+}
+
+const (
+	MaxRetries    = 3
+	backoffBase   = time.Second
+	maxRetryAfter = time.Minute
+)
+
+func backoff(n int, retryAfter time.Duration) time.Duration {
+	if retryAfter > 0 {
+		return min(retryAfter, maxRetryAfter)
+	}
+	d := backoffBase << (n - 1)
+	return d/2 + rand.N(d)
 }
 
 type Config struct {
@@ -104,6 +136,7 @@ type APNs struct {
 	ProductionURL string
 	SandboxURL    string
 	Now           func() time.Time
+	Sleep         func(context.Context, time.Duration) error
 
 	mu     sync.Mutex
 	token  string
@@ -134,6 +167,7 @@ func NewAPNs(cfg Config) (*APNs, error) {
 		ProductionURL: ProductionURL,
 		SandboxURL:    SandboxURL,
 		Now:           time.Now,
+		Sleep:         clock.Sleep,
 	}, nil
 }
 
@@ -162,6 +196,24 @@ func (a *APNs) invalidate(tok string) {
 	}
 }
 
+func (a *APNs) Deliver(ctx context.Context, n Notification, onRetry func(Result, error, time.Duration)) (Result, Outcome, error) {
+	for attempt := 0; ; attempt++ {
+		res, err := a.Send(ctx, n)
+		if ctx.Err() != nil {
+			return res, Retry, ctx.Err()
+		}
+		out := classify(res, err)
+		if out != Retry || attempt == MaxRetries {
+			return res, out, err
+		}
+		d := backoff(attempt+1, res.RetryAfter)
+		onRetry(res, err, d)
+		if err := a.Sleep(ctx, d); err != nil {
+			return res, Retry, err
+		}
+	}
+}
+
 func (a *APNs) Send(ctx context.Context, n Notification) (Result, error) {
 	res, tok, err := a.send(ctx, n)
 	if err == nil && res.Status == http.StatusForbidden && res.Reason == ReasonExpiredProviderToken {
@@ -174,8 +226,8 @@ func (a *APNs) Send(ctx context.Context, n Notification) (Result, error) {
 func (a *APNs) send(ctx context.Context, n Notification) (Result, string, error) {
 	base := a.ProductionURL
 	switch n.Environment {
-	case EnvProduction:
-	case EnvSandbox:
+	case protocol.DeviceEnvProduction:
+	case protocol.DeviceEnvSandbox:
 		base = a.SandboxURL
 	default:
 		return Result{}, "", fmt.Errorf("unknown environment %q", n.Environment)

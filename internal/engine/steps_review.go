@@ -2,39 +2,19 @@ package engine
 
 import (
 	"context"
-	"fmt"
 	"strings"
-	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-type ReviewState struct {
-	Key     string `json:"key"`
-	Message string `json:"message"`
-	Changes bool   `json:"changes"`
-}
+const specReviewMessage = "Spec ready — review it, request changes or approve to run the implementation"
 
-const SpecReviewMessage = "Spec ready — review it, request changes or approve to run the implementation"
-
-const ApprovalNotesHeading = "**User notes on approval:**"
-
-const originalSep = "\n---\n## Original task text\n"
-
-func (s *State) originalText() string {
-	original := s.Task.Description
-	if s.Spec != "" {
-		if i := strings.Index(original, originalSep); i >= 0 {
-			original = original[i+len(originalSep):]
-		}
-	}
-	return original
-}
+const approvalNotesHeading = "**User notes on approval:**"
 
 func (e *Engine) specReviewGate(step config.Step) bool {
-	if e.State.Task.Origin != model.OriginIngest || !e.Project.Ingest.ReviewSpecEnabled() {
+	if e.State.Task.Origin != model.OriginIngest || !e.Bundle.Project.Ingest.ReviewSpecEnabled() {
 		return false
 	}
 	idx := e.Workflow.StepIndex(step.ID)
@@ -42,10 +22,10 @@ func (e *Engine) specReviewGate(step config.Step) bool {
 		return false
 	}
 	for _, s := range e.Workflow.Steps[idx+1:] {
-		if s.Type == "approval" && e.stepWillRun(s) {
+		if s.Type == config.StepTypeApproval && e.stepWillRun(s) {
 			return false
 		}
-		if s.Type == "agent" {
+		if s.Type == config.StepTypeAgent {
 			break
 		}
 	}
@@ -64,49 +44,35 @@ func (e *Engine) followsSpecUpdate(stepID string) bool {
 	idx := e.Workflow.StepIndex(stepID)
 	for i := idx - 1; i >= 0; i-- {
 		switch e.Workflow.Steps[i].Type {
-		case "task.update":
+		case config.StepTypeTaskUpdate:
 			return true
-		case "agent":
+		case config.StepTypeAgent:
 			return false
 		}
 	}
 	return false
 }
 
-func (e *Engine) reviewSpec(ctx context.Context, step config.Step, key string, out map[string]any) (map[string]any, error) {
-	d, err := e.waitDecision(ctx, step.ID, key, SpecReviewMessage, true)
+func (e *Engine) reviewSpec(ctx context.Context, step config.Step, w *params, key string, out map[string]any) (map[string]any, error) {
+	d, err := e.waitDecision(ctx, step.ID, key, specReviewMessage, true)
 	if err != nil {
 		return out, err
 	}
-	return e.applyDecision(step, d, out, e.Project.Ingest.RefineStep, true)
+	return e.applyDecision(step, w, d, out, e.Bundle.Project.Ingest.RefineStep, true)
 }
 
 func (e *Engine) waitDecision(ctx context.Context, stepID, key, msg string, changes bool) (protocol.Decision, error) {
-	e.State.Review = &ReviewState{Key: key, Message: msg, Changes: changes}
-	e.Reporter.Event(stepID, "info", "waiting for approval: "+msg)
-	e.save(protocol.StatusRunning, stepID, "approval", msg)
-	for {
-		c, err := e.Reporter.Control(ctx)
-		if err == nil {
-			if c.Cancelled {
-				return protocol.Decision{}, ErrCancelled
-			}
-			if d, ok := c.Decisions[key]; ok {
-				e.State.Review = nil
-				return d, nil
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return protocol.Decision{}, ErrCancelled
-		case <-time.After(decisionPoll):
-		}
+	e.State.Review = &protocol.Review{Key: key, Message: msg, Changes: changes}
+	e.Reporter.Event(stepID, protocol.EventInfo, "waiting for approval: "+msg)
+	e.save(model.StatusRunning, stepID, protocol.WaitingApproval, msg)
+	d, _, err := e.awaitDecision(ctx, key, 0)
+	if err == nil {
+		e.State.Review = nil
 	}
+	return d, err
 }
 
-var decisionPoll = 5 * time.Second
-
-func (e *Engine) applyDecision(step config.Step, d protocol.Decision, out map[string]any, changesTo string, specNotes bool) (map[string]any, error) {
+func (e *Engine) applyDecision(step config.Step, w *params, d protocol.Decision, out map[string]any, changesTo string, specNotes bool) (map[string]any, error) {
 	if out == nil {
 		out = map[string]any{}
 	}
@@ -118,12 +84,9 @@ func (e *Engine) applyDecision(step config.Step, d protocol.Decision, out map[st
 		}
 		return out, nil
 	case d.Changes && changesTo != "":
-		if e.Workflow.StepIndex(changesTo) < 0 {
-			return out, fmt.Errorf("changes requested but step %q does not exist in the workflow", changesTo)
-		}
 		e.State.SpecFeedback, e.State.FeedbackStep = strings.TrimSpace(d.Comment), changesTo
-		e.jump = changesTo
-		e.Reporter.Event(step.ID, "info", "changes requested — back to "+changesTo)
+		w.jump = changesTo
+		e.Reporter.Event(step.ID, protocol.EventInfo, "changes requested — back to "+changesTo)
 		return out, nil
 	case d.Changes:
 		return out, failf("rejected: this gate does not accept changes: %s", d.Comment)
@@ -139,8 +102,8 @@ func (e *Engine) addApprovalNotes(comment string) {
 		return
 	}
 	original := st.originalText()
-	st.Spec += "\n\n" + ApprovalNotesHeading + "\n" + comment
-	st.ApplySpec(original)
+	st.Spec += "\n\n" + approvalNotesHeading + "\n" + comment
+	st.applySpec(original)
 }
 
 func specFeedbackPrompt(prompt, feedback string) string {

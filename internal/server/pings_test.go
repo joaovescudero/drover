@@ -3,7 +3,6 @@ package server
 import (
 	"io"
 	"log/slog"
-	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
@@ -232,12 +231,8 @@ func TestPingNotForAPIKey(t *testing.T) {
 	if e.s.pingStatuses(time.Now())["gamma"] != nil {
 		t.Fatal("api key project has a ping status")
 	}
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/api/projects/gamma/ping", nil)
-	req.SetPathValue("id", "gamma")
-	e.s.hPing(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("code = %d", rec.Code)
+	if _, err := e.admin.Do(t.Context(), "POST", "/api/projects/gamma/ping", nil, nil); err == nil || !strings.Contains(err.Error(), "400") {
+		t.Fatalf("manual ping of an api key project: %v", err)
 	}
 }
 
@@ -246,7 +241,7 @@ func TestPingSlotsDST(t *testing.T) {
 	c := &config.PingConfig{Enabled: true, Times: []string{"02:30", "06:00"}, TZ: "America/New_York"}
 	now := time.Date(2026, 3, 8, 6, 10, 0, 0, ny)
 	var keys []string
-	for _, s := range pingSlots(c, now) {
+	for _, s := range slotsBetween(c, now.Add(-24*time.Hour), now) {
 		keys = append(keys, s.key)
 	}
 	if !slices.Equal(keys, []string{"2026-03-07 06:00", "2026-03-08 06:00"}) {

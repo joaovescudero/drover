@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
@@ -17,22 +19,32 @@ func isWorkflowScopeRefusal(msg string) bool {
 
 var workflowFileRe = regexp.MustCompile("(?i)update workflow\\s+`?([^`\\s)]*/[^`\\s)]+)")
 
-func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *workspace.Git, base string, args []string, pushErr error) (int, error) {
+func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *workspace.Git, base string, force bool, pushErr error) (int, error) {
 	why := "the branch already exists on the remote"
-	if _, err := g.Run(ctx, "ls-remote", "--exit-code", "--heads", "origin", e.State.Branch); err != nil {
-		merged, err := mergeBase(ctx, g, base)
+	remote, err := g.RemoteBranchSHA(ctx, e.State.Branch)
+	if err != nil {
+		return 0, err
+	}
+	if remote == "" {
+		merged, conflicts, err := g.MergeOrigin(ctx, base)
+		if len(conflicts) > 0 {
+			err = fmt.Errorf("conflicts in %s", strings.Join(conflicts, ", "))
+			if aerr := g.Abort(ctx, workspace.OpMerge); aerr != nil {
+				return 0, aerr
+			}
+		}
 		switch {
 		case err != nil:
-			why = "the merge of origin/" + base + " failed (" + firstLine(err.Error()) + ")"
+			why = "the merge of origin/" + base + " failed (" + textutil.FirstLine(err.Error()) + ")"
 		case !merged:
 			why = "the branch already contains origin/" + base
 		default:
-			e.Reporter.Event(stepID, "warn", fmt.Sprintf("base %s moved ahead with workflow changes; merging origin/%s before the first push", base, base))
+			e.Reporter.Event(stepID, protocol.EventWarn, fmt.Sprintf("base %s moved ahead with workflow changes; merging origin/%s before the first push", base, base))
 			n, err := g.Ahead(ctx, "origin/"+base)
 			if err != nil {
 				return 0, err
 			}
-			if _, err := g.Run(ctx, args...); err == nil {
+			if err := g.PushBranch(ctx, e.State.Branch, force); err == nil {
 				return n, nil
 			} else if !isWorkflowScopeRefusal(err.Error()) {
 				return 0, err
@@ -51,24 +63,4 @@ func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *works
 			"To fix: gh token → `gh auth refresh -h github.com -s workflow`; classic PAT → include the `workflow` scope; "+
 			"fine-grained → \"Workflows: write\" permission",
 		e.State.Branch, file, why)))
-}
-
-func mergeBase(ctx context.Context, g *workspace.Git, base string) (merged bool, err error) {
-	if _, err := g.Run(ctx, "fetch", "origin", base); err != nil {
-		return false, err
-	}
-	ref := "origin/" + base
-	if _, err := g.Run(ctx, "merge-base", "--is-ancestor", ref, "HEAD"); err == nil {
-		return false, nil
-	}
-	if _, err := g.Run(ctx, "merge", "--no-edit", "--no-ff", ref); err != nil {
-		_, _ = g.Run(ctx, "merge", "--abort")
-		return false, err
-	}
-	return true, nil
-}
-
-func firstLine(s string) string {
-	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
-	return s
 }

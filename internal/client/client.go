@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
-	"time"
 
 	"github.com/joaovescudero/drover/internal/protocol"
 )
@@ -19,8 +19,10 @@ type Client struct {
 	HTTP  *http.Client
 }
 
+const requestTimeout = 3 * protocol.LeaseLongPoll
+
 func New(base, token string) *Client {
-	return &Client{Base: strings.TrimRight(base, "/"), Token: token, HTTP: &http.Client{Timeout: 60 * time.Second}}
+	return &Client{Base: strings.TrimRight(base, "/"), Token: token, HTTP: &http.Client{Timeout: requestTimeout}}
 }
 
 type StatusError struct {
@@ -33,7 +35,26 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("%s %s: %d %s", e.Method, e.Path, e.Code, e.Msg)
 }
 
-// Do sends a request. out may be nil. Returns (false, nil) on 204.
+func statusError(method, path string, code int, body []byte) *StatusError {
+	var e struct {
+		Error string `json:"error"`
+	}
+	json.Unmarshal(body, &e)
+	if e.Error == "" {
+		e.Error = strings.TrimSpace(string(body))
+	}
+	return &StatusError{Method: method, Path: path, Code: code, Msg: e.Error}
+}
+
+func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.Base+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	return req, nil
+}
+
 func (c *Client) Do(ctx context.Context, method, path string, in, out any) (bool, error) {
 	var body io.Reader
 	if in != nil {
@@ -43,11 +64,10 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) (bool
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.Base+path, body)
+	req, err := c.newRequest(ctx, method, path, body)
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -61,14 +81,7 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) (bool
 	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if resp.StatusCode >= 300 {
-		var e struct {
-			Error string `json:"error"`
-		}
-		json.Unmarshal(data, &e)
-		if e.Error == "" {
-			e.Error = strings.TrimSpace(string(data))
-		}
-		return false, &StatusError{Method: method, Path: path, Code: resp.StatusCode, Msg: e.Error}
+		return false, statusError(method, path, resp.StatusCode, data)
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -79,11 +92,10 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) (bool
 }
 
 func (c *Client) GetRaw(ctx context.Context, path string, limit int64) ([]byte, http.Header, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
+	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, nil, err
@@ -94,11 +106,7 @@ func (c *Client) GetRaw(ctx context.Context, path string, limit int64) ([]byte, 
 		return nil, nil, err
 	}
 	if resp.StatusCode >= 300 {
-		var e struct {
-			Error string `json:"error"`
-		}
-		json.Unmarshal(data, &e)
-		return nil, nil, fmt.Errorf("GET %s: %d %s", path, resp.StatusCode, e.Error)
+		return nil, nil, statusError(http.MethodGet, path, resp.StatusCode, data)
 	}
 	if int64(len(data)) > limit {
 		return nil, nil, fmt.Errorf("GET %s: response larger than %d bytes", path, limit)
@@ -106,26 +114,27 @@ func (c *Client) GetRaw(ctx context.Context, path string, limit int64) ([]byte, 
 	return data, resp.Header, nil
 }
 
+func (c *Client) NoTimeout() *Client {
+	hc := *c.HTTP
+	hc.Timeout = 0
+	cc := *c
+	cc.HTTP = &hc
+	return &cc
+}
+
 func (c *Client) Download(ctx context.Context, path string, dst io.Writer) (http.Header, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
+	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	hc := *c.HTTP
-	hc.Timeout = 0
-	resp, err := hc.Do(req)
+	resp, err := c.NoTimeout().HTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		var e struct {
-			Error string `json:"error"`
-		}
-		json.Unmarshal(data, &e)
-		return nil, &StatusError{Method: http.MethodGet, Path: path, Code: resp.StatusCode, Msg: e.Error}
+		return nil, statusError(http.MethodGet, path, resp.StatusCode, data)
 	}
 	n, err := io.Copy(dst, resp.Body)
 	if err != nil {
@@ -137,18 +146,10 @@ func (c *Client) Download(ctx context.Context, path string, dst io.Writer) (http
 	return resp.Header, nil
 }
 
-func (c *Client) ProjectsSource(ctx context.Context) (protocol.ProjectsSourceStatus, error) {
-	var st protocol.ProjectsSourceStatus
-	_, err := c.Do(ctx, http.MethodGet, "/api/projects/source", nil, &st)
-	return st, err
-}
-
-func (c *Client) RefreshProjects(ctx context.Context) (protocol.ProjectsSourceStatus, error) {
-	hc := *c.HTTP
-	hc.Timeout = 0
-	cc := *c
-	cc.HTTP = &hc
-	var st protocol.ProjectsSourceStatus
-	_, err := cc.Do(ctx, http.MethodPost, "/api/projects/refresh", nil, &st)
-	return st, err
+func Pathf(format string, args ...string) string {
+	esc := make([]any, len(args))
+	for i, a := range args {
+		esc[i] = url.PathEscape(a)
+	}
+	return fmt.Sprintf(format, esc...)
 }
