@@ -146,6 +146,8 @@ func (c *closer) run(ctx context.Context) error {
 		c.event(protocol.EventInfo, "close: no tracker; nothing to update on the task")
 	case task.IsInternal():
 		c.event(protocol.EventInfo, "close: internal task; nothing to update in the tracker")
+	case !tracker.OwnsTaskURL(c.project.Tracker, run.TaskURL):
+		c.event(protocol.EventWarn, fmt.Sprintf("close: task %s (%s) is not in the project's current tracker; nothing to update on the task", run.TaskKey, run.TaskURL))
 	default:
 		tr := c.tracker
 		if c.isDone(protocol.CloseStepTaskComment) {

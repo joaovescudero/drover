@@ -13,6 +13,10 @@ when there is a PR) and shows what will happen before you confirm.
 - **Then**, a worker of the project (the one that has the secrets):
   1. comments on the task (`Run <id> do drover falhou em <etapa> e foi
      fechada pelo operador.` (Run <id> of drover failed at <step> and was closed by the operator.), reason, redacted error and PR link);
+     steps 1 and 2 are skipped, with a warning on the run, when the run's task
+     URL is not in the project's current tracker (its repo or Jira site
+     changed after the run was created), because the same key there names a
+     different task;
   2. applies the logical `closed` transition, if configured in
      `tracker.transitions` (without it, only the comment);
   3. if requested and the PR is still open, comments on the PR and closes it (GitHub:
