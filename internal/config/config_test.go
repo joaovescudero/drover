@@ -163,6 +163,19 @@ func TestRepoAllowsBase(t *testing.T) {
 	}
 }
 
+func TestProjectDefaultsIsolateHome(t *testing.T) {
+	p := &Project{ID: "p"}
+	applyProjectDefaults(p)
+	if p.Isolation.Home != "project" {
+		t.Errorf("Isolation.Home = %q, want project", p.Isolation.Home)
+	}
+	p = &Project{ID: "p", Isolation: IsolationConfig{Home: "real"}}
+	applyProjectDefaults(p)
+	if p.Isolation.Home != "real" {
+		t.Errorf("explicit real overridden: %q", p.Isolation.Home)
+	}
+}
+
 func TestStepTypesDocumented(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/workflow.md")
 	if err != nil {

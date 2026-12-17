@@ -181,7 +181,7 @@ host_setup:
 
 - Runs before the first step the run executes on the worker (also on resume),
   in `project.yaml` order, with the same environment as the steps (the project's
-  `HOME` with `isolation.home: project`).
+  `HOME` with `isolation.home: project`, the default).
 - With `check`: `run` only when the check fails, and the check must pass afterwards.
   Changing the version in the check and in the run updates all workers on the next run.
 - Without `check`: `run` runs once per worker and per entry content
@@ -189,8 +189,9 @@ host_setup:
 - Simultaneous runs install only once (lock by `name` on the worker).
 - A failure is **environment**: the run stops at the first step, with no `fix_tests` or
   bug issue; fix it and use retry.
-- `os` must be an exact GOOS and `hosts` `*` or a worker id from `server.yaml` (not `name` in `worker.yaml`).
-- `run` has no sudo: install into `HOME` (`~/bin`, `~/.local`); system
+- `os` must be an exact GOOS and `hosts` `*` or a worker from `server.yaml` (not `name` in `worker.yaml`).
+- `run` has no sudo: install into `HOME` (`~/bin`, `~/.local/bin`, both on the
+  steps' `PATH` with `isolation.home: project`, the default); system
   packages belong in the host's provisioning (your image, cloud-init or config management).
 
 ### Agent MCPs
