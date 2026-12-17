@@ -172,7 +172,7 @@ func TestProjectDefaultsIsolateHome(t *testing.T) {
 	p = &Project{ID: "p", Isolation: IsolationConfig{Home: "real"}}
 	applyProjectDefaults(p)
 	if p.Isolation.Home != "real" {
-		t.Errorf("explicit real overridden: %q", p.Isolation.Home) 
+		t.Errorf("explicit real overridden: %q", p.Isolation.Home)
 	}
 }
 
