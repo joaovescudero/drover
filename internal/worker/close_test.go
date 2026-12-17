@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -99,9 +100,9 @@ type closeCase struct {
 func newCloseCase(pol config.ExternalWrites, transitions map[string]string, closePR bool) *closeCase {
 	cc := &closeCase{tr: &fakeTracker{}, pr: &fakePR{state: "open"}}
 	proj := &config.Project{ID: "p", ExternalWrites: pol,
-		Tracker: config.TrackerConfig{Type: "github_issues", Transitions: transitions},
+		Tracker: config.TrackerConfig{Type: "github_issues", Owner: "o", Repo: "r", Transitions: transitions},
 		Repos:   []config.RepoConfig{{Name: "app", Type: "github"}}}
-	run := &protocol.Run{ID: "r1", Project: "p", TaskKey: "42", Repo: "app", Status: model.StatusFailed, CurrentStep: "fix_ci",
+	run := &protocol.Run{ID: "r1", Project: "p", TaskKey: "42", TaskURL: "https://github.com/o/r/issues/42", Repo: "app", Status: model.StatusFailed, CurrentStep: "fix_ci",
 		Message: "CI red: token sk-SECRET leaked", PRURL: "https://github.com/o/r/pull/12", CloseComment: "obsolete",
 		State: []byte(`{"task":{"key":"42"},"pr":{"id":"12","number":12}}`)}
 	cc.c = &closer{job: protocol.CloseJob{Run: run, ClosePR: closePR}, project: proj, tracker: cc.tr,
@@ -204,6 +205,25 @@ func TestCloserAPIErrors(t *testing.T) {
 		if strings.Contains(ev, "sk-SECRET") {
 			t.Fatalf("secret in event %q", ev)
 		}
+	}
+}
+
+func TestCloserTaskFromAnotherTracker(t *testing.T) {
+	cc := newCloseCase(config.ExternalWrites{}, map[string]string{"closed": "close"}, true)
+	cc.c.project.Tracker.Repo = "r-new"
+	if err := cc.c.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if cc.tr.commentN != 0 || cc.tr.transN != 0 {
+		t.Fatalf("tracker touched: comments=%d transitions=%d", cc.tr.commentN, cc.tr.transN)
+	}
+	if !slices.ContainsFunc(cc.events, func(e string) bool {
+		return strings.HasPrefix(e, protocol.EventWarn+": ") && strings.Contains(e, "https://github.com/o/r/issues/42")
+	}) {
+		t.Fatalf("events = %v", cc.events)
+	}
+	if !cc.pr.closed {
+		t.Fatal("PR not closed")
 	}
 }
 
