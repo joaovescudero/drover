@@ -33,7 +33,7 @@ func lastChange(t *testing.T, s *Store) int64 {
 func TestChangesRecordedByMutations(t *testing.T) {
 	s := openTest(t)
 	notified := 0
-	s.OnChange = func() { notified++ }
+	s.onChange = func() { notified++ }
 
 	expect := func(what string, after int64, want ...string) {
 		t.Helper()
@@ -169,7 +169,7 @@ func TestPruneChangesAndBounds(t *testing.T) {
 		t.Fatalf("prune age: %d", n)
 	}
 	s.PruneChanges(time.Nanosecond, 0)
-	time.Sleep(time.Millisecond)
+	advance(s, time.Millisecond)
 	s.PruneChanges(time.Nanosecond, 0)
 	if min, max, _ := s.ChangeBounds(); min != 11 || max != 10 {
 		t.Fatalf("after full prune %d %d", min, max)

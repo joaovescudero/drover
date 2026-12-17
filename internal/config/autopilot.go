@@ -251,15 +251,15 @@ const (
 	LimitFromOverride = "override"
 )
 
-func (l AutopilotLimits) Merge(o LimitOverrides) (AutopilotLimits, map[string]string) {
+func (o LimitOverrides) Sources() map[string]string {
 	src := map[string]string{}
 	for _, k := range Keys(o) {
 		src[k] = LimitFromYAML
 	}
-	for _, k := range overlay(&l, o) {
+	for _, k := range overlay(&AutopilotLimits{}, o) {
 		src[k] = LimitFromOverride
 	}
-	return l, src
+	return src
 }
 
 func (o LimitOverrides) Update(n LimitOverrides) LimitOverrides {

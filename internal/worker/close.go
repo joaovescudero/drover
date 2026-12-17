@@ -3,11 +3,10 @@ package worker
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/joaovescudero/drover/internal/config"
@@ -21,10 +20,12 @@ import (
 func (w *Worker) triggerClose(ctx context.Context) { w.startPass(ctx, &w.closes, "", w.processClose) }
 
 func (w *Worker) processClose(ctx context.Context) {
-	var jobs []protocol.CloseJob
-	if !w.claim(ctx, &w.closes, "", &jobs) {
-		return
-	}
+	jobs := claimBatch(ctx, w, &w.closes, func(j protocol.CloseJob) string {
+		if j.Run == nil {
+			return ""
+		}
+		return j.Run.ID
+	})
 	for _, j := range jobs {
 		if j.Run != nil {
 			w.processCloseJob(ctx, j)
@@ -54,12 +55,10 @@ func (w *Worker) closeRun(ctx context.Context, j protocol.CloseJob) protocol.Clo
 		c.rec = func(kind, what, content string) {
 			engine.RecordInternal(&notes, rep.Event, "close", kind, what, content)
 		}
-		sec, err := w.projectSecrets(b)
+		tr, sec, err := w.projectTracker(b, c.record)
 		if err == nil {
-			c.newVCS = func(rc config.RepoConfig) (vcs.Provider, error) { return w.newVCS(rc, sec) }
-			c.tracker, err = w.newTracker(b.Project.Tracker, sec)
-		}
-		if err == nil {
+			c.tracker = tr
+			c.newVCS = func(rc config.RepoConfig) (vcs.Provider, error) { return w.NewVCS(rc, sec) }
 			err = c.run(ctx)
 			done = c.doneList()
 		}
@@ -82,6 +81,18 @@ type closer struct {
 	redact  func(string) string
 	event   func(kind, msg string)
 	done    map[string]bool
+	kept    bool
+}
+
+func (c *closer) record(kind, what, content string) {
+	c.kept = true
+	c.rec(kind, what, content)
+}
+
+func (c *closer) write(fn func() error) (kept bool, err error) {
+	c.kept = false
+	err = fn()
+	return c.kept, err
 }
 
 func (c *closer) isDone(step string) bool {
@@ -122,7 +133,12 @@ func (c *closer) doneList() []string {
 
 func (c *closer) run(ctx context.Context) error {
 	run := c.job.Run
-	st := protocol.DecodeRunState(run.State)
+	var st protocol.RunState
+	if len(run.State) > 0 {
+		if err := json.Unmarshal(run.State, &st); err != nil {
+			c.event(protocol.EventWarn, "close: could not read the run state ("+err.Error()+"); the task is treated as external and the PR is read from the run's URL")
+		}
+	}
 	task := model.Task{Key: run.TaskKey, Internal: st.Task.Internal}
 	var errs []error
 	switch {
@@ -131,27 +147,29 @@ func (c *closer) run(ctx context.Context) error {
 	case task.IsInternal():
 		c.event(protocol.EventInfo, "close: internal task; nothing to update in the tracker")
 	default:
-		tr := tracker.Guard(c.tracker, c.project.ExternalWrites, c.rec)
+		tr := c.tracker
 		if c.isDone(protocol.CloseStepTaskComment) {
 			c.event(protocol.EventInfo, "close: comment on "+run.TaskKey+" already posted; skipped")
-		} else if err := tr.Comment(ctx, run.TaskKey, c.taskComment()); err != nil {
+		} else if kept, err := c.write(func() error { return tr.Comment(ctx, run.TaskKey, c.taskComment()) }); err != nil {
 			errs = append(errs, fmt.Errorf("comment on %s: %w", run.TaskKey, err))
 			c.event(protocol.EventError, c.redact(fmt.Sprintf("close: comment on %s failed: %v", run.TaskKey, err)))
 		} else {
 			c.markDone(protocol.CloseStepTaskComment)
-			if c.project.ExternalWrites.Allow(config.WriteTaskComments) {
+			if !kept {
 				c.event(protocol.EventInfo, "close: commented on "+run.TaskKey)
 			}
 		}
-		if to := strings.TrimSpace(c.project.Tracker.Transitions[config.TransitionClosed]); to != "" {
+		if to := c.project.Tracker.CloseTransition(); to != "" {
 			if c.isDone(protocol.CloseStepTransition) {
 				c.event(protocol.EventInfo, "close: transition closed on "+run.TaskKey+" already applied; skipped")
-			} else if err := tr.Transition(ctx, run.TaskKey, to); err != nil {
+			} else if kept, err := c.write(func() error { return tr.Transition(ctx, run.TaskKey, to) }); err != nil {
 				errs = append(errs, fmt.Errorf("transition %s to %q: %w", run.TaskKey, to, err))
 				c.event(protocol.EventError, c.redact(fmt.Sprintf("close: transition of %s failed: %v", run.TaskKey, err)))
 			} else {
 				c.markDone(protocol.CloseStepTransition)
-				c.event(protocol.EventInfo, fmt.Sprintf("close: transition closed (%s) on %s", to, run.TaskKey))
+				if !kept {
+					c.event(protocol.EventInfo, fmt.Sprintf("close: transition closed (%s) on %s", to, run.TaskKey))
+				}
 			}
 		} else {
 			c.event(protocol.EventInfo, "close: no `closed` transition configured; task status left as is")
@@ -181,7 +199,7 @@ func (c *closer) closePR(ctx context.Context, statePR *model.PullRequest) error 
 		c.event(protocol.EventInfo, "close: PR "+run.PRURL+" already closed; skipped")
 		return nil
 	}
-	id := prID(statePR, run.PRURL)
+	id := vcs.PRID(statePR, run.PRURL)
 	if id == "" {
 		c.event(protocol.EventWarn, "close: could not tell the PR number from "+run.PRURL+"; PR left as is")
 		return nil
@@ -190,7 +208,7 @@ func (c *closer) closePR(ctx context.Context, statePR *model.PullRequest) error 
 	if err != nil {
 		return fmt.Errorf("code host: %w", err)
 	}
-	p = vcs.Guard(p, c.project.ExternalWrites, c.rec)
+	p = vcs.Guard(p, c.project.ExternalWrites, c.record)
 	pr, err := p.GetPR(ctx, id)
 	if err != nil {
 		return fmt.Errorf("get PR %s: %w", run.PRURL, err)
@@ -203,11 +221,12 @@ func (c *closer) closePR(ctx context.Context, statePR *model.PullRequest) error 
 	if c.isDone(protocol.CloseStepPRComment) {
 		c.event(protocol.EventInfo, "close: comment on PR "+run.PRURL+" already posted; skipped")
 	} else {
-		if err := p.Comment(ctx, pr, engine.WithMarker(c.prComment())); err != nil {
+		kept, err := c.write(func() error { return p.Comment(ctx, pr, vcs.WithMarker(c.prComment())) })
+		if err != nil {
 			return fmt.Errorf("comment on PR %s: %w", run.PRURL, err)
 		}
 		c.markDone(protocol.CloseStepPRComment)
-		if c.project.ExternalWrites.Allow(config.WritePRComments) {
+		if !kept {
 			c.event(protocol.EventInfo, "close: commented on PR "+run.PRURL)
 		}
 	}
@@ -217,23 +236,6 @@ func (c *closer) closePR(ctx context.Context, statePR *model.PullRequest) error 
 	c.markDone(protocol.CloseStepPRClosed)
 	c.event(protocol.EventInfo, "close: PR closed "+run.PRURL)
 	return nil
-}
-
-var prNumberRe = regexp.MustCompile(`/(?:pull|pulls|pull-requests|pullrequests)/(\d+)`)
-
-func prID(pr *model.PullRequest, url string) string {
-	if pr != nil {
-		if pr.ID != "" {
-			return pr.ID
-		}
-		if pr.Number > 0 {
-			return strconv.Itoa(pr.Number)
-		}
-	}
-	if m := prNumberRe.FindStringSubmatch(url); m != nil {
-		return m[1]
-	}
-	return ""
 }
 
 func (c *closer) taskComment() string {

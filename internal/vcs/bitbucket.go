@@ -34,20 +34,13 @@ func newBitbucket(cfg config.RepoConfig, sec *secrets.Resolver) (*Bitbucket, err
 	if cfg.Owner == "" || cfg.Repo == "" {
 		return nil, fmt.Errorf("bitbucket repo %s: owner (workspace) and repo are required", cfg.Name)
 	}
-	token, err := sec.Resolve(cfg.Token)
+	token, gitUser, err := resolveCredentials(cfg, sec)
 	if err != nil {
-		return nil, fmt.Errorf("bitbucket repo %s: token: %w", cfg.Name, err)
-	}
-	if token == "" {
-		return nil, fmt.Errorf("bitbucket repo %s: token is empty", cfg.Name)
+		return nil, err
 	}
 	username, err := sec.Resolve(cfg.Username)
 	if err != nil {
 		return nil, fmt.Errorf("bitbucket repo %s: username: %w", cfg.Name, err)
-	}
-	gitUser, err := sec.Resolve(cfg.GitUser)
-	if err != nil {
-		return nil, fmt.Errorf("bitbucket repo %s: git_user: %w", cfg.Name, err)
 	}
 	if gitUser == "" {
 		if username != "" {
@@ -207,9 +200,7 @@ func (b *Bitbucket) OpenPR(ctx context.Context, opts model.PROptions) (*model.Pu
 	var pr bbPR
 	if _, err := b.api.Do(ctx, http.MethodPost, b.repoPath("/pullrequests"), in, &pr); err != nil {
 		if httpapi.IsStatus(err, http.StatusBadRequest) {
-			if existing, ferr := b.FindOpenPR(ctx, opts.Branch); ferr == nil && existing != nil {
-				return existing, nil
-			}
+			return reuseOpenPR(ctx, b, opts.Branch, err)
 		}
 		return nil, err
 	}
@@ -225,7 +216,7 @@ func (b *Bitbucket) getPR(ctx context.Context, id int) (*bbPR, error) {
 }
 
 func (b *Bitbucket) GetPR(ctx context.Context, id string) (*model.PullRequest, error) {
-	n, err := parsePRID("bitbucket", id)
+	n, err := parsePRID(id)
 	if err != nil {
 		return nil, err
 	}
@@ -245,17 +236,9 @@ type bbStatus struct {
 }
 
 func (b *Bitbucket) Checks(ctx context.Context, pr *model.PullRequest) (model.CheckStatus, error) {
-	id, err := prNumber("bitbucket", pr)
+	sha, err := headSHA(ctx, b, pr)
 	if err != nil {
 		return model.CheckStatus{}, err
-	}
-	sha := pr.HeadSHA
-	if sha == "" {
-		fresh, err := b.GetPR(ctx, strconv.Itoa(id))
-		if err != nil {
-			return model.CheckStatus{}, err
-		}
-		sha = fresh.HeadSHA
 	}
 	var checks []model.Check
 	err = bbPages(ctx, b.api, b.repoPath("/commit/%s/statuses?pagelen=100", url.PathEscape(sha)), 20, func(vals []bbStatus) {
@@ -287,7 +270,7 @@ func (b *Bitbucket) Checks(ctx context.Context, pr *model.PullRequest) (model.Ch
 }
 
 func (b *Bitbucket) Reviews(ctx context.Context, pr *model.PullRequest) ([]model.Review, error) {
-	id, err := prNumber("bitbucket", pr)
+	id, err := prNumber(pr)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +326,7 @@ func (c *bbComment) resolved() bool {
 }
 
 func (b *Bitbucket) Comments(ctx context.Context, pr *model.PullRequest) ([]model.Comment, error) {
-	id, err := prNumber("bitbucket", pr)
+	id, err := prNumber(pr)
 	if err != nil {
 		return nil, err
 	}
@@ -403,7 +386,7 @@ func (b *Bitbucket) Comments(ctx context.Context, pr *model.PullRequest) ([]mode
 }
 
 func (b *Bitbucket) Comment(ctx context.Context, pr *model.PullRequest, body string) error {
-	id, err := prNumber("bitbucket", pr)
+	id, err := prNumber(pr)
 	if err != nil {
 		return err
 	}
@@ -413,7 +396,7 @@ func (b *Bitbucket) Comment(ctx context.Context, pr *model.PullRequest, body str
 }
 
 func (b *Bitbucket) Reply(ctx context.Context, pr *model.PullRequest, c model.Comment, body string, resolve bool) error {
-	id, err := prNumber("bitbucket", pr)
+	id, err := prNumber(pr)
 	if err != nil {
 		return err
 	}
@@ -444,11 +427,11 @@ func (b *Bitbucket) Reply(ctx context.Context, pr *model.PullRequest, c model.Co
 var bbStrategies = map[string]string{MergeSquash: "squash", MergeCommit: "merge_commit", MergeRebase: "fast_forward"}
 
 func (b *Bitbucket) Merge(ctx context.Context, pr *model.PullRequest, method string) error {
-	id, err := prNumber("bitbucket", pr)
+	id, err := prNumber(pr)
 	if err != nil {
 		return err
 	}
-	method, err = mergeMethod("bitbucket", method)
+	method, err = mergeMethod(method)
 	if err != nil {
 		return err
 	}
@@ -458,7 +441,7 @@ func (b *Bitbucket) Merge(ctx context.Context, pr *model.PullRequest, method str
 }
 
 func (b *Bitbucket) SetPRBase(ctx context.Context, pr *model.PullRequest, base string) error {
-	id, err := prNumber("bitbucket", pr)
+	id, err := prNumber(pr)
 	if err != nil {
 		return err
 	}
@@ -468,7 +451,7 @@ func (b *Bitbucket) SetPRBase(ctx context.Context, pr *model.PullRequest, base s
 }
 
 func (b *Bitbucket) ClosePR(ctx context.Context, pr *model.PullRequest) error {
-	id, err := prNumber("bitbucket", pr)
+	id, err := prNumber(pr)
 	if err != nil {
 		return err
 	}

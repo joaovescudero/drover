@@ -11,7 +11,7 @@ import (
 	"github.com/joaovescudero/drover/internal/textutil"
 )
 
-var autopilotSchema = `
+var autopilotSchema = schema{ddl: `
 CREATE TABLE IF NOT EXISTS autopilot_cycles (
   id TEXT PRIMARY KEY,
   project TEXT NOT NULL,
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS autopilot_state (
   usage_at INTEGER NOT NULL DEFAULT 0,
   resumed_at INTEGER NOT NULL DEFAULT 0
 );
-`
+`}
 
 type AutopilotState struct {
 	Paused       bool
@@ -94,7 +94,7 @@ func (s *Store) SetAutopilotPaused(project string, paused bool, reason string) e
 		_, err := s.db.Exec(`UPDATE autopilot_state SET paused=1, paused_reason=? WHERE project=?`, reason, project)
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE autopilot_state SET paused=0, paused_reason='', resumed_at=? WHERE project=?`, s.Now().UnixMilli(), project)
+	_, err := s.db.Exec(`UPDATE autopilot_state SET paused=0, paused_reason='', resumed_at=? WHERE project=?`, s.now().UnixMilli(), project)
 	return err
 }
 
@@ -192,12 +192,12 @@ var expireCycleSQL = `UPDATE autopilot_cycles SET status=` + lit(protocol.CycleF
 	WHERE status=` + lit(protocol.CycleRunning) + ` AND lease_until < ?`
 
 func (s *Store) ClaimCycle(project, workerID string, leaseFor time.Duration) (*protocol.AutopilotCycle, error) {
-	ms := s.Now().UnixMilli()
+	ms := s.now().UnixMilli()
 	if _, err := s.db.Exec(expireCycleSQL+` AND project=?`, ms, ms, project); err != nil {
 		return nil, err
 	}
-	id := newID()
-	now := s.Now()
+	id := s.newID()
+	now := s.now()
 	_, err := s.db.Exec(`INSERT INTO autopilot_cycles (id, project, status, worker_id, started_at, lease_until) VALUES (?,?,?,?,?,?)`,
 		id, project, protocol.CycleRunning, workerID, now.UnixMilli(), now.Add(leaseFor).UnixMilli())
 	if isUnique(err) {
@@ -217,25 +217,25 @@ func (s *Store) RenewCycles(workerID string, ids []string, leaseFor time.Duratio
 	if len(ids) == 0 {
 		return nil
 	}
-	args := []any{s.Now().Add(leaseFor).UnixMilli(), workerID}
+	args := []any{s.now().Add(leaseFor).UnixMilli(), workerID}
 	_, err := s.db.Exec(`UPDATE autopilot_cycles SET lease_until=? WHERE worker_id=? AND status=`+lit(protocol.CycleRunning)+`
 		AND id IN (`+placeholders(ids, &args)+`)`, args...)
 	return err
 }
 
 func (s *Store) ExpireCycles() ([]string, error) {
-	now := s.Now().UnixMilli()
+	now := s.now().UnixMilli()
 	return queryAll(s.db, scanString, expireCycleSQL+` RETURNING project`, now, now)
 }
 
 func (s *Store) FailCycle(id, workerID, summary, errMsg string, findings []protocol.AutopilotFinding, cost float64) error {
-	res, err := s.db.Exec(`UPDATE autopilot_cycles SET status=?, summary=?, error=?, findings_json=?, cost_usd=?, finished_at=?, lease_until=0
+	n, err := exec(s.db, `UPDATE autopilot_cycles SET status=?, summary=?, error=?, findings_json=?, cost_usd=?, finished_at=?, lease_until=0
 		WHERE id=? AND worker_id=? AND status=`+lit(protocol.CycleRunning),
-		protocol.CycleFailed, summary, errMsg, jsonCol(textutil.NonNil(findings)), cost, s.Now().UnixMilli(), id, workerID)
+		protocol.CycleFailed, summary, errMsg, jsonCol(textutil.NonNil(findings)), cost, s.now().UnixMilli(), id, workerID)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -271,7 +271,7 @@ func (c *CycleTx) CreateIngest(project, title, briefing string, labels []string,
 
 func (c *CycleTx) AddFinding(project, fingerprint, title, titleNorm, ingestID string) error {
 	_, err := c.tx.Exec(`INSERT OR REPLACE INTO autopilot_findings (project, fingerprint, title, title_norm, cycle_id, ingest_id, created_at)
-		VALUES (?,?,?,?,?,?,?)`, project, fingerprint, title, titleNorm, c.ID, ingestID, c.s.Now().UnixMilli())
+		VALUES (?,?,?,?,?,?,?)`, project, fingerprint, title, titleNorm, c.ID, ingestID, c.s.now().UnixMilli())
 	return err
 }
 
@@ -283,7 +283,7 @@ func (s *Store) CompleteCycle(id, workerID string, cost float64,
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`UPDATE autopilot_cycles SET lease_until=0
-		WHERE id=? AND worker_id=? AND status=`+lit(protocol.CycleRunning)+` AND lease_until >= ?`, id, workerID, s.Now().UnixMilli())
+		WHERE id=? AND worker_id=? AND status=`+lit(protocol.CycleRunning)+` AND lease_until >= ?`, id, workerID, s.now().UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -297,14 +297,14 @@ func (s *Store) CompleteCycle(id, workerID string, cost float64,
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE autopilot_cycles SET status=?, summary=?, error='', findings_json=?, cost_usd=?, finished_at=?, lease_until=0
-		WHERE id=?`, protocol.CycleDone, summary, jsonCol(textutil.NonNil(findings)), cost, s.Now().UnixMilli(), id); err != nil {
+		WHERE id=?`, protocol.CycleDone, summary, jsonCol(textutil.NonNil(findings)), cost, s.now().UnixMilli(), id); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s *Store) RecordSkip(project, reason, detail string) error {
-	now := s.Now().UnixMilli()
+	now := s.now().UnixMilli()
 	var id, status, prev string
 	err := s.db.QueryRow(`SELECT id, status, reason FROM autopilot_cycles WHERE project=? ORDER BY started_at DESC, rowid DESC LIMIT 1`, project).
 		Scan(&id, &status, &prev)
@@ -316,7 +316,7 @@ func (s *Store) RecordSkip(project, reason, detail string) error {
 		return err
 	}
 	_, err = s.db.Exec(`INSERT INTO autopilot_cycles (id, project, status, reason, started_at, finished_at, summary) VALUES (?,?,?,?,?,?,?)`,
-		newID(), project, protocol.CycleSkipped, reason, now, now, detail)
+		s.newID(), project, protocol.CycleSkipped, reason, now, now, detail)
 	return err
 }
 

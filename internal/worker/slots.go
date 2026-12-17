@@ -46,11 +46,7 @@ func (w *Worker) inSlots(project string, r agent.Runner, sink eventSink, onUsage
 }
 
 func (w *Worker) askAgent(ctx context.Context, b *config.Bundle, log *slog.Logger, prompt string, timeout time.Duration) (*agent.Result, error) {
-	build := w.QuickAgent
-	if build == nil {
-		build = w.agentFor
-	}
-	r, dir, err := build(b)
+	r, dir, err := w.QuickAgent(b)
 	if err != nil {
 		return nil, err
 	}

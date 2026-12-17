@@ -124,11 +124,9 @@ autopilot: {enabled: true}
 	}
 }
 
-func TestLimitOverridesMerge(t *testing.T) {
-	yaml := AutopilotLimits{MaxActiveTasks: 3, MaxTasksPerCycle: 3, MaxTasksPerDay: 10, MaxUsagePct: 80, IdleInterval: Duration(6 * time.Hour)}
-	eff, src := yaml.Merge(LimitOverrides{})
-	if eff != yaml || src["max_usage_pct"] != "yaml" {
-		t.Fatalf("no overrides: %+v %v", eff, src)
+func TestLimitOverrides(t *testing.T) {
+	if src := (LimitOverrides{}).Sources(); src["max_usage_pct"] != LimitFromYAML {
+		t.Fatalf("no overrides: %v", src)
 	}
 	var o LimitOverrides
 	for _, kv := range [][2]string{{"max_usage_pct", "60%"}, {"idle_interval", "30m"}, {"max_tasks_per_day", "5"}} {
@@ -142,19 +140,12 @@ func TestLimitOverridesMerge(t *testing.T) {
 	if err := SetKey(&o, "max_active_tasks", "x"); err == nil {
 		t.Error("bad int accepted")
 	}
-	eff, src = yaml.Merge(o)
-	if eff.MaxUsagePct != 60 || eff.IdleInterval.D() != 30*time.Minute || eff.MaxTasksPerDay != 5 || eff.MaxActiveTasks != 3 ||
-		src["max_usage_pct"] != "override" || src["max_active_tasks"] != "yaml" {
-		t.Fatalf("merged = %+v %v", eff, src)
+	if src := o.Sources(); src["max_usage_pct"] != LimitFromOverride || src["max_active_tasks"] != LimitFromYAML {
+		t.Fatalf("sources = %v", src)
 	}
 	two := 2
-	o2 := o.Update(LimitOverrides{MaxActiveTasks: &two})
-	if e, _ := yaml.Merge(o2); e.MaxActiveTasks != 2 || e.MaxUsagePct != 60 {
-		t.Fatalf("update = %+v", e)
-	}
-	bad := 0.0
-	if e, _ := yaml.Merge(LimitOverrides{MaxUsagePct: &bad}); e.Validate() == nil {
-		t.Error("0% accepted")
+	if o2 := o.Update(LimitOverrides{MaxActiveTasks: &two}); *o2.MaxActiveTasks != 2 || *o2.MaxUsagePct != 60 {
+		t.Fatalf("update = %+v", o2)
 	}
 }
 

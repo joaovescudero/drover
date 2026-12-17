@@ -83,3 +83,20 @@ func TestRetryAtomic(t *testing.T) {
 		t.Fatalf("retry unknown err = %v", err)
 	}
 }
+
+func TestCancelOnlyWhileRunning(t *testing.T) {
+	s := openTest(t)
+	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusFailed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Cancel(r.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("cancel finished run: %v", err)
+	}
+	if c, err := s.Control(r.ID); err != nil || c.Cancelled {
+		t.Fatalf("finished run got a cancel: %+v %v", c, err)
+	}
+	if err := s.Cancel("nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cancel missing run: %v", err)
+	}
+}

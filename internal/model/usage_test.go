@@ -40,3 +40,19 @@ func TestMergeUsageKeepsValidWindows(t *testing.T) {
 		t.Fatal("nil handling")
 	}
 }
+
+func TestMergeUsageTreatsBothWindowsAlike(t *testing.T) {
+	now := time.Now()
+	later := now.Add(72 * time.Hour)
+	prev := &Usage{At: now.Add(-time.Minute),
+		FiveHourPct: 10, FiveHourHasPct: true, FiveHourResetsAt: now.Add(time.Hour), FiveHourStatus: "allowed",
+		SevenDayPct: 72, SevenDayHasPct: true, SevenDayResetsAt: now.Add(48 * time.Hour), SevenDayStatus: "allowed"}
+	next := &Usage{At: now, FiveHourResetsAt: later, FiveHourStatus: "rejected", SevenDayResetsAt: later, SevenDayStatus: "rejected"}
+	got := MergeUsage(prev, next)
+	if got.FiveHourPct != 10 || !got.FiveHourResetsAt.Equal(later) || got.FiveHourStatus != "rejected" {
+		t.Errorf("five-hour = %v %v %q", got.FiveHourPct, got.FiveHourResetsAt, got.FiveHourStatus)
+	}
+	if got.SevenDayPct != 72 || !got.SevenDayResetsAt.Equal(later) || got.SevenDayStatus != "rejected" {
+		t.Errorf("seven-day = %v %v %q", got.SevenDayPct, got.SevenDayResetsAt, got.SevenDayStatus)
+	}
+}

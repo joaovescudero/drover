@@ -1,18 +1,18 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/joaovescudero/drover/internal/agent"
 	"github.com/joaovescudero/drover/internal/attachments"
+	"github.com/joaovescudero/drover/internal/clock"
 	"github.com/joaovescudero/drover/internal/config"
-	"github.com/joaovescudero/drover/internal/httpapi"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/secrets"
@@ -53,6 +53,18 @@ type Failure struct {
 	Output string `json:"output,omitempty"`
 }
 
+const originalSep = "\n\n---\n## Original task text\n"
+
+func (s *State) originalText() string {
+	original := s.Task.Description
+	if s.Spec != "" {
+		if i := strings.Index(original, originalSep); i >= 0 {
+			original = original[i+len(originalSep):]
+		}
+	}
+	return original
+}
+
 func (s *State) applySpec(original string) {
 	if s.Spec == "" {
 		s.Task.Description = original
@@ -61,7 +73,7 @@ func (s *State) applySpec(original string) {
 	s.Task.Description = s.Spec + originalSep + original
 }
 
-func (s *State) RefreshTask(fresh model.Task) {
+func (s *State) refreshTask(fresh model.Task) {
 	if fresh.Origin == "" {
 		fresh.Origin = s.Task.Origin
 	}
@@ -73,7 +85,7 @@ func (s *State) RefreshTask(fresh model.Task) {
 	s.applySpec(original)
 }
 
-func (s *State) ResetForRetry(from string) {
+func (s *State) resetForRetry(from string) {
 	switch from {
 	case "":
 		return
@@ -119,8 +131,6 @@ type Engine struct {
 	hostSetupDone bool
 	skillsDone    bool
 	guarded       bool
-	resumed       bool
-	jump          string
 	warnedBase    string
 }
 
@@ -145,83 +155,7 @@ func (e *Engine) applyPolicy() {
 	e.Tracker = tracker.Guard(e.Tracker, e.Bundle.Project.ExternalWrites, e.record)
 }
 
-var ErrCancelled = errors.New("run cancelled")
-
-type stepFailure struct {
-	err     error
-	blocked bool
-	env     bool
-}
-
-func (e *stepFailure) Error() string { return e.err.Error() }
-func (e *stepFailure) Unwrap() error { return e.err }
-
-func failf(format string, a ...any) error {
-	return &stepFailure{err: fmt.Errorf(format, a...)}
-}
-
-func blockedf(format string, a ...any) error {
-	return &stepFailure{err: fmt.Errorf(format, a...), blocked: true}
-}
-
-const transientRetries = 4
-
 var retryBackoff = 10 * time.Second
-
-func isTransient(err error) bool {
-	if err == nil || errors.Is(err, ErrCancelled) {
-		return false
-	}
-	var sf *stepFailure
-	if errors.As(err, &sf) {
-		return false
-	}
-	if ae, ok := errors.AsType[*httpapi.APIError](err); ok {
-		return ae.Status >= http.StatusBadGateway && ae.Status <= http.StatusGatewayTimeout
-	}
-	if httpapi.IsNetwork(err) {
-		return true
-	}
-	m := strings.ToLower(err.Error())
-	for _, s := range transientPatterns {
-		if strings.Contains(m, s) {
-			return true
-		}
-	}
-	return (strings.Contains(m, "ssl_read") || strings.Contains(m, "ssl_connect")) && strings.Contains(m, "syscall")
-}
-
-var transientPatterns = []string{
-	"connection reset", "network is unreachable", "network is down", "temporary failure in name resolution",
-	"http 502", "http 503", "http 504",
-	"rpc failed", "the remote end hung up unexpectedly", "unexpected disconnect while reading sideband packet",
-	"recv failure", "send failure", "connection timed out", "operation timed out", "could not resolve host",
-	"failed to connect to", "early eof", "connection closed",
-	"the requested url returned error: 502", "the requested url returned error: 503",
-	"the requested url returned error: 504", "gnutls_handshake",
-	"no such host", "connection refused", "i/o timeout", "client.timeout",
-}
-
-func isBlocked(err error) bool {
-	var sf *stepFailure
-	return errors.As(err, &sf) && sf.blocked
-}
-
-func IsStepFailure(err error) bool {
-	var sf *stepFailure
-	return errors.As(err, &sf)
-}
-
-type StepError struct {
-	StepID   string
-	StepType string
-	Err      error
-}
-
-func (e *StepError) Error() string { return StepErrorPrefix(e.StepID) + e.Err.Error() }
-func (e *StepError) Unwrap() error { return e.Err }
-
-func StepErrorPrefix(stepID string) string { return "step " + stepID + ": " }
 
 func NewState(task model.Task, repo string) *State {
 	s := &State{Task: task, Repo: repo}
@@ -247,7 +181,7 @@ func (s *State) initMaps() {
 	}
 }
 
-func LoadState(raw json.RawMessage) (*State, error) {
+func loadState(raw json.RawMessage) (*State, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
@@ -260,6 +194,33 @@ func LoadState(raw json.RawMessage) (*State, error) {
 		s.Steps[k] = fixNums(v).(map[string]any)
 	}
 	return &s, nil
+}
+
+func PrepareState(ctx context.Context, run *protocol.Run, task *model.Task, tr tracker.Tracker, warn func(string)) (*State, error) {
+	st, err := loadState(run.State)
+	if err != nil {
+		return nil, fmt.Errorf("corrupt run state: %w", err)
+	}
+	if st == nil {
+		var t model.Task
+		if task != nil {
+			t = *task
+		}
+		t.Key = cmp.Or(t.Key, run.TaskKey)
+		st = NewState(t, run.Repo)
+	}
+	if run.Repo != "" {
+		st.Repo = run.Repo
+	}
+	if !st.Task.IsInternal() {
+		if fresh, err := tr.Get(ctx, st.Task.Key); err == nil {
+			st.refreshTask(fresh)
+		} else {
+			warn("could not refresh task from tracker: " + err.Error())
+		}
+	}
+	st.resetForRetry(run.StartStep)
+	return st, nil
 }
 
 func (e *Engine) Execute(ctx context.Context) (string, error) {
@@ -366,7 +327,6 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 		}
 	}
 	resumed := st.InStep == step.ID && st.Visits[step.ID] > 0
-	e.resumed, e.jump = resumed, ""
 	if !resumed {
 		st.Visits[step.ID]++
 	}
@@ -389,14 +349,14 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 	e.Reporter.Event(step.ID, protocol.EventStep, fmt.Sprintf("▶ %s (visit %d%s)", name, st.Visits[step.ID], how))
 	e.save(model.StatusRunning, step.ID, "", "")
 
-	next, err := e.runVisit(ctx, step)
+	next, err := e.runVisit(ctx, step, resumed)
 	if !errors.Is(err, ErrCancelled) && ctx.Err() == nil {
 		st.InStep = ""
 	}
 	return next, err
 }
 
-func (e *Engine) runVisit(ctx context.Context, step config.Step) (string, error) {
+func (e *Engine) runVisit(ctx context.Context, step config.Step, resumed bool) (string, error) {
 	kind := stepKinds[step.Type]
 	if kind.agent {
 		if err := e.waitQuotaGate(ctx, step); err != nil {
@@ -419,23 +379,24 @@ func (e *Engine) runVisit(ctx context.Context, step config.Step) (string, error)
 	if err != nil {
 		return "", err
 	}
-	run := func() (map[string]any, error) {
+	run := func() (map[string]any, string, error) {
 		if step.Timeout <= 0 || kind.agent {
-			return e.dispatch(ctx, step, with)
+			return e.dispatch(ctx, step, with, resumed)
 		}
 		sctx, cancel := context.WithTimeout(ctx, step.Timeout.D())
 		defer cancel()
-		out, err := e.dispatch(sctx, step, with)
+		out, jump, err := e.dispatch(sctx, step, with, resumed)
 		if err != nil && sctx.Err() == context.DeadlineExceeded && ctx.Err() == nil &&
 			!IsStepFailure(err) && !errors.Is(err, ErrCancelled) {
 			err = failf("step %s timed out after %s: %v", step.ID, step.Timeout.D(), err)
 		}
-		return out, err
+		return out, jump, err
 	}
 	var out map[string]any
+	var jump string
 	quota := quotaWait{}
 	for attempt := 0; ; attempt++ {
-		out, err = run()
+		out, jump, err = run()
 		if qe, ok := errors.AsType[*agent.QuotaError](err); ok && ctx.Err() == nil {
 			if err = e.waitQuota(ctx, step, qe, &quota); err != nil {
 				break
@@ -449,7 +410,7 @@ func (e *Engine) runVisit(ctx context.Context, step config.Step) (string, error)
 			break
 		}
 		e.Reporter.Event(step.ID, protocol.EventWarn, fmt.Sprintf("attempt %d failed: %v — retrying", attempt+1, err))
-		if sleepCtx(ctx, time.Duration(attempt+1)*retryBackoff) != nil {
+		if clock.Sleep(ctx, time.Duration(attempt+1)*retryBackoff) != nil {
 			break
 		}
 	}
@@ -465,18 +426,7 @@ func (e *Engine) runVisit(ctx context.Context, step config.Step) (string, error)
 		return "", err
 	}
 	e.Reporter.Event(step.ID, protocol.EventStep, "✔ done")
-	if j := e.jump; j != "" {
-		e.jump = ""
-		return j, nil
-	}
-	return step.Next, nil
-}
-
-func retryLimit(step config.Step, err error) int {
-	if isTransient(err) {
-		return max(step.Retries, transientRetries)
-	}
-	return step.Retries
+	return cmp.Or(jump, step.Next), nil
 }
 
 var (
@@ -657,20 +607,9 @@ func (e *Engine) checkCancelled(ctx context.Context) error {
 	return nil
 }
 
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ErrCancelled
-	}
-}
-
 func (e *Engine) sleep(ctx context.Context, d time.Duration) error {
-	if err := sleepCtx(ctx, d); err != nil {
-		return err
+	if clock.Sleep(ctx, d) != nil {
+		return ErrCancelled
 	}
 	return e.checkCancelled(ctx)
 }
@@ -692,8 +631,8 @@ func (e *Engine) awaitDecision(ctx context.Context, key string, timeout time.Dur
 		if timeout > 0 && time.Since(start) > timeout {
 			return d, false, nil
 		}
-		if err := sleepCtx(ctx, decisionPoll); err != nil {
-			return d, false, err
+		if clock.Sleep(ctx, decisionPoll) != nil {
+			return d, false, ErrCancelled
 		}
 	}
 }

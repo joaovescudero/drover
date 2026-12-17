@@ -142,6 +142,15 @@ func (c *Client) decode(method, path string, raw []byte, out any) error {
 	return nil
 }
 
+func origin(u *url.URL) string {
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[scheme]
+	}
+	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+}
+
 func (c *Client) url(p string) string {
 	if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
 		return p
@@ -157,6 +166,9 @@ func (c *Client) send(ctx context.Context, method, path string, body io.Reader, 
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s %s: %w", method, safePath(u), scrubURLError(err))
+	}
+	if base, err := url.Parse(c.base); err == nil && origin(req.URL) != origin(base) {
+		return nil, nil, fmt.Errorf("%s %s: refusing to send credentials to host %q (api host is %q)", method, safePath(u), req.URL.Host, base.Host)
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "application/json")

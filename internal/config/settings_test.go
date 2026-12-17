@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -175,6 +176,50 @@ func TestValidateSkillSources(t *testing.T) {
 	} {
 		if err := ValidateExtras([]Skill{c.sk}, nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%+v: err=%v, want %q", c.sk.Source, err, c.want)
+		}
+	}
+}
+
+func TestOverriddenLimitsAreValidatedWhileAutopilotIsOff(t *testing.T) {
+	ps := ProjectSettings{Autopilot: &AutopilotSettings{LimitOverrides: LimitOverrides{MaxUsagePct: ptr(0.0)}}}
+	base, err := BundleFromFiles(settingsFiles(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.WithSettings(ps); err == nil || !strings.Contains(err.Error(), "autopilot") {
+		t.Fatalf("0%% usage cap accepted: %v", err)
+	}
+}
+
+func TestNormalizeSortsHosts(t *testing.T) {
+	ps := ProjectSettings{Hosts: &[]string{"b", "a", "b"}}
+	ps.Normalize()
+	if got := strings.Join(*ps.Hosts, ","); got != "a,b" {
+		t.Fatalf("hosts = %s", got)
+	}
+}
+
+func TestUnknownSettingsKeyIsRecognisedAsUnknownField(t *testing.T) {
+	_, err := parseProjectSettings(`{"no_such_key": 1}`)
+	if !IsUnknownFieldErr(err) {
+		t.Fatalf("IsUnknownFieldErr(%v) = false", err)
+	}
+	if _, err := parseProjectSettings(`{"skills": 1}`); IsUnknownFieldErr(err) {
+		t.Fatalf("type error reported as unknown field: %v", err)
+	}
+}
+
+func TestEveryWriteKindHasItsOwnOverride(t *testing.T) {
+	for _, kind := range []string{WriteTaskCreate, WriteTaskComments, WriteTaskFields, WriteTaskLabels, WriteTaskStatus, WritePRComments} {
+		yes := true
+		w := ExternalWrites{Mode: WriteModeInternal}
+		f, ok := fieldByJSON(reflect.ValueOf(&w).Elem(), kind)
+		if !ok {
+			t.Fatalf("%s has no ExternalWrites field", kind)
+		}
+		f.Set(reflect.ValueOf(&yes))
+		if !w.Allow(kind) {
+			t.Errorf("%s override ignored", kind)
 		}
 	}
 }

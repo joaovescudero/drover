@@ -43,16 +43,9 @@ func newGitHub(cfg config.RepoConfig, sec *secrets.Resolver) (*GitHub, error) {
 	if cfg.Owner == "" || cfg.Repo == "" {
 		return nil, fmt.Errorf("github repo %s: owner and repo are required", cfg.Name)
 	}
-	token, err := sec.Resolve(cfg.Token)
+	token, gitUser, err := resolveCredentials(cfg, sec)
 	if err != nil {
-		return nil, fmt.Errorf("github repo %s: token: %w", cfg.Name, err)
-	}
-	if token == "" {
-		return nil, fmt.Errorf("github repo %s: token is empty", cfg.Name)
-	}
-	gitUser, err := sec.Resolve(cfg.GitUser)
-	if err != nil {
-		return nil, fmt.Errorf("github repo %s: git_user: %w", cfg.Name, err)
+		return nil, err
 	}
 	if gitUser == "" {
 		gitUser = httpapi.GitTokenUser
@@ -75,7 +68,7 @@ func (g *GitHub) CloneURL() string {
 func (g *GitHub) GitCredentials() (string, string) { return g.gitUser, g.token }
 
 func (g *GitHub) repoPath(format string, a ...any) string {
-	return fmt.Sprintf("/repos/%s/%s", url.PathEscape(g.owner), url.PathEscape(g.repo)) + fmt.Sprintf(format, a...)
+	return httpapi.RepoPath(g.owner, g.repo) + fmt.Sprintf(format, a...)
 }
 
 type ghPR struct {
@@ -131,14 +124,10 @@ func (g *GitHub) FindOpenPR(ctx context.Context, branch string) (*model.PullRequ
 func (g *GitHub) OpenPR(ctx context.Context, opts model.PROptions) (*model.PullRequest, error) {
 	in := map[string]any{"title": opts.Title, "body": opts.Body, "head": opts.Branch, "base": opts.Base, "draft": opts.Draft}
 	var pr ghPR
-	_, err := g.api.Do(ctx, http.MethodPost, g.repoPath("/pulls"), in, &pr)
-	if err != nil {
+	if _, err := g.api.Do(ctx, http.MethodPost, g.repoPath("/pulls"), in, &pr); err != nil {
 		var ae *httpapi.APIError
 		if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(ae.Body), "already exists") {
-			existing, ferr := g.FindOpenPR(ctx, opts.Branch)
-			if ferr == nil && existing != nil {
-				return existing, nil
-			}
+			return reuseOpenPR(ctx, g, opts.Branch, err)
 		}
 		return nil, err
 	}
@@ -146,7 +135,7 @@ func (g *GitHub) OpenPR(ctx context.Context, opts model.PROptions) (*model.PullR
 }
 
 func (g *GitHub) GetPR(ctx context.Context, id string) (*model.PullRequest, error) {
-	n, err := parsePRID("github", id)
+	n, err := parsePRID(id)
 	if err != nil {
 		return nil, err
 	}
@@ -155,31 +144,6 @@ func (g *GitHub) GetPR(ctx context.Context, id string) (*model.PullRequest, erro
 		return nil, err
 	}
 	return pr.toModel(), nil
-}
-
-var linkNextRe = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="next"`)
-
-func nextLink(h http.Header) string {
-	for _, l := range h.Values("Link") {
-		if m := linkNextRe.FindStringSubmatch(l); m != nil {
-			return m[1]
-		}
-	}
-	return ""
-}
-
-func getAll[T any](ctx context.Context, c *httpapi.GitHub, first string, maxPages int, each func(T)) error {
-	next := first
-	for page := 0; next != "" && page < maxPages; page++ {
-		var v T
-		h, err := c.Do(ctx, http.MethodGet, next, nil, &v)
-		if err != nil {
-			return err
-		}
-		each(v)
-		next = nextLink(h)
-	}
-	return nil
 }
 
 type ghCheckRun struct {
@@ -212,26 +176,15 @@ type ghCombinedStatus struct {
 var jobIDRe = regexp.MustCompile(`/job/(\d+)`)
 
 func (g *GitHub) Checks(ctx context.Context, pr *model.PullRequest) (model.CheckStatus, error) {
-	sha := ""
-	if pr != nil {
-		sha = pr.HeadSHA
-	}
-	if sha == "" {
-		n, err := prNumber("github", pr)
-		if err != nil {
-			return model.CheckStatus{}, err
-		}
-		fresh, err := g.GetPR(ctx, strconv.Itoa(n))
-		if err != nil {
-			return model.CheckStatus{}, err
-		}
-		sha = fresh.HeadSHA
+	sha, err := headSHA(ctx, g, pr)
+	if err != nil {
+		return model.CheckStatus{}, err
 	}
 	sha = url.PathEscape(sha)
 
 	var checks []model.Check
 	logFetches := 0
-	err := getAll(ctx, g.api, g.repoPath("/commits/%s/check-runs?per_page=100", sha), 20, func(page struct {
+	err = httpapi.GetAll(ctx, g.api, g.repoPath("/commits/%s/check-runs?per_page=100", sha), 20, func(page struct {
 		CheckRuns []ghCheckRun `json:"check_runs"`
 	}) {
 		for _, cr := range page.CheckRuns {
@@ -341,7 +294,7 @@ type ghReview struct {
 
 func (g *GitHub) listReviews(ctx context.Context, n int) ([]ghReview, error) {
 	var out []ghReview
-	err := getAll(ctx, g.api, g.repoPath("/pulls/%d/reviews?per_page=100", n), 20, func(page []ghReview) {
+	err := httpapi.GetAll(ctx, g.api, g.repoPath("/pulls/%d/reviews?per_page=100", n), 20, func(page []ghReview) {
 		for _, r := range page {
 			if r.State != "PENDING" {
 				out = append(out, r)
@@ -352,7 +305,7 @@ func (g *GitHub) listReviews(ctx context.Context, n int) ([]ghReview, error) {
 }
 
 func (g *GitHub) Reviews(ctx context.Context, pr *model.PullRequest) ([]model.Review, error) {
-	n, err := prNumber("github", pr)
+	n, err := prNumber(pr)
 	if err != nil {
 		return nil, err
 	}
@@ -398,11 +351,8 @@ type ghThreadsResp struct {
 	Repository *struct {
 		PullRequest *struct {
 			ReviewThreads struct {
-				PageInfo struct {
-					HasNextPage bool   `json:"hasNextPage"`
-					EndCursor   string `json:"endCursor"`
-				} `json:"pageInfo"`
-				Nodes []struct {
+				PageInfo httpapi.PageInfo `json:"pageInfo"`
+				Nodes    []struct {
 					ID         string `json:"id"`
 					IsResolved bool   `json:"isResolved"`
 					IsOutdated bool   `json:"isOutdated"`
@@ -427,21 +377,16 @@ type ghThreadsResp struct {
 }
 
 func (g *GitHub) Comments(ctx context.Context, pr *model.PullRequest) ([]model.Comment, error) {
-	n, err := prNumber("github", pr)
+	n, err := prNumber(pr)
 	if err != nil {
 		return nil, err
 	}
 	var out []model.Comment
 
-	var after *string
-	for page := 0; page < 20; page++ {
-		var resp ghThreadsResp
-		vars := map[string]any{"owner": g.owner, "name": g.repo, "number": n, "after": after}
-		if err := g.api.GraphQL(ctx, reviewThreadsQuery, vars, &resp); err != nil {
-			return nil, err
-		}
+	vars := map[string]any{"owner": g.owner, "name": g.repo, "number": n}
+	err = httpapi.GraphQLPages(ctx, g.api, reviewThreadsQuery, vars, 20, func(resp *ghThreadsResp) (httpapi.PageInfo, error) {
 		if resp.Repository == nil || resp.Repository.PullRequest == nil {
-			return nil, fmt.Errorf("github: pull request %d not found via GraphQL", n)
+			return httpapi.PageInfo{}, fmt.Errorf("github: pull request %d not found via GraphQL", n)
 		}
 		rt := resp.Repository.PullRequest.ReviewThreads
 		for _, t := range rt.Nodes {
@@ -462,11 +407,10 @@ func (g *GitHub) Comments(ctx context.Context, pr *model.PullRequest) ([]model.C
 				out = append(out, cm)
 			}
 		}
-		if !rt.PageInfo.HasNextPage || rt.PageInfo.EndCursor == "" {
-			break
-		}
-		cur := rt.PageInfo.EndCursor
-		after = &cur
+		return rt.PageInfo, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	reviews, err := g.listReviews(ctx, n)
@@ -483,7 +427,7 @@ func (g *GitHub) Comments(ctx context.Context, pr *model.PullRequest) ([]model.C
 		})
 	}
 
-	err = getAll(ctx, g.api, g.repoPath("/issues/%d/comments?per_page=100", n), 50, func(page []ghIssueComment) {
+	err = httpapi.GetAll(ctx, g.api, g.repoPath("/issues/%d/comments?per_page=100", n), 50, func(page []ghIssueComment) {
 		for _, c := range page {
 			out = append(out, model.Comment{
 				ID: strconv.FormatInt(c.ID, 10), Kind: model.CommentIssue, Author: c.User.Login,
@@ -499,7 +443,7 @@ func (g *GitHub) Comments(ctx context.Context, pr *model.PullRequest) ([]model.C
 }
 
 func (g *GitHub) Comment(ctx context.Context, pr *model.PullRequest, body string) error {
-	n, err := prNumber("github", pr)
+	n, err := prNumber(pr)
 	if err != nil {
 		return err
 	}
@@ -510,7 +454,7 @@ func (g *GitHub) Comment(ctx context.Context, pr *model.PullRequest, body string
 const resolveThreadMutation = `mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}`
 
 func (g *GitHub) Reply(ctx context.Context, pr *model.PullRequest, c model.Comment, body string, resolve bool) error {
-	n, err := prNumber("github", pr)
+	n, err := prNumber(pr)
 	if err != nil {
 		return err
 	}
@@ -535,11 +479,11 @@ func (g *GitHub) Reply(ctx context.Context, pr *model.PullRequest, c model.Comme
 }
 
 func (g *GitHub) Merge(ctx context.Context, pr *model.PullRequest, method string) error {
-	n, err := prNumber("github", pr)
+	n, err := prNumber(pr)
 	if err != nil {
 		return err
 	}
-	method, err = mergeMethod("github", method)
+	method, err = mergeMethod(method)
 	if err != nil {
 		return err
 	}
@@ -552,7 +496,7 @@ func (g *GitHub) Merge(ctx context.Context, pr *model.PullRequest, method string
 }
 
 func (g *GitHub) ClosePR(ctx context.Context, pr *model.PullRequest) error {
-	n, err := prNumber("github", pr)
+	n, err := prNumber(pr)
 	if err != nil {
 		return err
 	}
@@ -561,7 +505,7 @@ func (g *GitHub) ClosePR(ctx context.Context, pr *model.PullRequest) error {
 }
 
 func (g *GitHub) SetPRBase(ctx context.Context, pr *model.PullRequest, base string) error {
-	n, err := prNumber("github", pr)
+	n, err := prNumber(pr)
 	if err != nil {
 		return err
 	}

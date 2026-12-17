@@ -7,9 +7,9 @@ import (
 	"github.com/joaovescudero/drover/internal/quota"
 )
 
-func (s *Server) subscriptionCaps(members []string) quota.Caps {
+func (s *Server) subscriptionCaps(sub string) quota.Caps {
 	var c quota.Caps
-	for _, p := range members {
+	for _, p := range s.subscriptionMembers(sub) {
 		if b, ok := s.bundle(p); ok {
 			c = c.Min(b.Project.AI.Quota)
 		}
@@ -18,22 +18,19 @@ func (s *Server) subscriptionCaps(members []string) quota.Caps {
 }
 
 func (s *Server) capped(sub string) bool {
-	return !s.subscriptionCaps(s.subscriptionMembers(sub)).Zero()
+	return !s.subscriptionCaps(sub).Zero()
 }
 
 func (s *Server) subscriptionQuota(sub string, now time.Time) quota.State {
-	members := s.subscriptionMembers(sub)
-	in := quota.Input{Subscription: sub, Caps: s.subscriptionCaps(members), Usage: s.subscriptionUsage(members), Now: now}
+	in := quota.Input{Subscription: sub, Caps: s.subscriptionCaps(sub), Usage: s.subscriptionUsage(sub), Now: now}
 	if in.Caps.BudgetUSDPerDay > 0 {
-		sp, err := s.store.SpentSince(members, now.Add(-quota.BudgetWindow))
+		sp, err := s.store.SpentSince(s.subscriptionMembers(sub), now.Add(-quota.BudgetWindow))
 		if err != nil {
 			s.log.Error("quota: spent", "subscription", sub, "err", err)
 		}
 		in.Spent, in.SpentUnknown = sp, err != nil
 	}
-	st := quota.Evaluate(in)
-	st.Spent, st.SpentUnknown = in.Spent, in.SpentUnknown
-	return st
+	return quota.Evaluate(in)
 }
 
 func (s *Server) quotaStates(projects []string, eval func(sub string) *quota.State) map[string]*quota.State {

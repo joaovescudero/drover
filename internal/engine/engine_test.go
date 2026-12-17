@@ -350,7 +350,7 @@ func TestFullFlow(t *testing.T) {
 	if !fv.merged {
 		t.Fatal("PR not merged")
 	}
-	if len(fv.replies) != 1 || !strings.Contains(fv.replies[0], "c1:Fixed: added main()") || !strings.Contains(fv.replies[0], Marker) {
+	if len(fv.replies) != 1 || !strings.Contains(fv.replies[0], "c1:Fixed: added main()") || !strings.Contains(fv.replies[0], vcs.Marker) {
 		t.Fatalf("replies = %v", fv.replies)
 	}
 	if got := strings.Join(tr.transitions, ","); got != "in_progress" {
@@ -387,7 +387,7 @@ func TestFullFlow(t *testing.T) {
 	if last.Status != model.StatusSucceeded || last.PRURL == "" {
 		t.Fatalf("last update = %+v", last)
 	}
-	if _, err := LoadState(last.State); err != nil {
+	if _, err := loadState(last.State); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -493,7 +493,7 @@ steps:
 func TestRefreshTaskKeepsOrigin(t *testing.T) {
 	st := NewState(model.Task{Key: "5", Origin: model.OriginIngest}, "")
 	st.Spec = "the spec"
-	st.RefreshTask(model.Task{Key: "5", Description: "from tracker"})
+	st.refreshTask(model.Task{Key: "5", Description: "from tracker"})
 	if st.Task.Origin != model.OriginIngest {
 		t.Fatalf("origin lost: %+v", st.Task)
 	}
@@ -507,7 +507,7 @@ func TestRefreshTaskDropsSyncedSpec(t *testing.T) {
 		st := NewState(model.Task{Key: "5"}, "")
 		st.Spec = "the spec"
 		synced := tracker.SpecDescription(config.TrackerConfig{Type: typ}, st.Spec, "the task") + "\n\n## Comments\n\nlgtm"
-		st.RefreshTask(model.Task{Key: "5", Description: synced})
+		st.refreshTask(model.Task{Key: "5", Description: synced})
 		if want := "the spec" + originalSep + "the task\n\n## Comments\n\nlgtm"; st.Task.Description != want {
 			t.Fatalf("%s: description = %q, want %q", typ, st.Task.Description, want)
 		}
@@ -522,14 +522,16 @@ steps:
   - {id: gate, type: approval}
 `
 	e, rep, _ := setup(t, wf, nil, &fakeVCS{origin: origin}, &fakeAgent{})
+	done := make(chan string, 1)
 	go func() {
-		time.Sleep(50 * time.Millisecond)
-		rep.mu.Lock()
-		rep.control.Cancelled = true
-		rep.mu.Unlock()
+		st, _ := e.Execute(context.Background())
+		done <- st
 	}()
-	status, _ := e.Execute(context.Background())
-	if status != model.StatusCancelled {
+	waitForEvent(t, rep, "waiting for approval", 5*time.Second)
+	rep.mu.Lock()
+	rep.control.Cancelled = true
+	rep.mu.Unlock()
+	if status := <-done; status != model.StatusCancelled {
 		t.Fatalf("status = %s", status)
 	}
 }
@@ -1224,15 +1226,13 @@ steps:
 		st, _ := e.Execute(ctx)
 		done <- st
 	}()
-	for !strings.Contains(strings.Join(rep.snapshot(), "\n"), "waiting for approval") {
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitForEvent(t, rep, "waiting for approval", 5*time.Second)
 	cancel()
 	if st := <-done; st != model.StatusCancelled {
 		t.Fatalf("stop status = %s", st)
 	}
 	raw, _ := json.Marshal(e.State)
-	st, err := LoadState(raw)
+	st, err := loadState(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1414,13 +1414,15 @@ steps:
 			done <- st
 		}()
 		want := restart + 1
-		for strings.Count(strings.Join(rep.snapshot(), "\n"), "waiting for answers") < want {
-			time.Sleep(5 * time.Millisecond)
+		for deadline := time.Now().Add(5 * time.Second); strings.Count(strings.Join(rep.snapshot(), "\n"), "waiting for answers") < want; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("restart %d never waited for answers", restart)
+			}
 		}
 		cancel()
 		<-done
 		raw, _ := json.Marshal(e.State)
-		st, err := LoadState(raw)
+		st, err := loadState(raw)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -54,8 +54,8 @@ type HealthCheck struct {
 	Check   string   `yaml:"check" json:"check"`
 	Repair  string   `yaml:"repair" json:"repair,omitempty"`
 	Steps   []string `yaml:"steps" json:"steps"`
-	Wait    Duration `yaml:"wait" json:"wait,omitempty"`       // keep trying this long (default 15m)
-	Timeout Duration `yaml:"timeout" json:"timeout,omitempty"` // per check/repair command (default 5m)
+	Wait    Duration `yaml:"wait" json:"wait,omitempty"`
+	Timeout Duration `yaml:"timeout" json:"timeout,omitempty"`
 	OS      []string `yaml:"os" json:"os,omitempty"`
 	Hosts   []string `yaml:"hosts" json:"hosts,omitempty"`
 }
@@ -64,7 +64,7 @@ type HostSetup struct {
 	Name    string   `yaml:"name" json:"name"`
 	Check   string   `yaml:"check" json:"check,omitempty"`
 	Run     string   `yaml:"run" json:"run"`
-	Timeout Duration `yaml:"timeout" json:"timeout,omitempty"` // per command (default 15m)
+	Timeout Duration `yaml:"timeout" json:"timeout,omitempty"`
 	OS      []string `yaml:"os" json:"os,omitempty"`
 	Hosts   []string `yaml:"hosts" json:"hosts,omitempty"`
 }
@@ -201,6 +201,10 @@ type TrackerConfig struct {
 	Create      CreateConfig      `yaml:"create" json:"create"`
 }
 
+func (t TrackerConfig) CloseTransition() string {
+	return strings.TrimSpace(t.Transitions[TransitionClosed])
+}
+
 type CreateConfig struct {
 	ProjectKey string   `yaml:"project_key" json:"project_key"`
 	IssueType  string   `yaml:"issue_type" json:"issue_type"`
@@ -238,7 +242,7 @@ type RepoConfig struct {
 	APIURL       string            `yaml:"api_url" json:"api_url"`
 	Token        string            `yaml:"token" json:"token"`
 	Username     string            `yaml:"username" json:"username"`
-	GitUser      string            `yaml:"git_user" json:"git_user"` // HTTPS git username (default x-access-token / bitbucket: x-bitbucket-api-token-auth)
+	GitUser      string            `yaml:"git_user" json:"git_user"`
 	Match        MatchConfig       `yaml:"match" json:"match"`
 	Setup        []string          `yaml:"setup" json:"setup"`
 	Workflow     string            `yaml:"workflow" json:"workflow"`
@@ -564,6 +568,11 @@ func BundleFromFiles(files map[string]string) (*Bundle, error) {
 			return nil, err
 		}
 		ps.applyTo(p)
+		if ps.Autopilot != nil {
+			if err := p.Autopilot.AutopilotLimits.Validate(); err != nil {
+				return nil, fmt.Errorf("autopilot: %w", err)
+			}
+		}
 	}
 	if err := p.validate(); err != nil {
 		return nil, err
@@ -866,6 +875,12 @@ func strictUnmarshal(b []byte, v any) error {
 }
 
 func IsUnknownFieldErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if strings.Contains(err.Error(), "json: unknown field ") {
+		return true
+	}
 	var te *yaml.TypeError
 	if !errors.As(err, &te) {
 		return false

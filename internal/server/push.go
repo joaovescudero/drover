@@ -56,17 +56,6 @@ type pusher struct {
 	once   sync.Once
 }
 
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
 func setupPush(cfg *Config) (*pusher, error) {
 	if cfg.Push == nil || cfg.Push.APNs == nil || !cfg.Push.APNs.Enabled {
 		return nil, nil
@@ -144,19 +133,33 @@ func (s *Server) enqueuePush(j pushJob) {
 	}
 }
 
-func (s *Server) pushAfterUpdate(id string, u protocol.RunUpdate, prevKey string) {
-	if s.push == nil {
-		return
-	}
-	var event string
+func pushEvent(u protocol.RunUpdate) string {
 	switch {
 	case u.Status == model.StatusRunning && protocol.WaitsForPerson(u.WaitingFor):
-		event = u.WaitingFor
+		return u.WaitingFor
 	case u.Status == model.StatusFailed:
-		event = push.EventFailed
+		return push.EventFailed
 	case u.Status == model.StatusSucceeded:
-		event = push.EventSucceeded
-	default:
+		return push.EventSucceeded
+	}
+	return ""
+}
+
+func (s *Server) pushPrevKey(id string, u protocol.RunUpdate) string {
+	if s.push == nil || !protocol.WaitsForPerson(pushEvent(u)) {
+		return ""
+	}
+	prev, err := s.store.GetRun(id)
+	if err != nil {
+		s.log.Warn("push: read run before update", "run", id, "err", err)
+		return ""
+	}
+	return prev.PendingKey()
+}
+
+func (s *Server) pushAfterUpdate(id string, u protocol.RunUpdate, prevKey string) {
+	event := pushEvent(u)
+	if s.push == nil || event == "" {
 		return
 	}
 	run, err := s.store.GetRun(id)
@@ -238,22 +241,11 @@ func (s *Server) notifyRun(ctx context.Context, j pushJob) {
 func (s *Server) sendPush(ctx context.Context, n push.Notification, j pushJob) {
 	p := s.push
 	tok := tokenPrefix(n.Token)
-	var res push.Result
-	var err error
-	var out push.Outcome
-	for attempt := 0; ; attempt++ {
-		res, err = p.apns.Send(ctx, n)
-		if ctx.Err() != nil {
-			return
-		}
-		if out = push.Classify(res, err); out != push.Retry || attempt == push.MaxRetries {
-			break
-		}
-		d := push.Backoff(attempt+1, res.RetryAfter)
+	res, out, err := p.apns.Deliver(ctx, n, func(res push.Result, err error, d time.Duration) {
 		s.log.Warn("push: APNs failed; retrying", "token", tok, "status", res.Status, "reason", res.Reason, "err", err, "in", d)
-		if s.opts.sleep(ctx, d) != nil {
-			return
-		}
+	})
+	if ctx.Err() != nil {
+		return
 	}
 	rep := func(what string) {
 		s.log.Error("push: "+what, "token", tok, "run", j.run.ID, "event", j.event)

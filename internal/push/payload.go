@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"unicode/utf8"
 
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 const MaxPayload = 4096
@@ -85,7 +85,7 @@ func fitLongest(field *string, full string, encode func() ([]byte, error)) ([]by
 	lo, hi := 0, len(full)
 	for lo <= hi {
 		mid := (lo + hi) / 2
-		*field = cut(full, mid)
+		*field = textutil.Fit(full, mid)
 		b, err := encode()
 		if err != nil {
 			return nil, err
@@ -107,19 +107,4 @@ func encode(p any) ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
-}
-
-func cut(s string, n int) string {
-	const ellipsis = "…"
-	n -= len(ellipsis)
-	if n <= 0 {
-		return ""
-	}
-	if n >= len(s) {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n] + ellipsis
 }

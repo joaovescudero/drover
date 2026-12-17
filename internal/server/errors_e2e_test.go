@@ -328,7 +328,7 @@ func TestErrorReportsLimitIngestAndProcess(t *testing.T) {
 	if got := e.s.loadProjects(); len(got) != 0 {
 		t.Fatalf("config error reported before grace: %+v", got)
 	}
-	time.Sleep(30 * time.Millisecond)
+	advanceClock(e.s, 30*time.Millisecond)
 	e.s.reloadProjects()
 	reps = e.reports()
 	if len(reps) != 3 || !strings.Contains(reps[0].Title, "project_config") || !strings.Contains(reps[0].Briefing, "**Project:** broken") {

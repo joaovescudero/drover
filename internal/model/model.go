@@ -219,26 +219,30 @@ func MergeUsage(prev, next *Usage) *Usage {
 	}
 	now := next.At
 	out := *next
-	changed := false
-	if !out.FiveHourHasPct && prev.FiveHourHasPct && prev.FiveHourResetsAt.After(now) {
-		out.FiveHourPct, out.FiveHourHasPct = prev.FiveHourPct, true
-		if out.FiveHourResetsAt.IsZero() {
-			out.FiveHourResetsAt = prev.FiveHourResetsAt
-		}
-		if out.FiveHourStatus == "" {
-			out.FiveHourStatus = prev.FiveHourStatus
-		}
-		changed = true
-	}
-	if !out.SevenDayHasPct && prev.SevenDayHasPct && prev.SevenDayResetsAt.After(now) {
-		out.SevenDayPct, out.SevenDayHasPct = prev.SevenDayPct, true
-		out.SevenDayResetsAt, out.SevenDayStatus = prev.SevenDayResetsAt, prev.SevenDayStatus
-		changed = true
-	}
+	c5 := carryWindow(&out.FiveHourPct, &out.FiveHourHasPct, &out.FiveHourResetsAt, &out.FiveHourStatus,
+		prev.FiveHourPct, prev.FiveHourHasPct, prev.FiveHourResetsAt, prev.FiveHourStatus, now)
+	c7 := carryWindow(&out.SevenDayPct, &out.SevenDayHasPct, &out.SevenDayResetsAt, &out.SevenDayStatus,
+		prev.SevenDayPct, prev.SevenDayHasPct, prev.SevenDayResetsAt, prev.SevenDayStatus, now)
+	changed := c5 || c7
 	if !changed {
 		return next
 	}
 	return &out
+}
+
+func carryWindow(pct *float64, has *bool, resets *time.Time, status *string,
+	prevPct float64, prevHas bool, prevResets time.Time, prevStatus string, now time.Time) bool {
+	if *has || !prevHas || !prevResets.After(now) {
+		return false
+	}
+	*pct, *has = prevPct, true
+	if resets.IsZero() {
+		*resets = prevResets
+	}
+	if *status == "" {
+		*status = prevStatus
+	}
+	return true
 }
 
 func FoldUsage(readings []*Usage) *Usage {

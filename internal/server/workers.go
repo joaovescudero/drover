@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 )
 
 // historyLen is how many samples a worker's history keeps. Unique samples
@@ -101,4 +103,39 @@ func (s *Server) hWorkerSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("worker settings saved", "worker", id, "version", out.Version)
 	writeJSON(w, out)
+}
+
+func (s *Server) hWorkers(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.workerList()
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, ws)
+}
+
+func (s *Server) workerList() ([]protocol.Worker, error) {
+	ws, err := s.store.Workers()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for i := range ws {
+		seen[ws[i].ID] = true
+		ws[i].History = s.hist.get(ws[i].ID)
+		s.decorateUpdate(&ws[i])
+	}
+	for _, id := range slices.Sorted(maps.Keys(s.cfg.Workers)) {
+		if !seen[id] {
+			st, err := s.store.WorkerSettings(id)
+			if err != nil {
+				return nil, err
+			}
+			nw := protocol.Worker{ID: id, Settings: st, Projects: []string{}, ActiveRuns: []string{}}
+			s.decorateUpdate(&nw)
+			ws = append(ws, nw)
+		}
+	}
+	ws = textutil.NonNil(ws)
+	return ws, nil
 }

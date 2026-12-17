@@ -150,10 +150,9 @@ func TestLiveActivityDispatch(t *testing.T) {
 	if n, err := e.s.store.RequeueExpired(); err != nil || n != 0 {
 		t.Fatalf("requeue before expiry: %d %v", n, err)
 	}
-	if err := e.s.store.RenewLeases("w1", []string{run.ID}, time.Millisecond); err != nil {
+	if err := e.s.store.RenewLeases("w1", []string{run.ID}, -time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(20 * time.Millisecond)
 	if n, err := e.s.store.RequeueExpired(); err != nil || n != 1 {
 		t.Fatalf("requeue: %d %v", n, err)
 	}

@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	_ "time/tzdata"
 
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/protocol"
@@ -86,11 +85,14 @@ func (s *Server) hUsage(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
+	ws, err := s.store.Workers()
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
 	workers := map[string]string{}
-	if ws, err := s.store.Workers(); err == nil {
-		for _, wk := range ws {
-			workers[wk.ID] = wk.Hostname
-		}
+	for _, wk := range ws {
+		workers[wk.ID] = wk.Hostname
 	}
 	writeJSON(w, buildUsageReport(rows, q, prevFrom, s.usageProjects(), workers))
 }

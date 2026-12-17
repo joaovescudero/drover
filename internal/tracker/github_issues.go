@@ -90,7 +90,7 @@ func ghToTask(is ghIssue) model.Task {
 }
 
 func (g *GitHubIssues) repoPath() string {
-	return "/repos/" + url.PathEscape(g.cfg.Owner) + "/" + url.PathEscape(g.cfg.Repo)
+	return httpapi.RepoPath(g.cfg.Owner, g.cfg.Repo)
 }
 
 func (g *GitHubIssues) issuePath(key string) (string, int, error) {
@@ -416,28 +416,22 @@ func (g *GitHubIssues) Children(ctx context.Context, parentKey string) (model.Ta
 	}
 	var parent model.Task
 	var out []model.Child
-	var after any
-	for page := 0; page < maxPages; page++ {
-		var data struct {
-			Repository *struct {
-				Issue *struct {
-					ghGQLIssue
-					SubIssues struct {
-						PageInfo struct {
-							HasNextPage bool   `json:"hasNextPage"`
-							EndCursor   string `json:"endCursor"`
-						} `json:"pageInfo"`
-						Nodes []ghGQLIssue `json:"nodes"`
-					} `json:"subIssues"`
-				} `json:"issue"`
-			} `json:"repository"`
-		}
-		vars := map[string]any{"owner": g.cfg.Owner, "repo": g.cfg.Repo, "number": n, "after": after}
-		if err := g.api.GraphQL(ctx, ghChildrenQuery, vars, &data); err != nil {
-			return model.Task{}, nil, fmt.Errorf("github_issues: sub-issues of #%d: %w", n, err)
-		}
+	notFound := fmt.Errorf("github_issues: issue #%d not found", n)
+	type page struct {
+		Repository *struct {
+			Issue *struct {
+				ghGQLIssue
+				SubIssues struct {
+					PageInfo httpapi.PageInfo `json:"pageInfo"`
+					Nodes    []ghGQLIssue     `json:"nodes"`
+				} `json:"subIssues"`
+			} `json:"issue"`
+		} `json:"repository"`
+	}
+	vars := map[string]any{"owner": g.cfg.Owner, "repo": g.cfg.Repo, "number": n}
+	err = httpapi.GraphQLPages(ctx, g.api, ghChildrenQuery, vars, maxPages, func(data *page) (httpapi.PageInfo, error) {
 		if data.Repository == nil || data.Repository.Issue == nil {
-			return model.Task{}, nil, fmt.Errorf("github_issues: issue #%d not found", n)
+			return httpapi.PageInfo{}, notFound
 		}
 		is := data.Repository.Issue
 		parent = g.gqlTask(is.ghGQLIssue)
@@ -452,10 +446,13 @@ func (g *GitHubIssues) Children(ctx context.Context, parentKey string) (model.Ta
 			}
 			out = append(out, ch)
 		}
-		if !is.SubIssues.PageInfo.HasNextPage {
-			break
-		}
-		after = is.SubIssues.PageInfo.EndCursor
+		return is.SubIssues.PageInfo, nil
+	})
+	if errors.Is(err, notFound) {
+		return model.Task{}, nil, err
+	}
+	if err != nil {
+		return model.Task{}, nil, fmt.Errorf("github_issues: sub-issues of #%d: %w", n, err)
 	}
 	return parent, out, nil
 }

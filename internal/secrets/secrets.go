@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/joaovescudero/drover/internal/textutil"
+	"github.com/joaovescudero/drover/internal/fsutil"
 )
 
 type Resolver struct {
@@ -100,7 +100,7 @@ func ResolveRef(ref string) (string, error) {
 	case strings.HasPrefix(ref, "secret:"):
 		return "", fmt.Errorf("%s: secret: references only work in project config; use file:/path or osenv:NAME", ref)
 	case strings.HasPrefix(ref, "file:"):
-		path := textutil.ExpandHome(os.ExpandEnv(strings.TrimPrefix(ref, "file:")))
+		path := fsutil.ExpandHome(os.ExpandEnv(strings.TrimPrefix(ref, "file:")))
 		b, err := os.ReadFile(path)
 		if err != nil {
 			return "", err

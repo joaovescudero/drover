@@ -9,7 +9,7 @@ import (
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
-const deviceSchema = `
+var deviceSchema = schema{ddl: `
 CREATE TABLE IF NOT EXISTS device_tokens (
   token TEXT PRIMARY KEY,
   platform TEXT NOT NULL,
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS device_tokens (
 );
 CREATE INDEX IF NOT EXISTS device_tokens_kind_run ON device_tokens(kind, run_id);
 CREATE INDEX IF NOT EXISTS device_tokens_last_seen ON device_tokens(last_seen_at);
-`
+`}
 
 type Device struct {
 	Token, Platform, Environment, BundleID, Kind, RunID string

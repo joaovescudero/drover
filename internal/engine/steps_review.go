@@ -13,18 +13,6 @@ const specReviewMessage = "Spec ready — review it, request changes or approve 
 
 const approvalNotesHeading = "**User notes on approval:**"
 
-const originalSep = "\n\n---\n## Original task text\n"
-
-func (s *State) originalText() string {
-	original := s.Task.Description
-	if s.Spec != "" {
-		if i := strings.Index(original, originalSep); i >= 0 {
-			original = original[i+len(originalSep):]
-		}
-	}
-	return original
-}
-
 func (e *Engine) specReviewGate(step config.Step) bool {
 	if e.State.Task.Origin != model.OriginIngest || !e.Bundle.Project.Ingest.ReviewSpecEnabled() {
 		return false
@@ -65,12 +53,12 @@ func (e *Engine) followsSpecUpdate(stepID string) bool {
 	return false
 }
 
-func (e *Engine) reviewSpec(ctx context.Context, step config.Step, key string, out map[string]any) (map[string]any, error) {
+func (e *Engine) reviewSpec(ctx context.Context, step config.Step, w *params, key string, out map[string]any) (map[string]any, error) {
 	d, err := e.waitDecision(ctx, step.ID, key, specReviewMessage, true)
 	if err != nil {
 		return out, err
 	}
-	return e.applyDecision(step, d, out, e.Bundle.Project.Ingest.RefineStep, true)
+	return e.applyDecision(step, w, d, out, e.Bundle.Project.Ingest.RefineStep, true)
 }
 
 func (e *Engine) waitDecision(ctx context.Context, stepID, key, msg string, changes bool) (protocol.Decision, error) {
@@ -84,7 +72,7 @@ func (e *Engine) waitDecision(ctx context.Context, stepID, key, msg string, chan
 	return d, err
 }
 
-func (e *Engine) applyDecision(step config.Step, d protocol.Decision, out map[string]any, changesTo string, specNotes bool) (map[string]any, error) {
+func (e *Engine) applyDecision(step config.Step, w *params, d protocol.Decision, out map[string]any, changesTo string, specNotes bool) (map[string]any, error) {
 	if out == nil {
 		out = map[string]any{}
 	}
@@ -97,7 +85,7 @@ func (e *Engine) applyDecision(step config.Step, d protocol.Decision, out map[st
 		return out, nil
 	case d.Changes && changesTo != "":
 		e.State.SpecFeedback, e.State.FeedbackStep = strings.TrimSpace(d.Comment), changesTo
-		e.jump = changesTo
+		w.jump = changesTo
 		e.Reporter.Event(step.ID, protocol.EventInfo, "changes requested — back to "+changesTo)
 		return out, nil
 	case d.Changes:

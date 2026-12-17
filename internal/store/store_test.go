@@ -3,7 +3,6 @@ package store
 import (
 	"bytes"
 	"errors"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -15,12 +14,16 @@ import (
 )
 
 func TestSchemaKeepsIndexText(t *testing.T) {
+	var ddl strings.Builder
+	for _, m := range schemas {
+		ddl.WriteString(m.ddl)
+	}
 	for _, want := range []string{
 		"WHERE status IN ('pending','queued','running');",
 		"WHERE state NOT IN ('done','cancelled');",
 		"WHERE status='running';",
 	} {
-		if !strings.Contains(schema+queueSchema+autopilotSchema, want) {
+		if !strings.Contains(ddl.String(), want) {
 			t.Errorf("schema lost %q", want)
 		}
 	}
@@ -51,11 +54,7 @@ func TestActiveRunPerTask(t *testing.T) {
 }
 
 func TestAttachmentCRUD(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	data := []byte("\x89PNG\r\n\x1a\nfake")
 	a, err := s.CreateAttachment("acme", "image-1.png", "image/png", data)
 	if err != nil {
@@ -74,11 +73,7 @@ func TestAttachmentCRUD(t *testing.T) {
 }
 
 func TestReclaimAndLostActive(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: "queued"})
 	if err != nil {
 		t.Fatal(err)
@@ -110,11 +105,7 @@ func TestReclaimAndLostActive(t *testing.T) {
 }
 
 func TestReclaimKeepsWaitingState(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	waitingRun := func(waiting, msg string) *protocol.Run {
 		t.Helper()
 		r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: "queued"})
@@ -180,11 +171,7 @@ func TestReclaimKeepsWaitingState(t *testing.T) {
 func TestReclaimedWaitingRunSkipsConcurrency(t *testing.T) {
 	for _, waiting := range []string{"checks", "approval"} {
 		t.Run(waiting, func(t *testing.T) {
-			s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
+			s := openTest(t)
 			max := map[string]int{"acme": 1}
 			r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: "queued"})
 			if err != nil {
@@ -214,11 +201,7 @@ func TestReclaimedWaitingRunSkipsConcurrency(t *testing.T) {
 }
 
 func TestUpdateRunRejectsInvalidStatus(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: "queued"})
 	if err != nil {
 		t.Fatal(err)
@@ -243,11 +226,7 @@ func TestUpdateRunRejectsInvalidStatus(t *testing.T) {
 }
 
 func TestRetryRun(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusFailed})
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +238,7 @@ func TestRetryRun(t *testing.T) {
 				t.Fatal(ok, err)
 			}
 		}
-		if err := s.Cancel(runID); err != nil {
+		if _, err := s.db.Exec(`INSERT OR IGNORE INTO cancels (run_id) VALUES (?)`, runID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -301,11 +280,7 @@ func TestRetryRun(t *testing.T) {
 }
 
 func TestDecideOnce(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "A-1", Title: "t"}, Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
@@ -329,11 +304,7 @@ func TestDecideOnce(t *testing.T) {
 }
 
 func TestCreateRunIfUnseen(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	count := func(q string, args ...any) int {
 		t.Helper()
 		var n int
@@ -412,11 +383,7 @@ func TestBadJSONColumnIsAnError(t *testing.T) {
 }
 
 func TestIngestRunFailedRetry(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	in, err := s.CreateIngest(NewIngest{Project: "p", Title: "t", Briefing: "b"})
 	if err != nil {
 		t.Fatal(err)
@@ -462,11 +429,7 @@ func TestIngestRunFailedRetry(t *testing.T) {
 }
 
 func TestRenewIngests(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	a, _ := s.CreateIngest(NewIngest{Project: "p", Title: "a", Briefing: "b"})
 	b, _ := s.CreateIngest(NewIngest{Project: "p", Title: "b", Briefing: "b"})
 	if _, err := s.ClaimIngests("w1", []string{"p"}); err != nil {
@@ -520,11 +483,7 @@ func TestRenewIngests(t *testing.T) {
 }
 
 func TestSetRepoOnlyPendingQueued(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	for _, st := range []string{model.StatusPending, model.StatusQueued, model.StatusRunning,
 		model.StatusSucceeded, model.StatusFailed, model.StatusCancelled} {
 		r, err := s.CreateRun(NewRun{Project: "acme", Task: model.Task{Key: "R-" + st, Title: "t"}, Repo: "old", Status: model.StatusPending})
@@ -556,11 +515,7 @@ func TestSetRepoOnlyPendingQueued(t *testing.T) {
 }
 
 func TestRetryIngest(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "db.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTest(t)
 	if err := s.RetryIngest("does-not-exist"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown id err = %v", err)
 	}
@@ -624,7 +579,7 @@ func TestRetryIngest(t *testing.T) {
 }
 
 func TestInboxIngestTitleAuto(t *testing.T) {
-	s := openTemp(t)
+	s := openTest(t)
 	auto, err := s.CreateIngest(NewIngest{Project: "p", Title: "first line", Briefing: "first line\nmore", TitleAuto: true})
 	if err != nil || !auto.TitleAuto || auto.Source != "inbox" || auto.Title != "first line" {
 		t.Fatalf("auto = %+v %v", auto, err)

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,25 +51,17 @@ const (
 var sourceBootTimeout = 10 * time.Second
 
 func (c *ProjectsSourceConfig) urlKind() (string, error) {
-	if c.Type == protocol.ProjectSourceGit && !strings.Contains(c.URL, "://") && config.ScpLikeRe.MatchString(c.URL) {
-		return "ssh", nil
+	s, err := config.GitRemoteScheme(c.URL)
+	if errors.Is(err, config.ErrRemoteCredentials) {
+		return "", errors.New("projects_source.url must not carry credentials (use projects_source.auth)")
 	}
-	u, err := url.Parse(c.URL)
-	if err != nil || u.Scheme == "" {
-		return "", errors.New("projects_source.url is not a valid URL")
+	if err != nil {
+		return "", fmt.Errorf("projects_source.url %w", err)
 	}
-	if u.User != nil {
-		if _, hasPass := u.User.Password(); hasPass || u.Scheme != "ssh" {
-			return "", errors.New("projects_source.url must not carry credentials (use projects_source.auth)")
-		}
-	}
-	switch s := strings.ToLower(u.Scheme); {
+	switch {
 	case s == "https", s == "http":
-		if u.Host == "" {
-			return "", errors.New("projects_source.url has no host")
-		}
 		return s, nil
-	case c.Type == protocol.ProjectSourceGit && (s == "ssh" || s == "git+ssh"):
+	case c.Type == protocol.ProjectSourceGit && s == "ssh":
 		return "ssh", nil
 	case c.Type == protocol.ProjectSourceGit && s == "file":
 		return "file", nil
@@ -108,10 +101,8 @@ func (c *ProjectsSourceConfig) validate() error {
 		return err
 	}
 	if c.Type == protocol.ProjectSourceGit {
-		if c.Ref == "" {
-			c.Ref = "main"
-		}
-		if strings.HasPrefix(c.Ref, "-") || strings.ContainsAny(c.Ref, " \t\n:~^?*[\\") || strings.Contains(c.Ref, "..") {
+		c.Ref = cmp.Or(c.Ref, config.DefaultGitRef)
+		if !config.ValidGitRef(c.Ref) {
 			return errors.New("projects_source.ref is not a valid branch or tag name")
 		}
 	} else if c.Ref != "" {
@@ -220,8 +211,6 @@ type projSource interface {
 	version() string
 }
 
-var errAuthRefused = errors.New("authentication refused by the source")
-
 type sourceManager struct {
 	cfg *ProjectsSourceConfig
 	src projSource
@@ -232,6 +221,7 @@ type sourceManager struct {
 	mu       sync.Mutex
 	st       protocol.ProjectsSourceStatus
 	tokens   map[string]string
+	redactor *secrets.Resolver
 	reported map[string]bool
 	booted   bool
 }
@@ -250,6 +240,7 @@ func newSourceManager(cfg *Config) (*sourceManager, error) {
 		return nil, err
 	}
 	m := &sourceManager{cfg: c, reported: map[string]bool{}, tokens: map[string]string{}}
+	m.redactor = secrets.NewStatic("projects_source", m.tokens)
 	if _, err := m.token(); err != nil {
 		return nil, err
 	}
@@ -323,7 +314,7 @@ func (m *sourceManager) mask(s string) string {
 		return s
 	}
 	m.mu.Lock()
-	s = secrets.NewStatic("projects_source", m.tokens).Redact(s)
+	s = m.redactor.Redact(s)
 	m.mu.Unlock()
 	if m.cfg.URL != "" {
 		if d := displayURL(m.cfg.URL); d != m.cfg.URL {
@@ -338,6 +329,9 @@ func (m *sourceManager) root() string { return m.src.root() }
 func (m *sourceManager) kind() string { return m.src.kind() }
 
 func (m *sourceManager) status() protocol.ProjectsSourceStatus {
+	if m == nil {
+		return protocol.ProjectsSourceStatus{}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := m.st
@@ -512,20 +506,13 @@ func removeTemps(dir string, prefixes ...string) {
 	}
 }
 
-func (s *Server) sourceStatus() protocol.ProjectsSourceStatus {
-	if s.src == nil {
-		return protocol.ProjectsSourceStatus{}
-	}
-	return s.src.status()
-}
-
 func (s *Server) notifyProjects() {
 	s.projGen.Add(1)
 	s.hub.Notify()
 }
 
 func (s *Server) hProjectsSource(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.sourceStatus())
+	writeJSON(w, s.src.status())
 }
 
 func (s *Server) hProjectsRefresh(w http.ResponseWriter, r *http.Request) {
@@ -535,5 +522,5 @@ func (s *Server) hProjectsRefresh(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("projects refreshed")
 	}
 	s.notifyProjects()
-	writeJSON(w, s.sourceStatus())
+	writeJSON(w, s.src.status())
 }

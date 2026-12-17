@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,28 +63,35 @@ func TestHealthStaysBrokenFailsWithoutFixStep(t *testing.T) {
 }
 
 func TestHealthRepairWaitsForStepsInUse(t *testing.T) {
-	e, _, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
+	e, rep, _ := setup(t, healthFlow, nil, &fakeVCS{origin: newOrigin(t)}, &fakeAgent{})
 	flag := filepath.Join(t.TempDir(), "ok")
 	name := "net-" + t.Name()
 	e.Bundle.Project.Health = []config.HealthCheck{{Name: name, Check: "test -f " + flag, Repair: "touch " + flag, Steps: []string{"verify"}}}
 
 	m := healthLock(name)
 	m.RLock()
-	var done atomic.Bool
+	done := make(chan struct{})
 	go func() {
 		e.Execute(context.Background())
-		done.Store(true)
+		close(done)
 	}()
-	time.Sleep(300 * time.Millisecond)
-	if _, err := os.Stat(flag); err == nil || done.Load() {
+	waitForEvent(t, rep, "health "+name+" failing", 10*time.Second)
+	if _, err := os.Stat(flag); err == nil {
 		t.Fatal("repair ran while another run held the check")
 	}
-	m.RUnlock()
-	for i := 0; i < 100 && !done.Load(); i++ {
-		time.Sleep(20 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("run finished while another run held the check")
+	default:
 	}
-	if !done.Load() || e.State.Vars["verified"] != "yes" {
-		t.Fatalf("run did not finish after the lock was released: %v", e.State.Vars)
+	m.RUnlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not finish after the lock was released")
+	}
+	if e.State.Vars["verified"] != "yes" {
+		t.Fatalf("run did not pass the check after the repair: %v", e.State.Vars)
 	}
 }
 

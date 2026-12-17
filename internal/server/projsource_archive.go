@@ -174,7 +174,7 @@ func (a *archiveSource) fetch(ctx context.Context, token string) (func(context.C
 	case resp.StatusCode == http.StatusNotModified && a.loaded:
 		return nil, nil
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return nil, fmt.Errorf("%w (HTTP %d at %s)", errAuthRefused, resp.StatusCode, displayURL(a.url))
+		return nil, fmt.Errorf("authentication refused by the source (HTTP %d at %s)", resp.StatusCode, displayURL(a.url))
 	case resp.StatusCode != http.StatusOK:
 		return nil, fmt.Errorf("GET %s: HTTP %d", displayURL(a.url), resp.StatusCode)
 	}

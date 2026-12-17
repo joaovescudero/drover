@@ -23,7 +23,7 @@ const (
 
 type quotaState struct {
 	ok       bool
-	reason   string // quota | quota_unknown
+	reason   string
 	detail   string
 	source   string
 	pct      float64
@@ -236,7 +236,7 @@ func (s *Server) heartbeatAutopilot(owned []string, resp *protocol.HeartbeatResp
 			continue
 		}
 		s.recordSkip(p, st)
-		if st.Reason == protocol.ReasonQuotaUnknown && st.Usage == nil && b.Project.AI.Provider == config.ProviderClaudeCode {
+		if st.Reason == protocol.ReasonQuotaUnknown && st.Usage == nil && b.Project.CanPing() {
 			resp.UsageProbe = append(resp.UsageProbe, p)
 		}
 	}
@@ -564,6 +564,5 @@ func (s *Server) limitSources(id string, b *config.Bundle) (config.AutopilotLimi
 	if base != nil {
 		yaml = base.Project.Autopilot.AutopilotLimits
 	}
-	_, src := yaml.Merge(b.LimitOverrides())
-	return yaml, src
+	return yaml, b.LimitOverrides().Sources()
 }

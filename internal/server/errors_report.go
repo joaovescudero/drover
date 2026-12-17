@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/joaovescudero/drover/internal/config"
-	"github.com/joaovescudero/drover/internal/engine"
 	"github.com/joaovescudero/drover/internal/model"
 	"github.com/joaovescudero/drover/internal/protocol"
 	"github.com/joaovescudero/drover/internal/secrets"
@@ -225,15 +224,6 @@ func (s *Server) reportRunFailure(runID, worker string, u protocol.RunUpdate) {
 	s.report(r)
 }
 
-func (s *Server) reportProcessError(worker string, pe protocol.ProcessError) {
-	kind := reportProcess
-	if pe.Kind == protocol.ProcessErrorIngest {
-		kind = reportIngest
-	}
-	s.report(errorReport{Kind: kind, Project: pe.Project, IngestID: pe.IngestID, Worker: worker, Op: pe.Op, Message: pe.Message,
-		Count: pe.Count, FirstAt: pe.FirstAt})
-}
-
 func (s *Server) hWorkerErrors(w http.ResponseWriter, r *http.Request) {
 	var list []protocol.ProcessError
 	if err := decode(r, &list); err != nil {
@@ -246,7 +236,12 @@ func (s *Server) hWorkerErrors(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		s.log.Warn("worker process error", "worker", id, "project", pe.Project, "op", pe.Op, "count", pe.Count, "err", pe.Message)
-		s.reportProcessError(id, pe)
+		kind := reportProcess
+		if pe.Kind == protocol.ProcessErrorIngest {
+			kind = reportIngest
+		}
+		s.report(errorReport{Kind: kind, Project: pe.Project, IngestID: pe.IngestID, Worker: id, Op: pe.Op, Message: pe.Message,
+			Count: pe.Count, FirstAt: pe.FirstAt})
 	}
 	w.WriteHeader(204)
 }
@@ -264,7 +259,7 @@ var (
 func normalizeError(msg, step, project string) string {
 	msg = strings.TrimSpace(msg)
 	if step != "" {
-		msg = strings.TrimPrefix(msg, engine.StepErrorPrefix(step))
+		msg = strings.TrimPrefix(msg, protocol.StepErrorPrefix(step))
 	}
 	msg = normURL.ReplaceAllString(msg, "<url>")
 	msg = normTS.ReplaceAllString(msg, "<ts>")

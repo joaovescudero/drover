@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/joaovescudero/drover/internal/textutil"
@@ -88,4 +89,58 @@ func (g *GitHub) Login(ctx context.Context, who string) (string, error) {
 		return "", fmt.Errorf("resolve @me: %w", err)
 	}
 	return u.Login, nil
+}
+
+func RepoPath(owner, repo string) string {
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
+}
+
+var linkNextRe = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="next"`)
+
+func nextLink(h http.Header) string {
+	for _, l := range h.Values("Link") {
+		if m := linkNextRe.FindStringSubmatch(l); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+func GetAll[T any](ctx context.Context, g *GitHub, first string, maxPages int, each func(T)) error {
+	next := first
+	for page := 0; next != "" && page < maxPages; page++ {
+		var v T
+		h, err := g.Do(ctx, http.MethodGet, next, nil, &v)
+		if err != nil {
+			return err
+		}
+		each(v)
+		next = nextLink(h)
+	}
+	return nil
+}
+
+type PageInfo struct {
+	HasNextPage bool   `json:"hasNextPage"`
+	EndCursor   string `json:"endCursor"`
+}
+
+func GraphQLPages[T any](ctx context.Context, g *GitHub, query string, vars map[string]any, maxPages int, each func(*T) (PageInfo, error)) error {
+	var after any
+	for page := 0; page < maxPages; page++ {
+		var data T
+		vars["after"] = after
+		if err := g.GraphQL(ctx, query, vars, &data); err != nil {
+			return err
+		}
+		pi, err := each(&data)
+		if err != nil {
+			return err
+		}
+		if !pi.HasNextPage || pi.EndCursor == "" {
+			return nil
+		}
+		after = pi.EndCursor
+	}
+	return nil
 }

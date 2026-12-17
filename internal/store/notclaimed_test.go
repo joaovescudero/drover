@@ -98,7 +98,7 @@ func TestFinishIngestNotClaimed(t *testing.T) {
 }
 
 func TestFailCycleNotClaimed(t *testing.T) {
-	s := openTemp(t)
+	s := openTest(t)
 	if err := s.FailCycle("nope", "w1", "", "", nil, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown id: err = %v", err)
 	}

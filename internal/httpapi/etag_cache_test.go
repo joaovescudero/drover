@@ -64,17 +64,10 @@ func get(t *testing.T, c *Client, p string) {
 	}
 }
 
-func cached(c *Client, p string) bool {
-	c.cache.mu.Lock()
-	defer c.cache.mu.Unlock()
-	_, ok := c.cache.idx[c.url(p)]
-	return ok
-}
-
-func cacheLen(c *Client) int {
-	c.cache.mu.Lock()
-	defer c.cache.mu.Unlock()
-	return c.cache.ll.Len()
+func revalidated(t *testing.T, es *etagServer, c *Client, p string) bool {
+	t.Helper()
+	get(t, c, p)
+	return es.lastINM(p) != ""
 }
 
 func TestETagCacheRecentlyUsedSurvives(t *testing.T) {
@@ -98,16 +91,16 @@ func TestETagCacheRecentlyUsedSurvives(t *testing.T) {
 }
 
 func TestETagCacheEvictsLeastRecentlyUsed(t *testing.T) {
-	_, srv := newETagServer(t)
+	es, srv := newETagServer(t)
 	c := newCapClient(srv, 2)
 	get(t, c, "/a")
 	get(t, c, "/b")
 	get(t, c, "/c")
-	if cached(c, "/a") {
-		t.Error("/a still cached, want it evicted")
-	}
-	if !cached(c, "/b") || !cached(c, "/c") {
+	if !revalidated(t, es, c, "/c") || !revalidated(t, es, c, "/b") {
 		t.Error("/b and /c should be cached")
+	}
+	if revalidated(t, es, c, "/a") {
+		t.Error("/a still cached, want it evicted")
 	}
 }
 
@@ -118,11 +111,8 @@ func TestETagCacheOverwriteDoesNotEvict(t *testing.T) {
 	get(t, c, "/b")
 	es.bump("/a")
 	get(t, c, "/a")
-	if n := cacheLen(c); n != 2 {
-		t.Errorf("cache len = %d, want 2", n)
-	}
-	if !cached(c, "/a") || !cached(c, "/b") {
-		t.Error("overwrite of /a evicted an entry")
+	if !revalidated(t, es, c, "/b") {
+		t.Error("overwrite of /a evicted /b")
 	}
 	get(t, c, "/a")
 	if want := `"/a-1"`; es.lastINM("/a") != want {
@@ -131,24 +121,17 @@ func TestETagCacheOverwriteDoesNotEvict(t *testing.T) {
 }
 
 func TestETagCacheCapacityBound(t *testing.T) {
-	_, srv := newETagServer(t)
+	es, srv := newETagServer(t)
 	c := newCapClient(srv, 3)
 	for _, p := range []string{"/a", "/b", "/c", "/d", "/e", "/f", "/g"} {
 		get(t, c, p)
-		if n := cacheLen(c); n > 3 {
-			t.Fatalf("cache len = %d after %s, want <= 3", n, p)
+	}
+	for _, p := range []string{"/g", "/f", "/e"} {
+		if !revalidated(t, es, c, p) {
+			t.Errorf("%s not cached", p)
 		}
 	}
-	c.cache.mu.Lock()
-	defer c.cache.mu.Unlock()
-	if c.cache.ll.Len() != 3 || len(c.cache.idx) != 3 {
-		t.Errorf("list len = %d, index len = %d, want 3", c.cache.ll.Len(), len(c.cache.idx))
-	}
-}
-
-func TestETagCacheDefaultCapacity(t *testing.T) {
-	c := New("http://example.invalid", Options{ETagCache: true})
-	if c.cache.cap != maxCacheEntries {
-		t.Errorf("cache cap = %d, want %d", c.cache.cap, maxCacheEntries)
+	if revalidated(t, es, c, "/d") {
+		t.Error("/d cached, want at most 3 entries")
 	}
 }

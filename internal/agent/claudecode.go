@@ -140,6 +140,7 @@ func (c *ClaudeCode) Run(ctx context.Context, req Request, onEvent func(Event)) 
 			resultLast = true
 		}
 	}
+	io.Copy(io.Discard, stdout)
 	waitErr := p.Wait()
 	res.Duration = p.duration()
 	if res.Output == "" {
@@ -250,14 +251,18 @@ func (c *Command) Run(ctx context.Context, req Request, onEvent func(Event)) (*R
 	pr, pw := io.Pipe()
 	p.Stdout = io.MultiWriter(&out, pw)
 	p.Stderr = pw
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		sc := bufio.NewScanner(pr)
 		for sc.Scan() {
 			emit(onEvent, Event{Kind: EventText, Message: c.redact(textutil.Truncate(sc.Text(), 1000))})
 		}
+		io.Copy(io.Discard, pr)
 	}()
 	err := p.Run()
 	pw.Close()
+	<-done
 	res := &Result{Provider: config.ProviderCommand, Output: strings.TrimSpace(out.String()), Duration: p.duration()}
 	if p.timedOut() {
 		return res, p.errTimeout()

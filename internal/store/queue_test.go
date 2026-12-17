@@ -152,7 +152,7 @@ func TestQueueAdoptLinksActiveRun(t *testing.T) {
 	if got.Items[1].State != queue.ItemRunning || got.Items[1].RunID != existing.ID || got.Items[1].RunStatus != "running" {
 		t.Fatalf("item 2 = %+v", got.Items[1])
 	}
-	time.Sleep(time.Millisecond)
+	advance(s, time.Millisecond)
 	if err := s.ActQueue(q.ID, queue.ActionApprove, "", "", cfg); err != nil {
 		t.Fatal(err)
 	}

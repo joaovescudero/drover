@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
+
 	"github.com/joaovescudero/drover/internal/protocol"
 )
 
@@ -82,11 +83,11 @@ func (f *fakeAPNs) requests() []seen {
 	return append([]seen(nil), f.reqs...)
 }
 
-type clock struct{ t time.Time }
+type fakeClock struct{ t time.Time }
 
-func (c *clock) now() time.Time { return c.t }
+func (c *fakeClock) now() time.Time { return c.t }
 
-func newTestAPNs(t *testing.T, f *fakeAPNs) (*APNs, *ecdsa.PrivateKey, *clock) {
+func newTestAPNs(t *testing.T, f *fakeAPNs) (*APNs, *ecdsa.PrivateKey, *fakeClock) {
 	t.Helper()
 	_, path := writeKey(t)
 	k, err := LoadKey(path)
@@ -97,7 +98,7 @@ func newTestAPNs(t *testing.T, f *fakeAPNs) (*APNs, *ecdsa.PrivateKey, *clock) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &clock{t: time.Unix(1_700_000_000, 0)}
+	c := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 	a.Client, a.Now = f.Client(), c.now
 	a.ProductionURL, a.SandboxURL = f.URL+"/prod", f.URL+"/sandbox"
 	return a, k, c

@@ -48,6 +48,56 @@ steps:
 | `queue.propose` | reads the task's sub-tasks and their "blocked by" in the tracker, refuses an empty or cyclic plan and opens a `proposed` queue (see [Queues](queues.md#sub-task-queues)); output `queue`, `children`, `blocked` |
 | `vcs.comment`, `approval`, `log`, `set` | PR comment, human gate (approve/reject in the dashboard/CLI with feedback; `changes_to: <step>` enables "Pedir ajustes" (Request changes)), log, variables |
 
+### Step parameters
+
+`vcs.wait_review` waits for reviewer feedback after the last push:
+
+```yaml
+with:
+  authors: [coderabbitai, "copilot"]   # substring match on author (empty = anyone but us)
+  exclude_authors: [...]
+  timeout: 30m          # give up waiting (outcome per on_timeout)
+  on_timeout: continue  # continue (no comments) | fail
+  interval: 30s
+  settle: 2m            # quiet period after the latest activity before returning
+  require: activity     # activity: any new review/comment | approval: wait until approved
+  include_outdated: false
+```
+
+Output: `approved`, `changes_requested`, `count`, `comments[]`, `comments_md`.
+
+`vcs.reply_comments` answers the comments returned by a `vcs.wait_review` step:
+`from: <wait_review step id>`, `body: <template>`, `resolve: true`,
+`replies_from: <agent step id whose JSON output is {"replies":{"<id>":"text"}}>`.
+
+`ask` asks the user questions and waits for answers from the dashboard/CLI.
+Questions come from `questions` (list) and/or `questions_from` (a previous step
+whose output has a `questions` list):
+
+```yaml
+with:
+  questions_from: refine
+  questions: ["..."]
+  message: "Task needs clarification"
+  post_to_tracker: true    # also comment the questions on the task
+  timeout: 72h             # give up (fails the step); default: wait forever
+```
+
+Output: `answered`, `proceed` (the user chose to continue with assumptions),
+`answers[]`, `answers_md`, `comment`.
+
+`confluence.search` searches Confluence for pages related to the task:
+
+```yaml
+with:
+  query: "{{.Task.Title}}"   # text search (default: task title)
+  cql: "..."                 # raw CQL instead of query
+  limit: 5
+  max_chars: 4000            # per page body
+```
+
+Output: `count`, `results[]`, `md` (ready to paste into a prompt).
+
 ### Base per run
 
 The run starts from the repo's `base_branch` (or the step's `with.base`). When the

@@ -62,12 +62,11 @@ func (e *Engine) pushOnNewBase(ctx context.Context, g *workspace.Git, base strin
 	if err != nil || was == "" {
 		return false, err
 	}
-	lease := fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", e.State.Branch, was)
-	if _, err := g.Run(ctx, "push", lease, "origin", "HEAD:refs/heads/"+e.State.Branch); err != nil {
+	if err := g.ForcePushBranch(ctx, e.State.Branch, was); err != nil {
 		return false, fmt.Errorf("push %s on its new base %s: %w", e.State.Branch, base, err)
 	}
 	sha, _ := g.HeadSHA(ctx)
-	e.State.LastPushSHA = strings.TrimSpace(sha)
+	e.notePush(sha)
 	return true, nil
 }
 

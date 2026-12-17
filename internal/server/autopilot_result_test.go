@@ -127,8 +127,7 @@ func twoFindings() protocol.AutopilotResult {
 func TestAutopilotResultLostLease(t *testing.T) {
 	e := newAPResultEnv(t)
 
-	c := e.claim("w1", time.Millisecond)
-	time.Sleep(5 * time.Millisecond)
+	c := e.claim("w1", -time.Millisecond)
 	if code, body := e.post("w1", c.ID, twoFindings()); code != 409 {
 		t.Fatalf("expired lease: %d %s", code, body)
 	}

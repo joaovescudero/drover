@@ -25,10 +25,6 @@ import (
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
-const Marker = "<!-- drover -->"
-
-func WithMarker(body string) string { return body + "\n\n" + Marker }
-
 func systemPrompt(b *config.Bundle) string {
 	sp := b.Project.AI.SystemPrompt
 	if f, ok := b.Files[sp]; ok {
@@ -65,17 +61,17 @@ var stepKinds = map[string]stepKind{
 	config.StepTypeQueuePropose:      {run: (*Engine).stepQueuePropose},
 }
 
-func (e *Engine) dispatch(ctx context.Context, step config.Step, with map[string]any) (map[string]any, error) {
+func (e *Engine) dispatch(ctx context.Context, step config.Step, with map[string]any, resumed bool) (map[string]any, string, error) {
 	kind, ok := stepKinds[step.Type]
 	if !ok {
-		return nil, fmt.Errorf("unknown step type %q", step.Type)
+		return nil, "", fmt.Errorf("unknown step type %q", step.Type)
 	}
-	w := &params{m: with}
+	w := &params{m: with, resumed: resumed}
 	out, err := kind.run(e, ctx, step, w)
 	if err == nil && w.err != nil {
 		err = w.err
 	}
-	return out, err
+	return out, w.jump, err
 }
 
 func (e *Engine) stepLog(_ context.Context, step config.Step, w *params) (map[string]any, error) {
@@ -110,7 +106,7 @@ func (e *Engine) stepVCSComment(ctx context.Context, _ config.Step, w *params) (
 	if e.State.PR == nil {
 		return nil, fmt.Errorf("no PR yet")
 	}
-	return nil, p.Comment(ctx, e.State.PR, WithMarker(str(w, "body", "")))
+	return nil, p.Comment(ctx, e.State.PR, vcs.WithMarker(str(w, "body", "")))
 }
 
 func (e *Engine) stepPrepare(ctx context.Context, step config.Step, w *params) (map[string]any, error) {
@@ -195,10 +191,7 @@ func (e *Engine) workDir(sub string) string {
 			sub = r.Subdir
 		}
 	}
-	if sub == "" {
-		return e.State.Dir
-	}
-	return filepath.Join(e.State.Dir, sub)
+	return workspace.RepoDir(e.State.Dir, sub)
 }
 
 func (e *Engine) materialize(ctx context.Context, stepID, base string, setup bool, timeout time.Duration, beforeCheckout func(remoteBranch bool) error) (dir, setupOut string, err error) {
@@ -208,14 +201,12 @@ func (e *Engine) materialize(ctx context.Context, stepID, base string, setup boo
 		return "", "", err
 	}
 	dir = e.Layout.Checkout(e.RunID, repo.Name)
-	g, err := e.gitFor(dir)
+	e.Reporter.Event(stepID, protocol.EventInfo, "cloning/fetching "+prov.CloneURL())
+	g, err := workspace.Clone(ctx, dir, e.Env, prov)
 	if err != nil {
 		return "", "", err
 	}
-	e.Reporter.Event(stepID, protocol.EventInfo, "cloning/fetching "+prov.CloneURL())
-	if err := g.EnsureClone(ctx, prov.CloneURL()); err != nil {
-		return "", "", err
-	}
+	e.git = g
 	if beforeCheckout != nil {
 		if err := beforeCheckout(g.OnOrigin(ctx, st.Branch)); err != nil {
 			return "", "", err
@@ -438,7 +429,7 @@ func (e *Engine) stepAgent(ctx context.Context, step config.Step, w *params) (ma
 			return out, err
 		}
 		e.Reporter.Event(step.ID, protocol.EventInfo, "no code change needed: "+asString(out["reason"]))
-		e.jump = step.OnNoCode
+		w.jump = step.OnNoCode
 	}
 	return out, nil
 }
@@ -563,10 +554,14 @@ func (e *Engine) stepCommitPush(ctx context.Context, step config.Step, w *params
 		}
 		sha, _ = g.HeadSHA(ctx)
 	}
-	e.State.LastPushAt = time.Now().UTC()
-	e.State.LastPushSHA = sha
+	e.notePush(sha)
 	e.Reporter.Event(step.ID, protocol.EventInfo, fmt.Sprintf("pushed %d commit(s) to %s (%s)", n, e.State.Branch, textutil.ShortSHA(sha)))
 	return map[string]any{"pushed": true, "sha": sha, "commits": n}, nil
+}
+
+func (e *Engine) notePush(sha string) {
+	e.State.LastPushAt = time.Now().UTC()
+	e.State.LastPushSHA = sha
 }
 
 func (e *Engine) runBase() string {
@@ -622,7 +617,7 @@ func (e *Engine) stepApproval(ctx context.Context, step config.Step, w *params) 
 	if err != nil {
 		return nil, err
 	}
-	return e.applyDecision(step, d, nil, changesTo, e.followsSpecUpdate(step.ID))
+	return e.applyDecision(step, w, d, nil, changesTo, e.followsSpecUpdate(step.ID))
 }
 
 func (e *Engine) stepOpenPR(ctx context.Context, step config.Step, w *params) (map[string]any, error) {
@@ -649,7 +644,7 @@ func (e *Engine) stepOpenPR(ctx context.Context, step config.Step, w *params) (m
 		if w.err != nil {
 			return nil, w.err
 		}
-		pr, err = p.OpenPR(ctx, model.PROptions{Title: title, Body: WithMarker(body),
+		pr, err = p.OpenPR(ctx, model.PROptions{Title: title, Body: vcs.WithMarker(body),
 			Branch: e.State.Branch, Base: e.stepBase(w), Draft: draft})
 		if err != nil {
 			return nil, err
@@ -726,7 +721,7 @@ func (e *Engine) stepWaitChecks(ctx context.Context, step config.Step, w *params
 			msg := fmt.Sprintf("PR has merge conflicts with %s: CI does not run until they are resolved", pr.Base)
 			if onConflict != "" {
 				e.Reporter.Event(step.ID, protocol.EventInfo, msg+" — going to "+onConflict)
-				e.jump = onConflict
+				w.jump = onConflict
 				return out, nil
 			}
 			return out, failf("%s", msg)
@@ -785,19 +780,6 @@ func failedChecks(cs model.CheckStatus) ([]string, string) {
 	return names, b.String()
 }
 
-// stepWaitReview waits for reviewer feedback after the last push.
-//
-//	with:
-//	  authors: [coderabbitai, "copilot"]   substring match on author (empty = anyone but us)
-//	  exclude_authors: [...]
-//	  timeout: 30m          give up waiting (outcome per on_timeout)
-//	  on_timeout: continue  continue (no comments) | fail
-//	  interval: 30s
-//	  settle: 2m            quiet period after the latest activity before returning
-//	  require: activity     activity: any new review/comment | approval: wait until approved
-//	  include_outdated: false
-//
-// Output: approved, changes_requested, count, comments[], comments_md.
 func (e *Engine) stepWaitReview(ctx context.Context, step config.Step, w *params) (map[string]any, error) {
 	p, _, err := e.vcs()
 	if err != nil {
@@ -865,7 +847,7 @@ func (e *Engine) stepWaitReview(ctx context.Context, step config.Step, w *params
 		}
 		var pending []model.Comment
 		for _, c := range comments {
-			if !matches(c.Author) || strings.Contains(c.Body, Marker) || c.Resolved || (c.Outdated && !includeOutdated) {
+			if !matches(c.Author) || strings.Contains(c.Body, vcs.Marker) || c.Resolved || (c.Outdated && !includeOutdated) {
 				continue
 			}
 			if c.CreatedAt.After(latest) {
@@ -923,10 +905,6 @@ func indentQuote(s string) string {
 	return "> " + strings.ReplaceAll(strings.TrimSpace(s), "\n", "\n> ")
 }
 
-// stepReplyComments answers comments returned by a wait_review step.
-//
-//	with: from: <wait_review step id>, body: template, resolve: true,
-//	      replies_from: <agent step id with output json {"replies":{"<id>":"text"}}>
 func (e *Engine) stepReplyComments(ctx context.Context, step config.Step, w *params) (map[string]any, error) {
 	p, _, err := e.vcs()
 	if err != nil {
@@ -965,7 +943,7 @@ func (e *Engine) stepReplyComments(ctx context.Context, step config.Step, w *par
 		if r, ok := replies[c.ID]; ok && fmt.Sprint(r) != "" {
 			body = fmt.Sprint(r)
 		}
-		if err := p.Reply(ctx, e.State.PR, c, WithMarker(body), resolve); err != nil {
+		if err := p.Reply(ctx, e.State.PR, c, vcs.WithMarker(body), resolve); err != nil {
 			e.Reporter.Event(step.ID, protocol.EventWarn, fmt.Sprintf("reply to %s: %v", c.ID, err))
 			if !errors.Is(err, vcs.ErrNotResolved) {
 				lastErr = err
@@ -1005,7 +983,7 @@ func (e *Engine) stepMerge(ctx context.Context, step config.Step, w *params) (ma
 			out := map[string]any{"checks": cs.State}
 			if onChecks != "" {
 				e.Reporter.Event(step.ID, protocol.EventInfo, fmt.Sprintf("checks are %s on %s — going to %s", cs.State, textutil.ShortSHA(e.State.PR.HeadSHA), onChecks))
-				e.jump = onChecks
+				w.jump = onChecks
 				return out, nil
 			}
 			return out, failf("refusing to merge: checks are %s", cs.State)
@@ -1017,12 +995,12 @@ func (e *Engine) stepMerge(ctx context.Context, step config.Step, w *params) (ma
 		}
 		if onChecks != "" && errors.Is(err, vcs.ErrHeadMoved) {
 			e.Reporter.Event(step.ID, protocol.EventInfo, "PR head changed before the merge ("+err.Error()+") — going to "+onChecks)
-			e.jump = onChecks
+			w.jump = onChecks
 			return map[string]any{"head_moved": true}, nil
 		}
 		if onChecks != "" && errors.Is(err, vcs.ErrChecksExpected) {
 			e.Reporter.Event(step.ID, protocol.EventInfo, "the host still expects required checks ("+err.Error()+") — going to "+onChecks)
-			e.jump = onChecks
+			w.jump = onChecks
 			return map[string]any{"checks": "expected"}, nil
 		}
 		return nil, err

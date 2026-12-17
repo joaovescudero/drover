@@ -14,7 +14,7 @@ import (
 
 func openQueue(col string) string { return col + " NOT IN (" + lit(queue.TerminalStates...) + ")" }
 
-var queueSchema = `
+var queueSchema = schema{ddl: `
 CREATE TABLE IF NOT EXISTS queues (
   id TEXT PRIMARY KEY,
   project TEXT NOT NULL,
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS queue_events (
   reason TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS queue_events_queue ON queue_events(queue_id, id);
-`
+`}
 
 var ErrQueueAction = errors.New("queue action refused")
 
@@ -113,8 +113,8 @@ func (s *Store) CreateQueue(project, parentKey, title, url, parentRun, reason st
 	if !errors.Is(err, ErrNotFound) {
 		return nil, false, err
 	}
-	id := "q" + newID()
-	now := s.Now().UnixMilli()
+	id := "q" + s.newID()
+	now := s.now().UnixMilli()
 	if _, err := tx.Exec(`INSERT INTO queues (id, project, parent_key, parent_title, parent_url, parent_run, state, created_at, updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?)`, id, project, parentKey, title, url, parentRun, queue.Proposed, now, now); err != nil {
 		return nil, false, err
@@ -340,7 +340,7 @@ func (s *Store) advanceQueue(id string, cfg QueueConfig, act func(*queue.Queue, 
 	for _, it := range items {
 		keys[it.Key] = it
 	}
-	now := s.Now().UnixMilli()
+	now := s.now().UnixMilli()
 	synced := int64(0)
 	if snap != nil {
 		facts.Fresh, facts.Children = true, snap.Children
@@ -398,11 +398,11 @@ func (s *Store) advanceQueue(id string, cfg QueueConfig, act func(*queue.Queue, 
 		}
 		if snap != nil && it.RunID != "" {
 			if goos, err := model.RequiredOS(it.Task.Labels); err == nil {
-				res, err := tx.Exec(`UPDATE runs SET requires_os=? WHERE id=? AND status=`+lit(model.StatusQueued)+` AND requires_os<>?`, goos, it.RunID, goos)
+				n, err := exec(tx, `UPDATE runs SET requires_os=? WHERE id=? AND status=`+lit(model.StatusQueued)+` AND requires_os<>?`, goos, it.RunID, goos)
 				if err != nil {
 					return err
 				}
-				if n, _ := res.RowsAffected(); n > 0 {
+				if n > 0 {
 					if err := s.recordChange(tx, ChangeRun, it.RunID); err != nil {
 						return err
 					}

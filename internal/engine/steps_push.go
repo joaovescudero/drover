@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/textutil"
 	"github.com/joaovescudero/drover/internal/workspace"
 )
 
@@ -34,7 +35,7 @@ func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *works
 		}
 		switch {
 		case err != nil:
-			why = "the merge of origin/" + base + " failed (" + firstLine(err.Error()) + ")"
+			why = "the merge of origin/" + base + " failed (" + textutil.FirstLine(err.Error()) + ")"
 		case !merged:
 			why = "the branch already contains origin/" + base
 		default:
@@ -62,9 +63,4 @@ func (e *Engine) pushAfterBaseMerge(ctx context.Context, stepID string, g *works
 			"To fix: gh token → `gh auth refresh -h github.com -s workflow`; classic PAT → include the `workflow` scope; "+
 			"fine-grained → \"Workflows: write\" permission",
 		e.State.Branch, file, why)))
-}
-
-func firstLine(s string) string {
-	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
-	return s
 }

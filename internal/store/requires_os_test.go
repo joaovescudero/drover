@@ -105,7 +105,7 @@ func TestLeaseRequiresOSNoStarvation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(2 * time.Millisecond)
+	advance(s, 2*time.Millisecond)
 	free, err := s.CreateRun(NewRun{Project: "p", Task: labeled("ANY-1"), Status: model.StatusQueued})
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +164,7 @@ func TestRequeueForOS(t *testing.T) {
 
 func TestMigrateRequiresOS(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
-	s, err := Open(path)
+	s, err := Open(path, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestMigrateRequiresOS(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	s, err = Open(path)
+	s, err = Open(path, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -106,7 +106,7 @@ func TestLeaseQuotaGate(t *testing.T) {
 func TestSubscriptionCapsMin(t *testing.T) {
 	s, _, w := quotaServer(t, `{subscription: {id: shared}, quota: {max_5h_pct: 80, max_7d_pct: 60}}`,
 		`{subscription: {id: shared}, quota: {max_5h_pct: 90}}`)
-	if got := s.subscriptionCaps(s.subscriptionMembers("shared")); got != (quota.Caps{Max5hPct: 80, Max7dPct: 60}) {
+	if got := s.subscriptionCaps("shared"); got != (quota.Caps{Max5hPct: 80, Max7dPct: 60}) {
 		t.Fatalf("caps = %+v", got)
 	}
 	now := time.Now()
@@ -199,7 +199,7 @@ func TestSubscriptionUsageMergesMembers(t *testing.T) {
 	s.opts.now = func() time.Time { return now }
 	s.store.SetUsage("a", &model.Usage{At: now.Add(-time.Minute), SevenDayPct: 72, SevenDayHasPct: true, SevenDayResetsAt: now.Add(48 * time.Hour)})
 	s.store.SetUsage("b", &model.Usage{At: now, Pct: 20, HasPct: true, Window: "five_hour", FiveHourPct: 20, FiveHourHasPct: true, FiveHourResetsAt: now.Add(time.Hour)})
-	u := s.subscriptionUsage([]string{"a", "b"})
+	u := s.subscriptionUsage("shared")
 	if u == nil || !u.SevenDayHasPct || u.SevenDayPct != 72 || !u.FiveHourHasPct || u.FiveHourPct != 20 {
 		t.Fatalf("usage = %+v", u)
 	}

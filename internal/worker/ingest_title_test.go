@@ -30,7 +30,7 @@ func TestCleanTitle(t *testing.T) {
 		}
 	}
 	got := cleanTitle(long)
-	if r := []rune(got); len(r) > maxTitleRunes || !strings.HasSuffix(got, "…") {
+	if r := []rune(got); len(r) > protocol.MaxTitleRunes || !strings.HasSuffix(got, "…") {
 		t.Fatalf("long title = %q (%d runes)", got, len([]rune(got)))
 	}
 }
@@ -124,7 +124,7 @@ func TestIngestTitleNotGenerated(t *testing.T) {
 func TestIngestTitleFallback(t *testing.T) {
 	for name, f := range map[string]*pingRunnerFake{
 		"error":    {err: errors.New("claude exited 1")},
-		"is_error": {res: &agent.Result{Output: "usage limit reached", IsError: true, Provider: "claude-code"}},
+		"is_error": {res: &agent.Result{Output: "usage limit reached", IsError: true, Provider: "claude-code"}, err: errors.New("agent reported error: usage limit reached")},
 		"empty":    {res: measured("  \n\"\"\n")},
 	} {
 		rs := newResultServer(t, "/ingest/in1/result")

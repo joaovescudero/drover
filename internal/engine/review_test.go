@@ -329,15 +329,13 @@ func TestSpecReviewSurvivesRestart(t *testing.T) {
 		st, _ := e.Execute(ctx)
 		done <- st
 	}()
-	for !strings.Contains(strings.Join(rep.snapshot(), "\n"), "waiting for approval") {
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitForEvent(t, rep, "waiting for approval", 5*time.Second)
 	cancel()
 	if st := <-done; st != model.StatusCancelled {
 		t.Fatalf("stop status = %s", st)
 	}
 	raw, _ := json.Marshal(e.State)
-	st, err := LoadState(raw)
+	st, err := loadState(raw)
 	if err != nil || st.Review == nil || st.Review.Key != "spec#1" {
 		t.Fatalf("persisted review = %+v err=%v", st.Review, err)
 	}
@@ -395,14 +393,14 @@ func TestResetForRetryClearsFeedback(t *testing.T) {
 		st.Visits["refine"], st.InStep = 2, "spec"
 		st.Review = &protocol.Review{Key: "spec#2", Changes: true}
 		st.SpecFeedback, st.FeedbackStep = "add tests", "refine"
-		st.ResetForRetry(from)
+		st.resetForRetry(from)
 		if st.Review != nil || st.SpecFeedback != "" || st.FeedbackStep != "" || len(st.Visits) != 0 || st.InStep != "" {
 			t.Fatalf("%s: state after reset = %+v", from, st)
 		}
 	}
 	st := NewState(model.Task{Key: "K"}, "app")
 	st.SpecFeedback, st.FeedbackStep = "x", "refine"
-	st.ResetForRetry("")
+	st.resetForRetry("")
 	if st.SpecFeedback != "x" {
 		t.Fatal("resume dropped feedback")
 	}

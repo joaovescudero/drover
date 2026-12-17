@@ -7,7 +7,7 @@ import (
 	"github.com/joaovescudero/drover/internal/quota"
 )
 
-const usageSchema = `
+var usageSchema = schema{ddl: `
 CREATE TABLE IF NOT EXISTS usage (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL DEFAULT '',
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE INDEX IF NOT EXISTS usage_at ON usage(at);
 CREATE INDEX IF NOT EXISTS usage_run ON usage(run_id);
 CREATE INDEX IF NOT EXISTS usage_cycle ON usage(cycle_id);
-`
+`}
 
 func (s *Store) insertCalls(db execer, runID, cycleID, project, workerID string, calls []protocol.UsageRecord) error {
 	for _, c := range calls {
@@ -37,7 +37,7 @@ func (s *Store) insertCalls(db execer, runID, cycleID, project, workerID string,
 		}
 		at := c.At
 		if at.IsZero() {
-			at = s.Now()
+			at = s.now()
 		}
 		_, err := db.Exec(`INSERT OR IGNORE INTO usage (id, run_id, cycle_id, project, worker_id, step, provider, model,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, measured, at)

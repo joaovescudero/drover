@@ -10,8 +10,10 @@ import (
 )
 
 type params struct {
-	m   map[string]any
-	err error
+	m       map[string]any
+	err     error
+	jump    string
+	resumed bool
 }
 
 func (w *params) invalid(k, want string) {

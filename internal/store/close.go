@@ -18,7 +18,7 @@ const clearCloseSQL = `closed_at=0, close_status='', close_comment='', close_pr=
 var closeClaimable = `(close_status=` + lit(protocol.ClosePending) + ` OR (close_status=` + lit(protocol.CloseProcessing) + ` AND close_lease_until < ?))`
 
 func (s *Store) CloseRun(id, comment string, closePR, taskExternal bool) error {
-	now := s.Now().UnixMilli()
+	now := s.now().UnixMilli()
 	n, err := s.execChange(ChangeRun, id, `UPDATE runs SET closed_at=?, close_comment=?,
 		close_pr=CASE WHEN ? AND pr_url<>'' THEN 1 ELSE 0 END,
 		close_status=CASE WHEN ? OR (? AND pr_url<>'') THEN `+lit(protocol.ClosePending)+` ELSE `+lit(protocol.CloseSkipped)+` END,
@@ -36,7 +36,7 @@ func (s *Store) CloseRun(id, comment string, closePR, taskExternal bool) error {
 
 func (s *Store) RetryClose(id string) error {
 	n, err := s.execChange(ChangeRun, id, `UPDATE runs SET close_status=`+lit(protocol.ClosePending)+`, close_error='', close_lease_until=0, close_worker='', updated_at=?
-		WHERE id=? AND status=`+lit(model.StatusFailed)+` AND closed_at>0 AND close_status=`+lit(protocol.CloseFailed), s.Now().UnixMilli(), id)
+		WHERE id=? AND status=`+lit(model.StatusFailed)+` AND closed_at>0 AND close_status=`+lit(protocol.CloseFailed), s.now().UnixMilli(), id)
 	if err != nil {
 		return err
 	}
@@ -53,7 +53,7 @@ func (s *Store) HasPendingCloses(projects []string) (bool, error) {
 	var args []any
 	q := `SELECT COUNT(*) FROM runs WHERE project IN (` + placeholders(projects, &args) + `) AND closed_at>0 AND ` + closeClaimable
 	var n int
-	err := s.db.QueryRow(q, append(args, s.Now().UnixMilli())...).Scan(&n)
+	err := s.db.QueryRow(q, append(args, s.now().UnixMilli())...).Scan(&n)
 	return n > 0, err
 }
 
@@ -76,7 +76,7 @@ func (s *Store) ClaimCloses(workerID string, projects []string) ([]*protocol.Clo
 }
 
 func (s *Store) claimCloses(workerID string, projects []string) error {
-	now := s.Now()
+	now := s.now()
 	args := []any{workerID, now.Add(closeLease).UnixMilli()}
 	ph := placeholders(projects, &args)
 	args = append(args, now.UnixMilli())
@@ -109,7 +109,7 @@ func (s *Store) RenewCloses(workerID string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	args := []any{s.Now().Add(closeLease).UnixMilli(), workerID}
+	args := []any{s.now().Add(closeLease).UnixMilli(), workerID}
 	_, err := s.db.Exec(`UPDATE runs SET close_lease_until=? WHERE close_worker=? AND close_status=`+lit(protocol.CloseProcessing)+`
 		AND id IN (`+placeholders(ids, &args)+`)`, args...)
 	return err
@@ -146,13 +146,13 @@ func (s *Store) FinishClose(id, workerID string, ok bool, errMsg string, notes [
 		return err
 	}
 	merged := strings.Join(mergeDone(splitDone(stored), done), ",")
-	res, err := tx.Exec(`UPDATE runs SET close_status=?, close_error=?, close_done=?, close_lease_until=0, updated_at=?
+	n, err := exec(tx, `UPDATE runs SET close_status=?, close_error=?, close_done=?, close_lease_until=0, updated_at=?
 		WHERE `+claimed,
-		status, errMsg, merged, s.Now().UnixMilli(), id, workerID)
+		status, errMsg, merged, s.now().UnixMilli(), id, workerID)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		return notClaimed
 	}
 	if len(notes) > 0 {
