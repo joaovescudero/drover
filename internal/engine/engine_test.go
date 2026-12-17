@@ -915,6 +915,28 @@ func TestIsStepFailure(t *testing.T) {
 	}
 }
 
+func TestLoopLimitFailsWithoutOnFailure(t *testing.T) {
+	ag := &fakeAgent{act: func(dir, p string) string { return "ok" }}
+	wf := `
+steps:
+  - {id: prepare, type: workspace.prepare}
+  - {id: checks, type: shell, with: {run: "true"}, on_failure: fix_ci, max_visits: 2}
+  - {id: sync, type: shell, with: {run: "true"}, next: checks}
+  - {id: fix_ci, type: agent, with: {prompt: "fix"}}
+`
+	e, rep, _ := setup(t, wf, nil, &fakeVCS{origin: newOrigin(t)}, ag)
+	status, err := e.Execute(context.Background())
+	if status != model.StatusFailed || err == nil || !strings.Contains(err.Error(), "loop limit: step checks ran 2 times") {
+		t.Fatalf("status=%s err=%v\n%s", status, err, strings.Join(rep.events, "\n"))
+	}
+	if len(ag.calls) != 0 {
+		t.Fatalf("on_failure ran the agent %d times after the loop limit", len(ag.calls))
+	}
+	if e.State.Cursor != "checks" {
+		t.Fatalf("cursor = %q, want checks for the retry", e.State.Cursor)
+	}
+}
+
 func TestExecuteFailureClassification(t *testing.T) {
 	cases := []struct {
 		wf       string

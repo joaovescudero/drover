@@ -86,6 +86,16 @@ func TestGitHubChecksAggregation(t *testing.T) {
 		{"pending status", []run{{"name": "build", "status": "completed", "conclusion": "success"}},
 			[]map[string]string{{"context": "ci/legacy", "state": "pending"}}, model.CheckPending},
 		{"failure wins over pending", []run{{"name": "build", "status": "in_progress"}, {"name": "test", "status": "completed", "conclusion": "timed_out"}}, nil, model.CheckFailure},
+		{"rerun supersedes failure", []run{
+			{"id": 9, "name": "title", "status": "completed", "conclusion": "success", "app": map[string]string{"slug": "github-actions"}},
+			{"id": 3, "name": "title", "status": "completed", "conclusion": "failure", "app": map[string]string{"slug": "github-actions"}},
+			{"id": 4, "name": "test", "status": "completed", "conclusion": "success", "app": map[string]string{"slug": "github-actions"}}}, nil, model.CheckSuccess},
+		{"rerun in progress", []run{
+			{"id": 3, "name": "test", "status": "completed", "conclusion": "failure"},
+			{"id": 8, "name": "test", "status": "in_progress"}}, nil, model.CheckPending},
+		{"same name other app still counts", []run{
+			{"id": 9, "name": "test", "status": "completed", "conclusion": "success", "app": map[string]string{"slug": "github-actions"}},
+			{"id": 3, "name": "test", "status": "completed", "conclusion": "failure", "app": map[string]string{"slug": "circleci"}}}, nil, model.CheckFailure},
 		{"status error", []run{{"name": "build", "status": "completed", "conclusion": "success"}},
 			[]map[string]string{{"context": "ci/legacy", "state": "error", "description": "boom"}}, model.CheckFailure},
 	}

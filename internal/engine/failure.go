@@ -100,3 +100,17 @@ func isEnvFailure(err error) bool {
 	var sf *stepFailure
 	return errors.As(err, &sf) && sf.env
 }
+
+type loopLimitError struct {
+	step          string
+	visits, limit int
+}
+
+func (e *loopLimitError) Error() string {
+	return fmt.Sprintf("loop limit: step %s ran %d times (max_visits=%d)", e.step, e.visits, e.limit)
+}
+
+func isLoopLimit(err error) bool {
+	var ll *loopLimitError
+	return errors.As(err, &ll)
+}
