@@ -33,7 +33,7 @@ func TestEmptyListsAreArrays(t *testing.T) {
 			}
 			ts := httptest.NewServer(s.routes())
 			defer ts.Close()
-			for _, path := range []string{"/api/projects", "/api/workers", "/api/runs", "/api/ingest", "/api/queues", "/api/autopilot"} {
+			for _, path := range []string{"/api/projects", "/api/workers", "/api/runs", "/api/ingest", "/api/queues", "/api/autopilot", "/api/workers/pairings"} {
 				req, _ := http.NewRequest("GET", ts.URL+path, nil)
 				req.Header.Set("Authorization", "Bearer "+tok)
 				res, err := http.DefaultClient.Do(req)

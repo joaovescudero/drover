@@ -10,6 +10,7 @@ import (
 
 	"github.com/joaovescudero/drover/internal/config"
 	"github.com/joaovescudero/drover/internal/protocol"
+	"github.com/joaovescudero/drover/internal/store"
 	"github.com/joaovescudero/drover/internal/textutil"
 )
 
@@ -81,7 +82,7 @@ func (s *Server) validateWorkerSettings(ws *protocol.WorkerSettings) error {
 
 func (s *Server) hWorkerSettings(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := s.cfg.Workers[id]; !ok {
+	if !s.knownWorker(id) {
 		httpErr(w, 404, "unknown worker "+id)
 		return
 	}
@@ -119,19 +120,41 @@ func (s *Server) workerList() ([]protocol.Worker, error) {
 	if err != nil {
 		return nil, err
 	}
+	pws, err := s.store.PairedWorkers()
+	if err != nil {
+		return nil, err
+	}
+	paired := map[string]store.PairedWorker{}
+	for _, p := range pws {
+		if !s.configWorker(p.ID) {
+			paired[p.ID] = p
+		}
+	}
 	seen := map[string]bool{}
 	for i := range ws {
 		seen[ws[i].ID] = true
 		ws[i].History = s.hist.get(ws[i].ID)
+		if p, ok := paired[ws[i].ID]; ok {
+			ws[i].Source, ws[i].Revoked = protocol.WorkerSourcePaired, p.Revoked
+		}
 		s.decorateUpdate(&ws[i])
 	}
-	for _, id := range slices.Sorted(maps.Keys(s.cfg.Workers)) {
+	missing := slices.Sorted(maps.Keys(s.cfg.Workers))
+	for _, p := range pws {
+		if _, ok := paired[p.ID]; ok && !p.Revoked {
+			missing = append(missing, p.ID)
+		}
+	}
+	for _, id := range missing {
 		if !seen[id] {
 			st, err := s.store.WorkerSettings(id)
 			if err != nil {
 				return nil, err
 			}
 			nw := protocol.Worker{ID: id, Settings: st, Projects: []string{}, ActiveRuns: []string{}}
+			if _, ok := paired[id]; ok {
+				nw.Source = protocol.WorkerSourcePaired
+			}
 			s.decorateUpdate(&nw)
 			ws = append(ws, nw)
 		}

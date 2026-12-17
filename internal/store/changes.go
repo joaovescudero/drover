@@ -16,9 +16,10 @@ CREATE TABLE IF NOT EXISTS changes (
 `}
 
 const (
-	ChangeRun    = "run"
-	ChangeQueue  = "queue"
-	ChangeWorker = "worker"
+	ChangeRun     = "run"
+	ChangeQueue   = "queue"
+	ChangeWorker  = "worker"
+	ChangePairing = "pairing"
 )
 
 type Change struct {

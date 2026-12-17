@@ -55,3 +55,4 @@ old one `Status: superseded by NNNN` instead of deleting it.
 
 - [0027. Per-project, host-local secrets and isolated environments](0027-per-project-secret-isolation.md)
 - [0028. Credentials stay out of URLs, logs and errors](0028-credentials-out-of-urls-logs-and-errors.md)
+- [0030. Worker pairing, E2E credential transfer and remote Claude login](0030-worker-pairing-e2e-credential-transfer-and-remote-claude-login.md)

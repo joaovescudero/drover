@@ -273,7 +273,7 @@ func TestHealthHostsValidated(t *testing.T) {
 	}
 	e.s.cfg.ErrorReports = &ErrorReportsConfig{ConfigGrace: config.Duration(time.Nanosecond)}
 	ent, fail := e.s.loadProject("alpha", projectRoot{protocol.ProjectSourceLocal, e.s.cfg.ProjectsDir}, protocol.ProjectSettings{})
-	if ent.err == nil || !strings.Contains(ent.err.Error(), `health net: unknown host "unknown-worker" (server.yaml workers)`) {
+	if ent.err == nil || !strings.Contains(ent.err.Error(), `health net: unknown host "unknown-worker" (server.yaml workers or paired workers)`) {
 		t.Fatalf("err = %v", ent.err)
 	}
 	if fail == nil || fail.Op != "project_config" || ent.bundle == nil {

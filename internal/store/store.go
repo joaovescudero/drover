@@ -60,7 +60,7 @@ type schema struct {
 }
 
 var schemas = []schema{runsSchema, eventsSchema, ingestsSchema, attachmentsSchema, errorReportsSchema, settingsSchema, workersSchema,
-	autopilotSchema, usageSchema, queueSchema, pingSchema, changesSchema, deviceSchema}
+	autopilotSchema, usageSchema, queueSchema, pingSchema, changesSchema, deviceSchema, pairingSchema}
 
 func (m schema) apply(db *sql.DB) error {
 	if _, err := db.Exec(m.ddl); err != nil {

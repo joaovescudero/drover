@@ -44,6 +44,16 @@ func cli(cmd string, args []string) error {
 		}
 		return projectsList(ctx, c, tw, args)
 	case "workers":
+		if len(args) > 0 {
+			switch args[0] {
+			case "pair":
+				return workersPairCLI(ctx, c, args[1:])
+			case "pairings":
+				return workersPairingsCLI(ctx, c, tw, args[1:])
+			case "revoke":
+				return workersRevokeCLI(ctx, c, args[1:])
+			}
+		}
 		if len(args) > 0 && args[0] == "update" {
 			if err := need(2, "workers update <id>"); err != nil {
 				return err

@@ -19,6 +19,19 @@ drover close <run> -m "duplicate of ACME-120" [--keep-pr]
 drover autopilot <project> --status
 ```
 
+Workers:
+
+```bash
+drover workers pair new-host --projects acme --ttl 10m   # single-use code XXXX-XXXX
+drover workers pairings                                  # pending codes (never the code itself)
+drover workers pairings cancel <pairing-id>
+drover workers revoke new-host                           # paired token stops working (401)
+drover pair http://cp:7420 XXXX-XXXX [-c ~/.drover/worker.yaml] [--force]   # on the new host
+```
+
+`drover pair` needs no admin token; it writes `worker.yaml` and `worker.token`
+(0600) and refuses to overwrite them without `--force`, before using the code.
+
 Capacity: `agent_slots` limits agents running at the same time on the host;
 runs waiting for CI/review/approval do not take a slot, and `intake.max_concurrent`
 counts only runs actively working.
