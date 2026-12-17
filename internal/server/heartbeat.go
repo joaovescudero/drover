@@ -111,6 +111,7 @@ func (s *Server) hHeartbeat(w http.ResponseWriter, r *http.Request) {
 	s.heartbeatQuota(mine, now, &resp)
 	s.heartbeatAutopilot(owned, &resp)
 	s.heartbeatPings(id, owned, &resp, now)
+	s.heartbeatLogins(id, &resp)
 	var lost []string
 	if resp.Close, err = s.store.HasPendingCloses(owned); err == nil {
 		if resp.Cancel, err = s.store.CancelledActive(hb.ActiveRuns); err == nil {

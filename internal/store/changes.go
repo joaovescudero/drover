@@ -21,6 +21,7 @@ const (
 	ChangeWorker         = "worker"
 	ChangePairing        = "pairing"
 	ChangeSecretTransfer = "secret_transfer"
+	ChangeRemoteLogin    = "remote_login"
 )
 
 type Change struct {

@@ -71,13 +71,43 @@ EOF
 chmod 600 ~/.drover/secrets/acme.env
 #   or copy it, end-to-end encrypted, from a worker that already has it (see below)
 
-# login for THIS company's Claude subscription (stays isolated in <data>/projects/acme/claude)
+bin/drover worker -c ~/.drover/worker.yaml
+```
+
+Log the project in to THIS company's Claude subscription from your own machine,
+with the admin token; nobody opens a shell on the worker:
+
+```bash
+export DROVER_URL=http://control-plane.tailnet:7420 DROVER_TOKEN=<admin>
+bin/drover login acme --remote --worker acme-mac
+# waiting for worker acme-mac…
+# Open this URL, sign in and copy the code:
+#   https://claude.ai/oauth/authorize?...
+# Paste the code: ****            (no echo)
+# ✓ logged in
+```
+
+The worker runs `claude setup-token` in a terminal of its own and, once you
+paste the code, writes the long-lived token as `CLAUDE_OAUTH_TOKEN` into
+`<data>/secrets/acme.env` (0600; the other lines stay). The project must use it:
+`ai.oauth_token: secret:CLAUDE_OAUTH_TOKEN` (the result warns when it does not).
+`--mode login` runs the interactive `/login` instead and keeps the credentials in
+the project's `CLAUDE_CONFIG_DIR` (`<data>/projects/acme/claude` or
+`ai.config_dir`); on macOS that is the Keychain, which a worker running as a
+service without a graphical session may not reach, so prefer the default
+`setup_token` there. The control plane relays the one-time code and never sees
+the token. A login waits 2 minutes for the worker to pick it up (older or
+offline workers never do) and lasts 10 minutes in total; Ctrl-C cancels it and
+`drover logins` lists recent ones. See
+[ADR 0030](adr/0030-worker-pairing-e2e-credential-transfer-and-remote-claude-login.md).
+
+Local alternative, in a shell on the worker host:
+
+```bash
 # -c uses the worker's data_dir and the project's ai.config_dir/ai.binary; without it, ~/.drover
 bin/drover login acme -c ~/.drover/worker.yaml
 #   or, for a headless host: bin/drover login acme -c ~/.drover/worker.yaml --setup-token
 #   and use ai.oauth_token: secret:CLAUDE_OAUTH_TOKEN
-
-bin/drover worker -c ~/.drover/worker.yaml
 ```
 
 To copy a project's secrets from another worker instead of writing the file by

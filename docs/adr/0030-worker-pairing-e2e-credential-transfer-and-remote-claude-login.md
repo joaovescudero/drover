@@ -1,6 +1,6 @@
 # 30. Worker pairing, E2E credential transfer and remote Claude login
 
-- Status: accepted (pairing, credential transfer); remote login pending
+- Status: accepted
 - Date: 2026-12-17
 
 ## Context
@@ -192,7 +192,111 @@ The pairing code and the fingerprint share `textutil.Crockford` and
 
 ### Remote login
 
-Pending (#63).
+The admin logs a project in to Claude on a worker without a shell on the host.
+The worker runs the Claude CLI in a pseudo-terminal, the control plane relays
+the authorization URL to the admin and the one-time code back to the worker.
+
+Flow and routes:
+
+| Route | Auth | Effect |
+|---|---|---|
+| `POST /api/workers/{id}/projects/{project}/login` `{mode?}` | admin | `201 {login_id, status: pending, expires_at}` |
+| `GET /api/logins[?worker=&project=]`, `GET /api/logins/{id}` | admin | view `{id, worker, project, mode, status, url?, error?, warning?, expires_at, created_at, updated_at}`, newest first, `[]` when empty |
+| `POST /api/logins/{id}/code` `{code}` | admin | stores the code while `awaiting_code` (a second POST before the worker reads it replaces it) |
+| `DELETE /api/logins/{id}` | admin | `cancelled` |
+| `HeartbeatResponse.logins` | worker | `[{id, project, mode}]`: its `pending` logins for projects still assigned to it |
+| `POST /api/worker/logins/{id}/start` | owner | `pending → starting`; 409 otherwise. The worker starts `claude` only after a 200, so a job delivered by two heartbeats runs once |
+| `POST /api/worker/logins/{id}/url` `{url}` | owner | `starting → awaiting_code`; `https`, at most 2048 bytes |
+| `GET /api/worker/logins/{id}` | owner | long-poll (up to `LeaseLongPoll`, 20 s) → `{status, code?}`; woken by the code and by the cancel |
+| `POST /api/worker/logins/{id}/result` `{ok, error_redacted?, warning?}` | owner | `starting/awaiting_code/verifying → succeeded/failed`; 409 when already final, which the worker ignores |
+
+- `mode` is `setup_token` (default: `claude setup-token`, a one-year token
+  stored as `CLAUDE_OAUTH_TOKEN` in `<data>/secrets/<project>.env`) or
+  `login` (the interactive `/login`, credentials in the project's
+  `CLAUDE_CONFIG_DIR`). The command is built by `agent.LoginCommand`, exactly
+  like `drover login`, and runs with the config dir as working directory.
+- Create: unknown or revoked worker 404, unknown project 404, `ai.provider`
+  other than `claude-code` 400, bad mode 400, worker not assigned to the
+  project 403, another active login for the same (worker, project) 409 with
+  its `login_id`. A partial unique index on `(worker_id, project)` for active
+  statuses backs the check. A login for an offline worker is allowed; it
+  expires.
+- Worker routes answer 403 for another worker, an unknown id or a project no
+  longer assigned to the worker, like the transfers.
+- States: `pending → starting → awaiting_code → verifying → succeeded|failed`,
+  plus `expired` and `cancelled` from any active state; every transition is a
+  guarded `UPDATE ... WHERE status IN (...)`. A `pending` login not started in
+  2 minutes (older worker that ignores `logins`, or offline) expires, and every
+  login expires 10 minutes after creation. Reads already show overdue logins
+  as `expired`; the 15 s server loop writes it, clears `code` and deletes
+  final logins after 24 hours. Each transition is a `remote_login` change-feed
+  event carrying the admin view (with `url`, never `code`).
+- The worker kills the process group (TERM, then KILL after a grace) on
+  success, failure, its own 10-minute timeout, a `cancelled`/`expired` answer
+  from the long-poll and worker shutdown. It long-polls from `starting` until
+  the end, so a cancel reaches it within one long-poll. Windows has no PTY
+  support here; the worker reports `remote login not supported on windows`.
+
+What the control plane sees:
+
+- The OAuth authorization code, for a few seconds: it is stored in
+  `remote_logins.code` only while `awaiting_code` and, in the same transaction
+  that hands it to the worker, set to `NULL` with the status moved to
+  `verifying`. It is never logged, never in a view, event or error message,
+  and is `NULL` in every other state. The code is single-use and useless
+  without the PKCE verifier, which stays inside the `claude` process on the
+  worker. A database backup taken in those seconds can contain it; accepted.
+- Never the token: the worker writes it to the project's `.env`
+  (`secrets.Merge` + atomic `secrets.WriteFile`, 0600, other lines and comments
+  kept), reloads its secret resolver and wipes its output buffer. Requests,
+  logs and events carry the login id, project, mode and status only.
+- Errors come from a fixed set (no login URL from claude, authorization code
+  rejected or expired, no token in claude output, login not confirmed by
+  claude, timed out, cancelled, could not write the project .env, claude exited
+  with status N, ...), never the CLI output, and pass through the project's
+  redaction plus a mask of the code and the token
+  ([ADR 0028](0028-credentials-out-of-urls-logs-and-errors.md)).
+- A concurrent `secrets request --merge` and a login may both rewrite the
+  `.env`; both writes are atomic and the last one wins. Accepted.
+
+Spike (claude 2.1.351, Linux):
+
+- With stdin/stdout/stderr on pipes `setup-token` prints nothing and hangs, so
+  the worker uses a PTY (`github.com/creack/pty`), 4096 columns wide so that
+  the URL and the token stay on one line. The CLI queries the terminal
+  (`ESC]11;?`, `ESC]7501;?`) and works without answers.
+- Output is drawn with cursor positioning instead of spaces and redraws only
+  what changed. The worker turns `ESC[nG`/`ESC[nC` into a space, vertical
+  moves into a newline, drops every other CSI/OSC sequence, `\r` and control
+  bytes, and keeps the targets of OSC 8 hyperlinks. The URL
+  (`https://claude.ai/oauth/authorize?...`) is printed both as an OSC 8
+  hyperlink and as text after "Browser didn't open? Use the URL below to sign
+  in"; the first `https://claude.ai/...` wins, else the first `https://` URL
+  containing `oauth`. Any `https://` URL would be wrong: the folder-trust
+  dialog links to the security docs first.
+- The prompt is "Paste code here if prompted" and `> `. Enter is `\r`
+  (raw mode), which the worker writes after the code. The code has the form
+  `<code>#<state>`.
+- A code without `#` gets "That doesn't look like the full code"; a wrong or
+  expired code gets "OAuth error: That code wasn't accepted ... Press Enter to
+  retry". In both cases the CLI does **not** exit, it waits for another code,
+  so the worker treats these texts as a failure (one attempt per login) and
+  kills it.
+- `/login` in a fresh config dir first shows the folder-trust dialog
+  (default "No, exit") and then "Select login method"; the worker answers
+  down + Enter (trust: the directory is the project's config dir, which only
+  holds Claude's own files) and Enter (Claude subscription), then the same URL
+  and prompt appear.
+- Not verifiable without a real account and recorded as assumptions, kept in
+  one place (`internal/worker/loginterm.go`) and covered by tests with a fake
+  CLI: the token matches `sk-ant-oat01-[A-Za-z0-9_-]+`; `/login` succeeds when
+  the output says "Login successful" or `<CLAUDE_CONFIG_DIR>/.credentials.json`
+  appears or changes after the code, and the worker then sends `/exit`. When the
+  CLI changes, the login fails with a clear fixed message (no URL in 60 s, no
+  token) instead of hanging; the 10-minute timeout covers anything else.
+- macOS keeps `/login` credentials in the Keychain, which a worker running as
+  a service without a graphical session may not reach: use `setup_token`
+  there.
 
 ## Consequences
 
@@ -212,3 +316,9 @@ Pending (#63).
 - Requests live 10 minutes and are started by the destination only; there is
   no push from the source or the admin, and only the `.env` file is copied
   (not the Claude config dir or other files).
+- A project's Claude login no longer needs a shell on the worker: the admin
+  starts it from the API or `drover login --remote`, opens the URL and pastes
+  the code. The control plane holds the single-use code for seconds and never
+  the resulting token. The flow depends on the text the Claude CLI prints;
+  when that changes, logins fail with a fixed message until the patterns in
+  the worker are updated.

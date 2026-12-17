@@ -97,6 +97,8 @@ func cli(cmd string, args []string) error {
 		}
 	case "usage":
 		return usageCLI(ctx, c, tw, args)
+	case "logins":
+		return loginsCLI(ctx, c, tw, args)
 	case "run":
 		if err := need(2, "run <project> <task-key> [--repo R] [--now]"); err != nil {
 			return err

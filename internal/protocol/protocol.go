@@ -261,6 +261,7 @@ type HeartbeatResponse struct {
 	Update     *WorkerUpdate            `json:"update,omitempty"`
 	Quota      map[string]*quota.State  `json:"quota,omitempty"`
 	QuotaSubs  map[string]string        `json:"quota_subs,omitempty"`
+	Logins     []LoginJob               `json:"logins,omitempty"`
 }
 
 const LeaseLongPoll = 20 * time.Second
@@ -859,6 +860,7 @@ const (
 	StreamWorker         = "worker"
 	StreamPairing        = "pairing"
 	StreamSecretTransfer = "secret_transfer"
+	StreamRemoteLogin    = "remote_login"
 )
 
 func StepErrorPrefix(stepID string) string { return "step " + stepID + ": " }
@@ -949,4 +951,84 @@ type SecretTransferPayload struct {
 
 type SecretTransferAck struct {
 	OK bool `json:"ok"`
+}
+
+const (
+	LoginModeSetupToken = "setup_token"
+	LoginModeLogin      = "login"
+)
+
+const (
+	LoginPending      = "pending"
+	LoginStarting     = "starting"
+	LoginAwaitingCode = "awaiting_code"
+	LoginVerifying    = "verifying"
+	LoginSucceeded    = "succeeded"
+	LoginFailed       = "failed"
+	LoginExpired      = "expired"
+	LoginCancelled    = "cancelled"
+)
+
+const (
+	LoginClaimTimeout = 2 * time.Minute
+	LoginTimeout      = 10 * time.Minute
+)
+
+func LoginActive(status string) bool {
+	switch status {
+	case LoginPending, LoginStarting, LoginAwaitingCode, LoginVerifying:
+		return true
+	}
+	return false
+}
+
+type LoginJob struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Mode    string `json:"mode"`
+}
+
+type LoginStart struct {
+	Mode string `json:"mode,omitempty"`
+}
+
+type LoginCreated struct {
+	LoginID   string    `json:"login_id"`
+	Status    string    `json:"status"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type RemoteLogin struct {
+	ID        string    `json:"id"`
+	Worker    string    `json:"worker"`
+	Project   string    `json:"project"`
+	Mode      string    `json:"mode"`
+	Status    string    `json:"status"`
+	URL       string    `json:"url,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	Warning   string    `json:"warning,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (l RemoteLogin) Final() bool { return !LoginActive(l.Status) }
+
+type LoginURL struct {
+	URL string `json:"url"`
+}
+
+type LoginCode struct {
+	Code string `json:"code"`
+}
+
+type LoginPoll struct {
+	Status string `json:"status"`
+	Code   string `json:"code,omitempty"`
+}
+
+type LoginResult struct {
+	OK      bool   `json:"ok"`
+	Error   string `json:"error_redacted,omitempty"`
+	Warning string `json:"warning,omitempty"`
 }
