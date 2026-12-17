@@ -156,6 +156,20 @@ type stepFailure struct {
 func (e *stepFailure) Error() string { return e.err.Error() }
 func (e *stepFailure) Unwrap() error { return e.err }
 
+type loopLimitError struct {
+	step          string
+	visits, limit int
+}
+
+func (e *loopLimitError) Error() string {
+	return fmt.Sprintf("loop limit: step %s ran %d times (max_visits=%d)", e.step, e.visits, e.limit)
+}
+
+func isLoopLimit(err error) bool {
+	var ll *loopLimitError
+	return errors.As(err, &ll)
+}
+
 func failf(format string, a ...any) error {
 	return &stepFailure{err: fmt.Errorf(format, a...)}
 }
@@ -296,7 +310,7 @@ func (e *Engine) Execute(ctx context.Context) (string, error) {
 			}
 			e.Reporter.Event(step.ID, protocol.EventError, err.Error())
 			switch {
-			case isEnvFailure(err):
+			case isEnvFailure(err) || isLoopLimit(err):
 				st.Cursor = step.ID
 				e.save(model.StatusFailed, step.ID, "", err.Error())
 				return model.StatusFailed, &StepError{StepID: step.ID, StepType: step.Type, Err: err}
@@ -376,7 +390,7 @@ func (e *Engine) runStep(ctx context.Context, step config.Step) (string, error) 
 		limit = DefaultMaxVisits
 	}
 	if st.Visits[step.ID] > limit {
-		return "", fmt.Errorf("loop limit: step %s ran %d times (max_visits=%d)", step.ID, st.Visits[step.ID]-1, limit)
+		return "", &loopLimitError{step: step.ID, visits: st.Visits[step.ID] - 1, limit: limit}
 	}
 	name := step.Name
 	if name == "" {

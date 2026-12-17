@@ -3,7 +3,9 @@
 ## Workflow
 
 Steps run in sequence; `next` / `on_failure` allow loops (with
-`max_visits` as a guard), `when` skips steps, `retries`/`timeout` per step.
+`max_visits` as a guard: one visit too many fails the run at that step, without
+following `on_failure`, and `retry` resumes there), `when` skips steps,
+`retries`/`timeout` per step.
 In `agent` steps, `timeout` limits each agent execution; waiting for a
 slot (`agent_slots`) does not count. A step that exceeds `timeout` fails as a
 task failure (follows `on_failure`) and is not retried.
